@@ -1,0 +1,272 @@
+"""Coleta incremental de aberturas nativas de ticket da FarmaLíder."""
+
+import ast
+import json
+from datetime import UTC, datetime, timedelta
+from time import monotonic
+from urllib.parse import urljoin, urlsplit
+from uuid import UUID
+
+import httpx
+
+BASE = "https://flows.weni.ai/api/v2/"
+EVENTS = BASE + "events.json"
+SUCCESS = "Ticket created successfully! Response: "
+
+
+class DataError(ValueError):
+    """A mensagem contém somente um código de operação."""
+
+
+def stamp(value):
+    if not isinstance(value, str):
+        raise DataError("HORARIO_INVALIDO")
+    try:
+        result = datetime.fromisoformat(value)
+    except ValueError:
+        raise DataError("HORARIO_INVALIDO") from None
+    if result.tzinfo is None:
+        raise DataError("HORARIO_SEM_FUSO")
+    return result.astimezone(UTC)
+
+
+def iso(value):
+    return value.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def ticket(row, project):
+    if not isinstance(row, dict) or row.get("key") != "tool_result":
+        raise DataError("FORMATO_EVENTO")
+    if row.get("value") != "open-ticket":
+        return None
+    if row.get("event_name") != "weni_nexus_data" or row.get("value_type") != "string":
+        raise DataError("ORIGEM_EVENTO")
+    meta = row.get("metadata")
+    tool = meta.get("tool_result") if isinstance(meta, dict) else None
+    if not isinstance(tool, dict) or tool.get("tool_name") != "open-ticket":
+        raise DataError("FERRAMENTA_DIVERGENTE")
+    params = tool.get("parameters")
+    if not isinstance(params, list):
+        raise DataError("PROJETO_AUSENTE")
+    projects = [
+        p.get("value")
+        for p in params
+        if isinstance(p, dict) and p.get("name") == "project_id"
+    ]
+    if projects != [project]:
+        raise DataError("PROJETO_DIVERGENTE")
+    result = tool.get("result")
+    if not isinstance(result, str):
+        raise DataError("RESULTADO_INVALIDO")
+    if not result.startswith(SUCCESS):
+        return None
+    literal = result[len(SUCCESS) :]
+    if len(literal) > 65536:
+        raise DataError("RESULTADO_EXCESSIVO")
+    try:
+        tree = ast.parse(literal, mode="eval")
+        if not isinstance(tree.body, ast.Dict) or sum(1 for _ in ast.walk(tree)) > 4096:
+            raise ValueError()
+        keys = [k.value for k in tree.body.keys if isinstance(k, ast.Constant)]
+        if keys.count("uuid") != 1:
+            raise ValueError()
+        payload = ast.literal_eval(tree)
+        raw = payload["uuid"]
+        if not isinstance(raw, str) or str(UUID(raw)) != raw.lower():
+            raise ValueError()
+    except (SyntaxError, ValueError, TypeError, RecursionError, KeyError):
+        raise DataError("TICKET_SEM_UUID_RAIZ_VALIDO") from None
+    return str(UUID(raw)), stamp(row.get("date"))
+
+
+def pages(client, token, start, end, *, deadline=None):
+    params = {
+        "date_start": iso(start),
+        "date_end": iso(end),
+        "key": "tool_result",
+        "value": "open-ticket",
+    }
+    url = EVENTS
+    seen = set()
+    while url:
+        if deadline is not None and monotonic() >= deadline:
+            raise DataError("TEMPO_DE_LEITURA_ESGOTADO")
+        dest = urlsplit(url)
+        if (dest.scheme, dest.netloc, dest.path) != (
+            "https",
+            "flows.weni.ai",
+            "/api/v2/events.json",
+        ) or dest.fragment:
+            raise DataError("DESTINO_PAGINACAO_INVALIDO")
+        if url in seen or len(seen) >= 120:
+            raise DataError("PAGINACAO_INCOMPLETA")
+        seen.add(url)
+        response = client.get(url, params=params, headers={"Authorization": token})
+        response.raise_for_status()
+        body = response.json()
+        if isinstance(body, list):
+            yield body
+            return
+        if not isinstance(body, dict) or not isinstance(body.get("results"), list):
+            raise DataError("FORMATO_PAGINA")
+        yield body["results"]
+        next_page = body.get("next")
+        if next_page is not None and (
+            not isinstance(next_page, str) or not next_page.strip()
+        ):
+            raise DataError("CURSOR_INVALIDO")
+        url = urljoin(EVENTS, next_page) if next_page else ""
+        params = None
+
+
+def initialize(db):
+    db.executescript("""
+      CREATE TABLE IF NOT EXISTS controle(chave TEXT PRIMARY KEY, valor TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY, ocorrido TEXT NOT NULL,
+        visto TEXT NOT NULL, recibo TEXT, recebido TEXT, tentado INTEGER NOT NULL DEFAULT 0, conflito INTEGER NOT NULL DEFAULT 0);
+    """)
+
+
+def collect(db, read, send, clock, project, *, deadline=None):
+    db.execute(
+        "INSERT OR IGNORE INTO controle(chave,valor) VALUES('projeto',?)", (project,)
+    )
+    if db.execute("SELECT valor FROM controle WHERE chave='projeto'").fetchone() != (
+        project,
+    ):
+        raise DataError("VOLUME_DE_OUTRO_PROJETO")
+    db.commit()
+    now = clock()
+    recent = now - timedelta(minutes=5)
+    lookback = timedelta(days=1)
+    step = timedelta(minutes=15)
+    errors: set[str] = set()
+    counts = {"janelas_completas": 0, "janelas_incompletas": 0, "entregues": 0}
+
+    def marker(key, default):
+        row = db.execute("SELECT valor FROM controle WHERE chave=?", (key,)).fetchone()
+        return stamp(row[0]) if row else default
+
+    def save(key, value):
+        db.execute(
+            "INSERT INTO controle VALUES(?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor",
+            (key, iso(value)),
+        )
+        db.commit()
+
+    def window(start, end):
+        ok = True
+        try:
+            for batch in read(start, end):
+                for row in batch:
+                    try:
+                        item = ticket(row, project)
+                    except DataError as error:
+                        errors.add(str(error))
+                        ok = False
+                        continue
+                    if not item:
+                        continue
+                    ident, occurred = item
+                    if not start <= occurred <= end:
+                        errors.add("EVENTO_FORA_DA_JANELA")
+                        ok = False
+                        continue
+                    db.execute(
+                        """INSERT INTO tickets(id,ocorrido,visto) VALUES(?,?,?)
+                      ON CONFLICT(id) DO UPDATE SET
+                      conflito=CASE WHEN tickets.tentado=1 AND excluded.ocorrido<tickets.ocorrido
+                                    THEN 1 ELSE tickets.conflito END,
+                      ocorrido=CASE WHEN tickets.tentado=0 THEN min(tickets.ocorrido,excluded.ocorrido)
+                                    ELSE tickets.ocorrido END""",
+                        (ident, iso(occurred), iso(clock())),
+                    )
+                db.commit()
+        except (httpx.HTTPError, DataError, json.JSONDecodeError) as exc:
+            errors.add(
+                str(exc) if isinstance(exc, DataError) else "LEITURA_WENI_INCOMPLETA"
+            )
+            ok = False
+        counts["janelas_completas" if ok else "janelas_incompletas"] += 1
+        return ok
+
+    activated = marker("ativado", now)
+    save("ativado", activated)
+    frontier = marker("continuo", recent)
+    save("continuo", frontier)
+    hot_ok = window(recent, now)
+    if frontier >= recent:
+        if hot_ok and now >= frontier:
+            save("continuo", now)
+    else:
+        end = min(frontier + step, now)
+        if window(frontier - timedelta(seconds=1), end):
+            save("continuo", end)
+
+    sweep = marker("revisita", now - lookback)
+    if sweep >= recent:
+        sweep = now - lookback
+    save("revisita", sweep)
+    sweep_end = min(sweep + step, recent)
+    if window(sweep - timedelta(seconds=1), sweep_end):
+        save("revisita", now - lookback if sweep_end >= recent else sweep_end)
+
+    pending = db.execute(
+        "SELECT id,ocorrido FROM tickets WHERE recibo IS NULL ORDER BY visto,id LIMIT 200"
+    ).fetchall()
+    for ident, occurred in pending:
+        if deadline is not None and monotonic() >= deadline:
+            errors.add("ENTREGA_ADIADA")
+            break
+        db.execute("UPDATE tickets SET tentado=1 WHERE id=?", (ident,))
+        db.commit()
+        try:
+            receipt = send(
+                {
+                    "evento_id": ident,
+                    "tipo": "atendimento_transferido",
+                    "ocorrido_em": occurred,
+                }
+            )
+            if not isinstance(receipt, dict) or receipt.get("estado") != "CONFIRMADO":
+                raise DataError("RECIBO_NAO_CONFIRMADO")
+            receipt_id = str(UUID(str(receipt.get("recibo"))))
+            received = iso(stamp(receipt.get("recebido_em")))
+            db.execute(
+                "UPDATE tickets SET recibo=?,recebido=? WHERE id=?",
+                (receipt_id, received, ident),
+            )
+            db.commit()
+            counts["entregues"] += 1
+        except (ValueError, httpx.HTTPError):
+            errors.add("ENTREGA_SEM_CONFIRMACAO")
+    remaining, conflicts = db.execute(
+        "SELECT count(*) FILTER (WHERE recibo IS NULL),count(*) FILTER (WHERE conflito=1) FROM tickets"
+    ).fetchone()
+    if conflicts:
+        errors.add("HORARIO_ORIGINAL_DIVERGENTE")
+    # Reentregas de tickets já conhecidos pelo Hub têm recibo anterior à observação.
+    sample = db.execute(
+        """SELECT ocorrido,visto,recebido FROM tickets
+      WHERE ocorrido>=? AND recebido>=visto AND visto>=ocorrido AND conflito=0 ORDER BY visto DESC LIMIT 1""",
+        (iso(activated),),
+    ).fetchone()
+    latency = None
+    if sample:
+        opened, detected, stored = map(stamp, sample)
+        latency = {
+            "ocorrido_em": iso(opened),
+            "primeira_leitura": iso(detected),
+            "confirmado_hub": iso(stored),
+            "segundos_ate_leitura": (detected - opened).total_seconds(),
+            "segundos_ate_hub": (stored - opened).total_seconds(),
+        }
+    return {
+        **counts,
+        "ambiente": "homologacao",
+        "corte": iso(now),
+        "estado": "parcial" if errors or remaining else "confirmado",
+        "motivos": sorted(errors),
+        "entregas_pendentes": remaining,
+        "latencia_observada": latency,
+    }

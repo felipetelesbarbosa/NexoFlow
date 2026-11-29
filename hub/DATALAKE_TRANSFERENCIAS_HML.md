@@ -1,0 +1,19 @@
+# Transferências nativas no Datalake da Weni
+
+Piloto exclusivo do Delivery FarmaLíder em homologação. Um fluxo separado do n8n consulta o serviço do Hub a cada minuto. O processo consulta a Weni somente por GET. O receptor privado de homologação recebe o UUID original do ticket, o tipo de evento e o horário da abertura. O agendador horário do Insights tem outro workflow.
+
+## Contrato
+
+A consulta ao Datalake usa `/api/v2/events.json` com `date_start`, `date_end`, `key=tool_result` e `value=open-ticket`. O coletor confere a organização do Flows, a ferramenta nativa e o identificador de projeto presente nos parâmetros. O resultado de sucesso traz um literal Python. Somente o campo `uuid` da raiz identifica o ticket. O parser ignora falhas declaradas e outras ferramentas. Um resultado de sucesso sem UUID válido deixa a janela pendente. O registro comprova a abertura pela ferramenta do projeto. O Datalake não identifica individualmente o agente por esse evento.
+
+## Implantação em homologação
+
+1. Construir a imagem do commit testado a partir da raiz de fontes com `docker build -f hub/Dockerfile`. No arquivo privado usado pelo Compose, apontar `DATALAKE_HML_IMAGE` para a imagem aprovada e preencher as variáveis exigidas em `hub/compose.datalake-weni-hml.yaml`. A rede de operação deve conter o n8n e o alias privado `weni-eventos-homologacao`. A rede de saída usa o proxy já autorizado para o Flows. Usar o UUID efetivo de projeto no parâmetro `project_id` do resultado nativo conferido pelo Work.
+2. Reutilizar o arquivo privado do token de leitura do Flows e o token do receptor de homologação. Para a chamada do n8n ao coletor, usar uma credencial separada de cabeçalho `Authorization` com valor `Bearer` seguido do segredo do piloto. No contêiner, os três arquivos contêm apenas o valor do respectivo segredo. O serviço não publica portas e precisa de permissão de escrita no volume dedicado.
+3. Subir somente o serviço `weni-datalake-hml`. Importar `hub/n8n/transferencias-datalake-farma-hml.json` uma única vez e vincular a credencial do piloto. Rodar manualmente, conferir recibos no banco HML e publicar só este agendador de um minuto. O export fica inativo para impedir agendamento antes da instalação e do vínculo da credencial. As execuções salvas contêm apenas o resumo operacional retornado pelo Hub.
+4. Aguardar uma primeira abertura real posterior à ativação. Conferir o horário UTC da Weni, a primeira leitura pelo coletor e o recibo do receptor. Converter os três para Belém no aceite. O campo `segundos_ate_leitura` é o atraso observado e inclui a espera pelo próximo disparo. A API não informa o instante exato em que disponibilizou o evento. Uma reentrega histórica não serve de amostra de latência de uma nova abertura.
+5. Repetir a janela, confirmar o mesmo recibo e uma linha para o ticket no receptor HML. Para parar, despublicar só o novo workflow e parar só o coletor. Preservar seu volume e o receptor para conferência e retomada.
+
+O volume persistente guarda apenas identificadores técnicos, horários, recibos e progresso. Cada chamada revisita os cinco minutos recentes. Um cursor recupera lacunas após interrupções. Outro percorre as últimas 24 horas em blocos de 15 minutos para identificar eventos disponibilizados com atraso. Eventos disponibilizados depois dessa cobertura exigem uma leitura histórica específica. Uma falha de página conserva o ponto de retomada e as confirmações anteriores. O bloqueio de arquivo serializa execuções que compartilham o mesmo volume na VPS. Uma resposta perdida do receptor deixa a entrega pendente e permite repetir o mesmo UUID e horário. Se aparecer uma primeira abertura mais antiga depois de iniciada a entrega, o registro fica em conferência.
+
+A promoção depende da amostra nova, dos recibos e do aceite de produção.

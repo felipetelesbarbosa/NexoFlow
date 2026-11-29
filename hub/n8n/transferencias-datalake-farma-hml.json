@@ -1,0 +1,96 @@
+{
+  "name": "Transferências da Lili · Datalake · homologação",
+  "active": false,
+  "nodes": [
+    {
+      "name": "A cada minuto",
+      "id": "minuto",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Conferir agora",
+      "id": "manual",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        150
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Consultar Datalake e confirmar no Hub",
+      "id": "coleta",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        270,
+        60
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://weni-datalake-hml:8000/v1/datalake/transferencias",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 80000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Datalake FarmaLíder HML",
+          "id": "VINCULAR_CREDENCIAL_HML"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "A cada minuto": {
+      "main": [
+        [
+          {
+            "node": "Consultar Datalake e confirmar no Hub",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Conferir agora": {
+      "main": [
+        [
+          {
+            "node": "Consultar Datalake e confirmar no Hub",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "America/Belem",
+    "executionOrder": "v1",
+    "executionTimeout": 85,
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "pinData": {}
+}

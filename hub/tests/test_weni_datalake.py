@@ -1,0 +1,313 @@
+import json
+import sqlite3
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import httpx
+import pytest
+from nexoflow_hub.weni_datalake import (
+    BASE,
+    DataError,
+    collect,
+    initialize,
+    iso,
+    pages,
+    stamp,
+    ticket,
+)
+
+PROJECT = "22222222-2222-4222-8222-222222222222"
+TICKET = "33333333-3333-4333-8333-333333333333"
+NOW = datetime(2026, 11, 29, 19, 30, tzinfo=UTC)
+
+
+def event(at=NOW, ident=TICKET):
+    return {
+        "event_name": "weni_nexus_data",
+        "key": "tool_result",
+        "value": "open-ticket",
+        "value_type": "string",
+        "date": iso(at),
+        "metadata": {
+            "backend": "openai",
+            "tool_result": {
+                "tool_name": "open-ticket",
+                "function_name": None,
+                "parameters": [{"name": "project_id", "value": PROJECT}],
+                "result": f"Ticket created successfully! Response: {{'topic': {{'uuid':'{PROJECT}'}}, 'uuid':'{ident}'}}",
+            },
+        },
+    }
+
+
+def test_root_id_and_confirmed_result():
+    rec = event()
+    assert ticket(rec, PROJECT) == (TICKET, NOW)
+    del rec["metadata"]["backend"]
+    assert ticket(rec, PROJECT) == (TICKET, NOW)
+    rec["metadata"]["tool_result"]["result"] = "Failed: Ticket created successfully!"
+    assert ticket(rec, PROJECT) is None
+    rec["value"] = "list-departaments"
+    assert ticket(rec, PROJECT) is None
+
+
+@pytest.mark.parametrize(
+    "field,bad",
+    [
+        ("result", "Ticket created successfully! Response: {'external_id': 'uuid'}"),
+        (
+            "result",
+            "Ticket created successfully! Response: {'topic':{'uuid':'nested'}}",
+        ),
+        ("result", "Ticket created successfully! Response: {'uuid':'a', 'uuid':'b'}"),
+        ("result", "Ticket created successfully! Response: func()"),
+        ("tool_name", "open-room"),
+        ("parameters", [{"name": "project_id", "value": TICKET}]),
+    ],
+)
+def test_unproven_ticket_is_never_forwarded(field, bad):
+    rec = event()
+    rec["metadata"]["tool_result"][field] = bad
+    with pytest.raises(DataError):
+        ticket(rec, PROJECT)
+
+
+def test_pagination_same_route_and_invalid_next():
+    requests = []
+
+    def upstream(request):
+        requests.append(request)
+        if request.url.params.get("cursor"):
+            return httpx.Response(200, json={"results": [event()], "next": None})
+        return httpx.Response(
+            200, json={"results": [], "next": BASE + "events.json?cursor=next"}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(upstream)) as client:
+        assert [
+            len(page) for page in pages(client, "test", NOW - timedelta(minutes=1), NOW)
+        ] == [0, 1]
+    assert requests[0].url.params["key"] == "tool_result"
+    assert all(r.url.host == "flows.weni.ai" for r in requests)
+    calls = []
+
+    def bad_page(request):
+        calls.append(request)
+        return httpx.Response(
+            200,
+            json={"results": [], "next": "https://invalid.example/api/v2/events.json"},
+        )
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(bad_page)) as client,
+        pytest.raises(DataError),
+    ):
+        list(pages(client, "test", NOW, NOW))
+    assert len(calls) == 1
+
+
+def test_late_event_restart_and_lost_receipt(tmp_path):
+    database = tmp_path / "local.db"
+    now = [NOW]
+    items = []
+    sent = {}
+
+    def read(start, end):
+        yield [r for r in items if start <= stamp(r["date"]) <= end]
+
+    def send(body):
+        assert set(body) == {"evento_id", "ocorrido_em", "tipo"}
+        key = body["evento_id"]
+        prior = sent.get(key)
+        if not prior:
+            sent[key] = (
+                deepcopy(body),
+                {
+                    "estado": "CONFIRMADO",
+                    "recibo": str(uuid4()),
+                    "recebido_em": iso(now[0]),
+                },
+            )
+            raise httpx.ReadTimeout("simulada")
+        original, receipt = prior
+        assert original == body
+        return receipt
+
+    def run():
+        db = sqlite3.connect(database)
+        try:
+            initialize(db)
+            return collect(db, read, send, lambda: now[0], PROJECT)
+        finally:
+            db.close()
+
+    assert run()["latencia_observada"] is None
+    now[0] += timedelta(minutes=1)
+    items.extend([event(NOW + timedelta(seconds=10))] * 2)
+    assert run()["entregas_pendentes"] == 1
+    items.clear()
+    now[0] += timedelta(minutes=1)
+    result = run()
+    assert result["entregas_pendentes"] == 0 and result["entregues"] == 1
+    assert result["latencia_observada"]["segundos_ate_leitura"] == 50
+    late_id = str(uuid4())
+    items.extend(
+        [event(NOW - timedelta(hours=23), late_id), event(NOW + timedelta(minutes=1))]
+    )
+    for _ in range(6):
+        now[0] += timedelta(minutes=1)
+        run()
+    assert set(sent) == {late_id, TICKET}
+    assert run()["entregas_pendentes"] == 0
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "select count(*),count(distinct recibo) from tickets"
+        ).fetchone() == (2, 2)
+        with pytest.raises(DataError, match="VOLUME_DE_OUTRO_PROJETO"):
+            collect(db, read, send, lambda: now[0], TICKET)
+
+
+def test_incomplete_page_does_not_advance_and_keeps_confirmed_ticket():
+    db = sqlite3.connect(":memory:")
+    initialize(db)
+
+    def broken(start, end):
+        if start <= NOW <= end:
+            yield [event()]
+        raise httpx.ReadTimeout("simulada")
+
+    def send(body):
+        return {"estado": "CONFIRMADO", "recibo": str(uuid4()), "recebido_em": iso(NOW)}
+
+    result = collect(db, broken, send, lambda: NOW, PROJECT)
+    assert result["estado"] == "parcial" and result["entregues"] == 1
+    assert db.execute("select valor from controle where chave='continuo'").fetchone()[
+        0
+    ] == iso(NOW - timedelta(minutes=5))
+    assert not any(
+        k in json.dumps(result) for k in (TICKET, "conversation_uuid", "tool_result")
+    )
+
+
+def test_sweep_restarts_after_reaching_the_recent_window():
+    db = sqlite3.connect(":memory:")
+    initialize(db)
+    dates = []
+
+    def read(start, end):
+        dates.append((start, end))
+        return [[]]
+
+    collect(db, read, None, lambda: NOW, PROJECT)
+    db.execute(
+        "update controle set valor=? where chave='revisita'",
+        (iso(NOW - timedelta(minutes=6)),),
+    )
+    collect(db, read, None, lambda: NOW, PROJECT)
+    now = NOW + timedelta(minutes=1)
+    collect(db, read, None, lambda: now, PROJECT)
+    assert dates[-1][0] <= NOW - timedelta(days=1)
+
+
+def test_service_auth_and_overlapping_tick(tmp_path, monkeypatch):
+    import fcntl
+
+    from fastapi.testclient import TestClient
+    from nexoflow_hub import weni_datalake_service as service
+
+    for index, name in enumerate(
+        (
+            "DATALAKE_N8N_TOKEN_FILE",
+            "DATALAKE_FLOWS_TOKEN_FILE",
+            "DATALAKE_RECEPTOR_TOKEN_FILE",
+        ),
+        1,
+    ):
+        path = tmp_path / name
+        path.write_text(str(index) * 36)
+        monkeypatch.setenv(name, str(path))
+    monkeypatch.setenv("HUB_AMBIENTE", "homologacao")
+    monkeypatch.setenv("HUB_ESCRITA_REAL", "false")
+    monkeypatch.setenv("DATALAKE_FARMA_PROJECT_UUID", PROJECT)
+    monkeypatch.setenv("DATALAKE_EGRESS_PROXY", "http://proxy.invalid")
+    monkeypatch.setattr(service, "STATE", tmp_path)
+    client = TestClient(service.create_app())
+    route = "/v1/datalake/transferencias"
+    assert client.post(route).status_code == 401
+    with (tmp_path / "coleta.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert (
+            client.post(route, headers={"Authorization": "Bearer " + "1" * 36}).json()[
+                "estado"
+            ]
+            == "em_andamento"
+        )
+    monkeypatch.setenv("HUB_AMBIENTE", "producao")
+    with pytest.raises(ValueError, match="HOMOLOGACAO_OBRIGATORIA"):
+        service.create_app()
+
+
+def test_postgres_receiver_confirms_only_one_row_on_replay(tmp_path):
+    import os
+    from contextlib import contextmanager
+
+    import psycopg
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from nexoflow_hub.weni_events import register_webhook
+    from psycopg.rows import dict_row
+
+    dsn = os.getenv("DATALAKE_TEST_DSN")
+    if not dsn:
+        pytest.skip("requer receptor PostgreSQL descartável migrado")
+
+    class Isolated:
+        @contextmanager
+        def connect(self):
+            with psycopg.connect(dsn, row_factory=dict_row) as conn:
+                assert (
+                    conn.execute(
+                        "SELECT current_setting('nexoflow.test_instance',true) AS marca"
+                    ).fetchone()["marca"]
+                    == "isolated_synthetic_only"
+                )
+                yield conn
+
+    store = Isolated()
+    api = FastAPI()
+    token = "w" * 40
+    register_webhook(api, store, token)
+    client = TestClient(api)
+    ticket_id = str(uuid4())
+    row = event(NOW, ticket_id)
+    seen = []
+
+    def send(payload):
+        response = client.post(
+            "/v1/webhooks/weni/farma",
+            json=payload,
+            headers={"Authorization": "Bearer " + token},
+        )
+        assert response.status_code == 200
+        seen.append(response.json())
+        if len(seen) == 1:
+            raise httpx.ReadTimeout("simulada")
+        return seen[-1]
+
+    def read(start, end):
+        return [[row, row]] if start <= NOW <= end else [[]]
+
+    with sqlite3.connect(tmp_path / "tickets.sqlite3") as db:
+        initialize(db)
+        assert collect(db, read, send, lambda: NOW, PROJECT)["estado"] == "parcial"
+        assert collect(db, read, send, lambda: NOW, PROJECT)["estado"] == "confirmado"
+        assert len(seen) == 2 and seen[0] == seen[1]
+    with store.connect() as conn:
+        assert (
+            conn.execute(
+                "SELECT count(*) n FROM hub.eventos_weni WHERE segmento='FARMA' AND evento_id=%s",
+                (ticket_id,),
+            ).fetchone()["n"]
+            == 1
+        )
