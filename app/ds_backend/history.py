@@ -64,6 +64,11 @@ def synchronize_postgres(settings, storage, *, collection=None):
                 "INSERT OR REPLACE INTO history_issues VALUES(?,?,?)",
                 (history.segment, oid, reason),
             )
+        if check_current:
+            # A cobertura publicada deve descrever a mesma revisão conciliada.
+            # O cache conserva inclusive os avisos herdados para a auditoria.
+            for window in tables["BI_Cobertura_Historica"]:
+                window["pendencias"] = str(len(pending))
         for name, records in tables.items():
             if not records:
                 continue
