@@ -191,8 +191,26 @@ def main():
             store = Store(test_settings)
             store.migrate()
             if args.pytest:
+                command(
+                    [
+                        *docker,
+                        "exec",
+                        cid("postgres-hml"),
+                        "psql",
+                        "-X",
+                        "-v",
+                        "ON_ERROR_STOP=1",
+                        "-U",
+                        "bootstrap_hml",
+                        "-d",
+                        "nexoflow_hub_hml",
+                        "-c",
+                        "ALTER DATABASE nexoflow_hub_hml SET nexoflow.test_instance='isolated_synthetic_only'",
+                    ]
+                )
                 test_env = dict(
                     env,
+                    DATALAKE_TEST_DSN=test_settings.dsn,
                     HUB_TEST_DSN_FILE=str(secret_dir / "test_dsn"),
                     PYTHONPATH=str(ROOT / "hub") + os.pathsep + str(ROOT / "app"),
                 )
@@ -208,6 +226,7 @@ def main():
                         "hub/tests/test_meta_recovery.py",
                         "hub/tests/test_orders.py",
                         "hub/tests/test_weni_events.py",
+                        "hub/tests/test_weni_datalake.py",
                         "hub/tests/test_history.py",
                         *(["hub/tests/test_central.py"] if args.central else []),
                         "-q",

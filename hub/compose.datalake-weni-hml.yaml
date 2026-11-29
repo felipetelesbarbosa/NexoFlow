@@ -1,0 +1,33 @@
+services:
+  weni-datalake-hml:
+    image: ${DATALAKE_HML_IMAGE:?imagem homologada do Hub obrigatória}
+    command: [python, -m, uvicorn, 'nexoflow_hub.weni_datalake_service:create_app', --factory, --host, '0.0.0.0', --port, '8000', --no-access-log]
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    cpus: 0.5
+    mem_limit: 256m
+    logging: {driver: local, options: {max-size: 1m, max-file: "2"}}
+    restart: unless-stopped
+    environment:
+      HUB_AMBIENTE: homologacao
+      HUB_ESCRITA_REAL: 'false'
+      DATALAKE_FLOWS_TOKEN_FILE: /run/secrets/leitor_flows
+      DATALAKE_RECEPTOR_TOKEN_FILE: /run/secrets/receptor_hml
+      DATALAKE_N8N_TOKEN_FILE: /run/secrets/chamada_n8n
+      DATALAKE_FARMA_PROJECT_UUID: ${DATALAKE_HML_PROJETO:?UUID do projeto Delivery FarmaLider autorizado}
+      DATALAKE_EGRESS_PROXY: ${DATALAKE_HML_PROXY:?proxy da Weni obrigatório}
+    volumes: [datalake:/var/lib/nexoflow-weni-datalake]
+    networks: [operacao, egress]
+    secrets: [leitor_flows, receptor_hml, chamada_n8n]
+networks:
+  operacao: {external: true, name: '${DATALAKE_HML_REDE:?rede privada do n8n e receptor HML}'}
+  egress: {external: true, name: '${DATALAKE_HML_REDE_PROXY:?rede do proxy HML}'}
+volumes:
+  datalake: {}
+secrets:
+  leitor_flows: {file: '${DATALAKE_HML_FLOWS_FILE:?arquivo privado de leitura}'}
+  receptor_hml: {file: '${DATALAKE_HML_RECEPTOR_FILE:?credencial do receptor HML}'}
+  chamada_n8n: {file: '${DATALAKE_HML_N8N_FILE:?credencial própria do piloto}'}
