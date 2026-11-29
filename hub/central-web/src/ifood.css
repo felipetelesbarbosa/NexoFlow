@@ -1,0 +1,121 @@
+.ifood {
+  display: grid;
+  gap: 18px;
+}
+.ifood-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ifood-kicker {
+  margin: 0 0 6px;
+  font-size: .83rem;
+  color: var(--muted);
+  font-weight: 620;
+}
+.ifood-heading h1 {
+  margin: 0;
+  color: var(--heading);
+  font-size: clamp(2rem, 4vw, 3.1rem);
+  line-height: 1.05;
+  letter-spacing: -.04em;
+}
+.ifood-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: .82rem;
+}
+.ifood-status span {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #b97324;
+}
+.ifood-filtros {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.ifood-filtros label {
+  display: grid;
+  gap: 4px;
+  width: min(100%, 236px);
+  color: var(--muted);
+  font-size: .82rem;
+}
+.ifood-filtros select {
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid var(--control-line);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--control);
+}
+.ifood-kpis, .ifood-panels {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.ifood-kpi, .ifood-panel {
+  padding: 16px;
+  min-width: 0;
+}
+.ifood-kpi-icon, .ifood-empty span {
+  display: inline-grid;
+  place-items: center;
+  color: var(--blue);
+  background: var(--active);
+  border-radius: 9px;
+  width: 38px;
+  height: 38px;
+}
+.ifood-kpi h2 {
+  margin: 11px 0 2px;
+  font-size: .9rem;
+  color: var(--muted);
+}
+.ifood-kpi p {
+  margin: 0;
+  color: var(--heading);
+  font-size: 1.6rem;
+  font-weight: 680;
+}
+.ifood-panel h2 {
+  margin: 0;
+  font-size: 1.04rem;
+}
+.ifood-empty {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  min-height: 140px;
+  text-align: center;
+  padding: 16px;
+}
+.ifood-empty p {
+  margin: 0;
+  color: var(--muted);
+  font-size: .88rem;
+}
+@media (min-width: 540px) {
+  .ifood-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 1000px) {
+  .ifood-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ifood-panels { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+}

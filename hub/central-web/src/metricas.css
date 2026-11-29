@@ -35,6 +35,13 @@
   font-size: .95rem;
   font-weight: 700;
 }
+.metricas-channel {
+  background: var(--active);
+  color: var(--blue);
+  border-radius: 5px;
+  padding: 3px 7px;
+  font-weight: 660;
+}
 .metricas-back, .metricas-topbar-actions .theme-toggle {
   min-height: 36px;
 }
