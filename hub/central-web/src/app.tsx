@@ -58,6 +58,7 @@ import {
   janela,
   lerResumo,
   isSegmento,
+  nomesSegmento,
 } from "./resumo";
 import type { Ambiente, Estado, Evento, Resumo, Segmento, Tarefa } from "./resumo";
 import { ApiConsumption } from "./consumo";
@@ -521,11 +522,11 @@ function App() {
             {page !== "infraestrutura" && page !== "documentacao" && page !== "conta" && page !== "usuarios" && <>
             <Layers size={15} />
             <span>Segmento</span>
-            {scopes.length > 1 ? (
+            {scopes.length > 0 ? (
               <select
-                className="segment-picker"
+                className="segment-picker hub-segment-picker"
                 aria-label="Segmento da Central"
-                value={resumo?.segmento ?? request.segmento}
+                value={resumo?.segmento ?? request.segmento ?? scopes[0]}
                 onChange={(event) => {
                   const value = event.target.value;
                   if (isSegmento(value) && scopes.includes(value))
@@ -533,19 +534,15 @@ function App() {
                 }}
               >
                 {scopes.map((segmento) => (
-                  <option key={segmento}>{segmento}</option>
+                  <option key={segmento} value={segmento}>{nomesSegmento[segmento]}</option>
                 ))}
+                <optgroup label="Aguardando conexão" disabled>
+                  <option value="home-center">Home Center</option>
+                  <option value="supermercado">Supermercado</option>
+                </optgroup>
               </select>
             ) : (
-              <strong
-                aria-label={
-                  resumo
-                    ? "Segmento " + resumo.segmento
-                    : "Segmento indisponível"
-                }
-              >
-                {resumo?.segmento ?? "—"}
-              </strong>
+              <strong aria-label="Segmento indisponível">—</strong>
             )}
             </>}
             {themeToggle}
@@ -1007,7 +1004,7 @@ function TaskDetail({ value, close }: { value: Tarefa; close: () => void }) {
             <p>Ensaio com dados sintéticos. Nenhuma leitura comercial.</p>
           ) : value.evidencia.modo === "referencia_congelada" ? (
             <>
-              <p>Referência congelada FARMA · READY {value.evidencia.revisao} · simulação offline</p>
+              <p>Referência congelada FarmaLíder · READY {value.evidencia.revisao} · simulação offline</p>
               <dl>
                 <dt>Etapa</dt><dd>{etapasReplay[value.evidencia.etapa]}</dd>
                 <dt>Último lote confirmado</dt><dd>{value.evidencia.ultimo_lote} / {value.evidencia.lotes_total}</dd>

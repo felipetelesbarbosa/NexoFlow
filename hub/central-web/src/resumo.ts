@@ -17,7 +17,7 @@ export const etapasNoturno = {
   analytics_final: "Analytics após Recompra",
 } as const;
 export const motivosNoturno = {
-  RESERVA_FARMA: "Reserva FARMA: retirada do grupo Opt-Out LGPD adiada para a próxima carga.",
+  RESERVA_FARMA: "Reserva da FarmaLíder: retirada do grupo Opt-Out LGPD adiada para a próxima carga.",
   COBERTURA_PARCIAL: "Anúncios: cobertura incompleta; verificar na próxima carga.",
   RESPOSTA_INCERTA: "Publicação sem confirmação: conferir a revisão e o recibo antes de repetir.",
   FONTE_ESSENCIAL_INCOMPLETA: "Fonte essencial incompleta: conferir a cobertura antes de publicar.",
@@ -104,6 +104,10 @@ export type Tarefa = {
 };
 export type Evento = { tipo: string; ocorrido_em: string; recebido_em: string };
 export type Segmento = "FARMA" | "PET";
+export const nomesSegmento: Record<Segmento, string> = {
+  FARMA: "FarmaLíder",
+  PET: "Pets Líder",
+};
 export const isSegmento = (value: unknown): value is Segmento =>
   value === "FARMA" || value === "PET";
 export const estadosWorker = {

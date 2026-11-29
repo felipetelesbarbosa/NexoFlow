@@ -363,6 +363,10 @@ header strong {
 .segment-picker {
   cursor: pointer;
 }
+.hub-segment-picker {
+  min-width: 0;
+  max-width: 126px;
+}
 .header-right svg {
   color: var(--muted);
 }
@@ -867,6 +871,7 @@ td {
   }
 }
 @media (max-width: 680px) {
+  .hub-segment-picker { max-width: 90px; }
   .charts {
     grid-template-columns: 1fr;
   }
@@ -1023,6 +1028,11 @@ td {
   }
   header > .crumb + svg {
     display: none;
+  }
+  .workspace > header > strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .header-right {
     gap: 3px;

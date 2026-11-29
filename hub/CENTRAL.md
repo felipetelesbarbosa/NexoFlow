@@ -189,6 +189,8 @@ Inclua [compose.metricas-hml.yaml](compose.metricas-hml.yaml) depois dos complem
 
 A seção **NexoFlow Métricas** reúne os painéis por canal. **Delivery** e **iFood** abrem em abas separadas do navegador, com atalho para a Central. Delivery conserva o endereço `/#metricas`. A prévia do iFood, em `/#ifood`, está disponível para o Super Admin e apresenta as redes FarmaLíder, Pets Líder e Supermercado. As lojas, vendas, pedidos e estoque serão vinculados em uma etapa posterior.
 
+Delivery permite selecionar Home Center para ver o estado da conexão. A Central lista Home Center e Supermercado como segmentos que aguardam conexão. As integrações e permissões existentes continuam usando as chaves `FARMA` e `PET`; a interface mostra **FarmaLíder** e **Pets Líder**.
+
 Delivery tem nove páginas, com abas no desktop e seletor no celular. O filtro de datas acompanha a navegação. Base de clientes é de todo o histórico. Evolução fica em Resumo e Vendas. Eventos e diagnósticos de atualização continuam na Central de Operações.
 
 - **Resumo e Vendas:** usam os totais e a série da READY. O ticket do Resumo é a razão entre faturamento e pedidos do intervalo.

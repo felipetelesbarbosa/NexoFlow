@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Banknote, CalendarDays, Package, Printer, ShoppingBag, Truck } from "lucide-react";
-import { dataLocal } from "./resumo";
+import { dataLocal, nomesSegmento } from "./resumo";
 import { paginasMetricas, previas } from "./metricas-paginas";
 import type { PaginaMetricas } from "./metricas-paginas";
 import { Anuncios, PedidosAnuncios, PreviaMetricas, Produtos, conferirPublicacao, lerAnuncios, lerProdutos } from "./metricas-relatorios";
@@ -168,6 +168,8 @@ function GraficoVendas({ report, indicador }: { report: Vendas; indicador: Indic
 }
 
 export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
+  const [segmento, setSegmento] = useState<"farma" | "home-center">("farma");
+  const homeCenter = segmento === "home-center";
   const [filtros, setFiltros] = useState<Periodo>(() => {
     const hoje = dataLocal(new Date());
     return { inicio: hoje.slice(0, 7) + "-01", fim: hoje };
@@ -178,7 +180,7 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
     { destino: "produtos"; dados: RelatorioProdutos } |
     { destino: "anuncios"; dados: RelatorioAnuncios }
   >();
-  const destino = pagina === "resumo" || pagina === "vendas" ? "vendas"
+  const destino = homeCenter ? null : pagina === "resumo" || pagina === "vendas" ? "vendas"
     : pagina === "produtos" || pagina === "anuncios" ? pagina : null;
   const atual = carregado?.destino === destino &&
     carregado.dados.inicio === consulta.inicio && carregado.dados.fim === consulta.fim ? carregado : undefined;
@@ -198,7 +200,7 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
     fetch("/api/central/v1/metricas/" + destino + "?" + new URLSearchParams(consulta), {
       credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
     }).then(async (response) => {
-      if (response.status === 403) throw new Error("Sua conta não tem acesso a este relatório FARMA.");
+      if (response.status === 403) throw new Error("Sua conta não tem acesso a este relatório da FarmaLíder.");
       if (!response.ok) throw new Error("Não foi possível consultar a fonte na VPS. Tente novamente.");
       const report = await response.json();
       conferirPublicacao(report, consulta);
@@ -238,20 +240,36 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
     <div className="metricas">
       <header className="metricas-heading">
         <div>
-          <p className="metricas-kicker"><span className="metricas-print-name">NexoFlow Métricas</span><span>FARMA</span></p>
+          <p className="metricas-kicker"><span className="metricas-print-name">NexoFlow Métricas</span>
+            <span>{homeCenter ? "Home Center" : nomesSegmento.FARMA}</span></p>
           <h1>{paginasMetricas[pagina]}</h1>
-          <p>{previa ? previas[previa].escopo : "Homologação · Dados reais da VPS"}</p>
+          {!homeCenter && <p>{previa ? previas[previa].escopo : "Homologação · Dados reais da VPS"}</p>}
         </div>
-        {destino && <div className="metricas-export">
-          <button className="metricas-secondary" disabled={!atual || carregando} onClick={() => window.print()}>
-            <Printer size={16} aria-hidden="true" /> Imprimir
-          </button>
-          <button className="refresh" title="Abra a impressão e selecione Salvar como PDF" disabled={!atual || carregando}
-            onClick={() => window.print()}>
-            Exportar PDF <ArrowUpRight size={16} aria-hidden="true" />
-          </button>
-        </div>}
+        <div className="metricas-heading-actions">
+          <label className="metricas-search">Segmento
+            <select aria-label="Segmento do Delivery" value={segmento} onChange={(event) => {
+              setCarregado(undefined);
+              setFalha(undefined);
+              setSegmento(event.target.value === "home-center" ? "home-center" : "farma");
+            }}>
+              <option value="farma">{nomesSegmento.FARMA}</option>
+              <option value="home-center">Home Center</option>
+            </select>
+          </label>
+          {destino && <div className="metricas-export">
+            <button className="metricas-secondary" disabled={!atual || carregando} onClick={() => window.print()}>
+              <Printer size={16} aria-hidden="true" /> Imprimir
+            </button>
+            <button className="refresh" title="Abra a impressão e selecione Salvar como PDF" disabled={!atual || carregando}
+              onClick={() => window.print()}>
+              Exportar PDF <ArrowUpRight size={16} aria-hidden="true" />
+            </button>
+          </div>}
+        </div>
       </header>
+      {homeCenter ? (
+        <p className="metricas-empty" role="status">Home Center aguarda conexão com a fonte de dados.</p>
+      ) : <>
       {pagina !== "base" && <form className="metricas-filter" onSubmit={(event) => {
         event.preventDefault();
         const intervalo = Date.parse(filtros.fim) - Date.parse(filtros.inicio);
@@ -352,7 +370,8 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
 
         </>
       )}
-      {atual && <p className="metricas-foot">Fonte PostgreSQL da VPS · FARMA · Revisão {atual.dados.revisao}</p>}
+      {atual && <p className="metricas-foot">Fonte PostgreSQL da VPS · FarmaLíder · Revisão {atual.dados.revisao}</p>}
+      </>}
     </div>
   );
 }
