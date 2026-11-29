@@ -132,7 +132,7 @@ test("navegar, filtrar e atualizar com revogação de acesso", async ({
   );
   await page.goto("/");
   await expect(
-    page.getByRole("button", { name: "NexoFlow Métricas" }),
+    page.getByRole("button", { name: "Delivery" }),
   ).toBeDisabled();
   await page.getByRole("button", { name: /Detalhes da execução/ }).click();
   await expect(page.getByRole("dialog")).toContainText(summary.tarefas[0].id);
@@ -245,7 +245,7 @@ for (const width of [320, 375]) {
       await fits();
       await page.getByRole("button", { name: "Abrir menu" }).click();
       await expect(
-        page.getByRole("button", { name: "NexoFlow Métricas" }),
+        page.getByRole("button", { name: "Delivery" }),
       ).toBeDisabled();
       await page.getByRole("link", { name: "Execuções", exact: true }).click();
       await page.getByLabel("Estado da execução").selectOption("concluida");
@@ -342,8 +342,10 @@ test("trocar segmentos autorizados limpa dados e descarta respostas superadas; r
   await expect(picker).toHaveCount(0);
   await page.getByRole("button", { name: "Atualizar", exact: true }).click();
   await expect(farma).toBeVisible();
-  await expect(page.getByLabel("Segmento FARMA")).toBeVisible();
-  await expect(picker).toHaveCount(0);
+  await expect(picker).toHaveValue("FARMA");
+  await expect(picker.locator("option")).toHaveText(["FarmaLíder", "Home Center", "Supermercado"]);
+  await expect(picker.getByRole("option", { name: "Home Center" })).toBeDisabled();
+  await expect(picker.getByRole("option", { name: "Supermercado" })).toBeDisabled();
 });
 
 test("infraestrutura em uma aba própria e uma coleta atrasada no celular", async ({ page }) => {
@@ -443,10 +445,10 @@ test("troca de ambiente exibe apenas resultados e segmentos do destino", async (
   await expect(environment).toHaveValue("homologacao");
   await expect(page.getByRole("button", { name: /Detalhes da execução/ })).toBeVisible();
   await environment.selectOption("producao");
-  await expect(page.getByLabel("Segmento PET", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Segmento da Central")).toHaveValue("PET");
   await expect(page.getByRole("button", { name: /Detalhes da execução/ })).toHaveCount(0);
   await environment.selectOption("homologacao");
-  await expect(page.getByLabel("Segmento FARMA", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Segmento da Central")).toHaveValue("FARMA");
   await expect(page.getByRole("button", { name: /Detalhes da execução/ })).toBeVisible();
 });
 
@@ -507,7 +509,7 @@ test("só o Super Admin vê o cadastro de convites e o atalho para autorização
   await expect(page.getByText("Área exclusiva do Super Admin.")).toBeVisible();
   await expect(page.getByRole("link", { name: /Autorizar convidados no Cloudflare Access/ })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Gerenciar Usuários", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "NexoFlow Métricas", exact: true })).toHaveCount(1);
+  await expect(page.getByRole("link", { name: "Delivery", exact: true })).toHaveCount(1);
   admin = true;
   await page.reload();
   await expect(page.getByRole("region", { name: "Autorizar na Cloudflare" })).toBeVisible();
@@ -554,22 +556,22 @@ test("só o Super Admin vê o cadastro de convites e o atalho para autorização
   await expect(page.getByText("aceito@example.invalid", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Cancelar convite" })).toHaveCount(0);
   await page.getByRole("button", { name: "Cancelados (2)" }).click();
-  await expect(page.getByText("Expirado · FARMA", { exact: true })).toBeVisible();
-  await expect(page.getByText("Cancelado · FARMA", { exact: true })).toBeVisible();
+  await expect(page.getByText("Expirado · FarmaLíder", { exact: true })).toBeVisible();
+  await expect(page.getByText("Cancelado · FarmaLíder", { exact: true })).toBeVisible();
   await page.getByLabel("E-mail do convidado").fill("convidado@example.invalid");
   await page.getByLabel("Papel do usuário").selectOption("admin");
-  await page.getByLabel("FARMA", { exact: true }).check();
+  await page.getByLabel("FarmaLíder", { exact: true }).check();
   await page.getByRole("button", { name: "Criar convite" }).click();
   await expect(page.getByLabel(/Link de uso único/)).toHaveValue(
     "https://central.nexoflowhub.com.br/#convite/" + "c".repeat(43),
   );
   expect(conviteEnviado).toEqual({ email: "convidado@example.invalid", segmentos: ["FARMA"], papel: "admin" });
   await page.getByLabel("E-mail do convidado").fill("metricas@example.invalid");
-  await page.getByLabel("PET", { exact: true }).check();
+  await page.getByLabel("Pets Líder", { exact: true }).check();
   await page.getByLabel("Papel do usuário").selectOption("convidado_metricas");
-  await expect(page.getByLabel("FARMA", { exact: true })).toBeChecked();
-  await expect(page.getByLabel("PET", { exact: true })).not.toBeChecked();
-  await expect(page.getByLabel("PET", { exact: true })).toBeDisabled();
+  await expect(page.getByLabel("FarmaLíder", { exact: true })).toBeChecked();
+  await expect(page.getByLabel("Pets Líder", { exact: true })).not.toBeChecked();
+  await expect(page.getByLabel("Pets Líder", { exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "Criar convite" }).click();
   await expect(page.getByLabel(/Link de uso único/)).toHaveValue(
     "https://central.nexoflowhub.com.br/#convite/" + "c".repeat(43),
@@ -607,12 +609,12 @@ test("Vendas FARMA abre em outra aba, mostra os indicadores e imprime no celular
   await central.getByRole("button", { name: "Abrir menu" }).click();
   const [page] = await Promise.all([
     central.waitForEvent("popup", { timeout: 5000 }),
-    central.getByRole("link", { name: "NexoFlow Métricas", exact: true }).click(),
+    central.getByRole("link", { name: "Delivery", exact: true }).click(),
   ]);
   await page.setViewportSize({ width: 320, height: 740 });
   await expect(central).toHaveURL(/#geral$/);
   await expect(page).toHaveURL(/#metricas$/);
-  await expect(page).toHaveTitle("Vendas · NexoFlow Métricas");
+  await expect(page).toHaveTitle("Vendas · Delivery · NexoFlow Métricas");
   await expect(page.locator("html")).toHaveAttribute("data-tema", "grafite");
   await expect(page.getByRole("navigation", { name: "Navegação principal" })).toHaveCount(0);
   await expect(page.getByLabel("Página", { exact: true })).toHaveValue("vendas");
@@ -665,7 +667,7 @@ test("Vendas FARMA não consulta dados quando a sessão não tem permissão", as
     if (request.url().includes("/metricas/vendas?")) accesses++;
   });
   await page.goto("/#metricas");
-  await expect(page.getByText("NexoFlow Métricas indisponível para esta conta.")).toBeVisible();
+  await expect(page.getByText("Delivery indisponível para esta conta.")).toBeVisible();
   expect(accesses).toBe(0);
 });
 
@@ -764,7 +766,7 @@ test("Central mostra checkpoint e falha da referência congelada sem expor dados
   await page.goto("/");
   await page.getByRole("button",{name:/Detalhes da execução/}).click();
   const pane=page.getByRole("region",{name:"Cobertura das fontes"});
-  await expect(pane).toContainText("Referência congelada FARMA");
+  await expect(pane).toContainText("Referência congelada FarmaLíder");
   await expect(pane).toContainText("3 / 3");
   await expect(pane).toContainText("Do checkpoint confirmado");
   await expect(pane).toContainText("Recompra D+25");
@@ -848,9 +850,93 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
   }
   await expect(page.getByLabel("Início", { exact: true })).toHaveCount(0);
   await page.setViewportSize({ width: 1280, height: 800 });
-  const navigation = page.getByRole("navigation", { name: "Páginas do NexoFlow Métricas" });
+  const navigation = page.getByRole("navigation", { name: "Páginas de Delivery" });
   await expect(navigation.getByRole("link")).toHaveCount(9);
   await navigation.getByRole("link", { name: "Produtos mais vendidos" }).click();
   await expect(page.getByRole("progressbar", { name: "Produto de teste" })).toBeVisible();
   await expect(navigation.getByRole("link", { name: "Produtos mais vendidos" })).toHaveAttribute("aria-current", "page");
+});
+
+test("NexoFlow Métricas organiza Delivery e iFood em novas abas", async ({ page, context }) => {
+  await context.route("**/api/central/v1/sessao", (route) => route.fulfill({
+    json: { ambientes: ["homologacao"], papel: "super_admin", hub_disponivel: true,
+      metricas_farma: true, gerencia_usuarios: true },
+  }));
+
+  await page.goto("/#documentacao");
+  const nav = page.getByRole("navigation", { name: "Navegação principal" });
+  await expect(nav.getByText("NexoFlow Métricas", { exact: true })).toBeVisible();
+  expect(await nav.getByRole("link").allTextContents()).toEqual(expect.arrayContaining(["Delivery", "iFood"]));
+  await expect(nav.getByRole("link", { name: "Delivery", exact: true })).toHaveAttribute("href", "/#metricas");
+  const [ifood] = await Promise.all([
+    page.waitForEvent("popup"),
+    nav.getByRole("link", { name: "iFood", exact: true }).click(),
+  ]);
+  await expect(page).toHaveURL(/#documentacao$/);
+  await expect(ifood).toHaveURL(/#ifood$/);
+  await expect(ifood).toHaveTitle("Visão geral · iFood · NexoFlow Métricas");
+  await expect(ifood.getByRole("heading", { name: "Visão geral", exact: true })).toBeVisible();
+  await expect(ifood.getByRole("status")).toHaveText("Aguardando conexão com o iFood");
+  await expect(ifood.getByRole("link", { name: "Voltar à Central" })).toHaveAttribute("href", "/#geral");
+  const rede = ifood.getByLabel("Rede", { exact: true });
+  await expect(rede.locator("option")).toHaveText(["Todas as redes", "FarmaLíder", "Pets Líder", "Supermercado"]);
+  await rede.selectOption("pets");
+  await expect(ifood.getByRole("region", { name: "Lojas da rede" })).toContainText("Pets Líder");
+  await expect(ifood.getByLabel("Loja", { exact: true })).toBeDisabled();
+
+  await ifood.setViewportSize({ width: 320, height: 800 });
+  const seletor = ifood.getByLabel("Página", { exact: true });
+  for (const [slug, titulo] of [["vendas", "Vendas"], ["pedidos", "Pedidos"], ["estoque", "Estoque"]]) {
+    await seletor.selectOption(slug);
+    await expect(ifood.getByRole("heading", { level: 1, name: titulo })).toBeVisible();
+    await expect(rede).toHaveValue("pets");
+  }
+  await expect(ifood.getByRole("heading", { name: "Produtos com estoque baixo" })).toBeVisible();
+  expect(await ifood.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test("prévia de iFood exige Super Admin", async ({ page }) => {
+  await page.route("**/api/central/v1/sessao", (route) => route.fulfill({
+    json: { ambientes: ["homologacao"], papel: "admin", hub_disponivel: true,
+      metricas_farma: true, gerencia_usuarios: false },
+  }));
+  await page.goto("/#documentacao");
+  await expect(page.getByRole("link", { name: "Delivery", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "iFood", exact: true })).toHaveCount(0);
+  await page.goto("/#ifood/estoque");
+  await expect(page.getByRole("status")).toHaveText("iFood indisponível para esta conta.");
+  await expect(page.getByRole("heading", { name: "Estoque por loja" })).toHaveCount(0);
+});
+
+test("Delivery oferece Home Center sem consultar ou exibir dados da FarmaLíder", async ({ page }) => {
+  await page.route("**/api/central/v1/sessao", (route) => route.fulfill({
+    json: { ambientes: ["homologacao"], metricas_farma: true, hub_disponivel: true },
+  }));
+  const consultaMetricas = [];
+  await page.route("**/api/central/v1/metricas/**", (route) => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    consultaMetricas.push(pathname);
+    return route.fulfill({ json: {
+      inicio: searchParams.get("inicio"), fim: searchParams.get("fim"), segmento: "FARMA",
+      fonte: "data_studio_producao", revisao: "f3f4cbfd-eb3d-4c37-973c-b17190c3fe27", versao: 15, dias: [],
+      totais: { pedidos: 1, produtos_centavos: 1000, frete_centavos: 100, faturamento_centavos: 1100 },
+    } });
+  });
+  await page.setViewportSize({ width: 320, height: 760 });
+  await page.goto("/#metricas");
+  await expect(page.getByRole("region", { name: "Indicadores de vendas" })).toBeVisible();
+  const segmento = page.getByLabel("Segmento do Delivery");
+  await expect(segmento.locator("option")).toHaveText(["FarmaLíder", "Home Center"]);
+  await segmento.selectOption("home-center");
+  await expect(page.getByRole("status")).toHaveText("Home Center aguarda conexão com a fonte de dados.");
+  await expect(page.getByRole("region", { name: "Indicadores de vendas" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Exportar PDF" })).toHaveCount(0);
+  await page.getByLabel("Página", { exact: true }).selectOption("pedidos-dos-anuncios");
+  await expect(page.getByRole("heading", { name: "Pedidos dos Anúncios" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Buscar pedidos" })).toHaveCount(0);
+  expect(consultaMetricas).toEqual(["/api/central/v1/metricas/vendas"]);
+  await page.getByLabel("Página", { exact: true }).selectOption("vendas");
+  await segmento.selectOption("farma");
+  await expect(page.getByRole("region", { name: "Indicadores de vendas" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });

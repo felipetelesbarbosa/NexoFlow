@@ -173,7 +173,7 @@ Para suspender a administração, retire o Compose adicional e preserve `central
 
 ## Piloto privado de Vendas FARMA
 
-O piloto abre pelo link **NexoFlow Métricas** da Central de **homologação** e consulta os dados reais publicados no PostgreSQL comercial. O acesso de leitura está disponível para todo Admin, Super Admin ou Convidado · Métricas ativo com permissão FARMA. Convidados · Hub e operadores sem FARMA não podem consultar a API nem abrir Vendas. A primeira página exibe pedidos válidos, receita de produtos, frete e faturamento, com filtros inclusivos de até 366 dias. A impressão A4 e a opção **Exportar PDF** usam a caixa de impressão do navegador. Para gravar um arquivo, selecione **Salvar como PDF**.
+O piloto abre pelo link **Delivery**, na seção **NexoFlow Métricas** da Central de **homologação** e consulta os dados reais publicados no PostgreSQL comercial. O acesso de leitura está disponível para todo Admin, Super Admin ou Convidado · Métricas ativo com permissão FARMA. Convidados · Hub e operadores sem FARMA não podem consultar a API nem abrir Vendas. A primeira página exibe pedidos válidos, receita de produtos, frete e faturamento, com filtros inclusivos de até 366 dias. A impressão A4 e a opção **Exportar PDF** usam a caixa de impressão do navegador. Para gravar um arquivo, selecione **Salvar como PDF**.
 
 Para conceder leitura, o Super Admin define o papel Admin ou Convidado · Métricas em **Gerenciar Usuários** ou já emite o convite com esse papel. Não é necessário acrescentar credenciais ou exceções por produto a cada Admin. Por compatibilidade, `central_metricas_leitores.json` e [compose.metricas-leitores-hml.yaml](compose.metricas-leitores-hml.yaml) continuam suportados para identidades ativas ainda sem papel explícito: as chaves com valor `true` são Admins legados. Um papel explícito no volume da Central prevalece inclusive sobre esse arquivo. Para revogar somente o Métricas de um Admin, altere o papel para Convidado · Hub; a revogação de acesso à Central encerra ambos. Preserve o volume `central_profiles` no backup. A migração das tabelas de papéis para os três valores é transacional e preserva as linhas. **Não reverta para uma API que desconhece Convidado · Métricas enquanto houver vínculos ativos ou convites pendentes desse papel:** a API antiga não distingue os produtos. Antes de qualquer reversão, bloqueie os respectivos acessos e cancele os convites exclusivos e reconcilie os arquivos legados; não restaure um backup antigo por cima dos acessos atuais.
 
@@ -185,9 +185,13 @@ Inclua [compose.metricas-hml.yaml](compose.metricas-hml.yaml) depois dos complem
 
 **Reversão.** Retire o complemento da API e recrie os serviços da Central com as imagens anteriores. O acesso de leitura pode ser revogado separadamente. Preserve o volume de perfis e as revisões comerciais.
 
-### Abas FARMA do Métricas
+### Delivery e iFood
 
-O Métricas tem nove páginas, com abas no desktop e seletor no celular. O filtro de datas acompanha a navegação. Base de clientes é de todo o histórico. Evolução fica em Resumo e Vendas. Eventos e diagnósticos de atualização continuam na Central de Operações.
+A seção **NexoFlow Métricas** reúne os painéis por canal. **Delivery** e **iFood** abrem em abas separadas do navegador, com atalho para a Central. Delivery conserva o endereço `/#metricas`. A prévia do iFood, em `/#ifood`, está disponível para o Super Admin e apresenta as redes FarmaLíder, Pets Líder e Supermercado. As lojas, vendas, pedidos e estoque serão vinculados em uma etapa posterior.
+
+Delivery permite selecionar Home Center para ver o estado da conexão. A Central lista Home Center e Supermercado como segmentos que aguardam conexão. As integrações e permissões existentes continuam usando as chaves `FARMA` e `PET`; a interface mostra **FarmaLíder** e **Pets Líder**.
+
+Delivery tem nove páginas, com abas no desktop e seletor no celular. O filtro de datas acompanha a navegação. Base de clientes é de todo o histórico. Evolução fica em Resumo e Vendas. Eventos e diagnósticos de atualização continuam na Central de Operações.
 
 - **Resumo e Vendas:** usam os totais e a série da READY. O ticket do Resumo é a razão entre faturamento e pedidos do intervalo.
 - **Produtos mais vendidos:** lê cinco colunas de `farma.ds_bi_itens`. A receita e a quantidade consideram todo o período. Apenas o ranking e sua busca são limitados a 50 produtos.

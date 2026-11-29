@@ -30,6 +30,7 @@ import {
   RefreshCw,
   Search,
   Server,
+  ShoppingBag,
   SlidersHorizontal,
   Sun,
   UserRound,
@@ -57,6 +58,7 @@ import {
   janela,
   lerResumo,
   isSegmento,
+  nomesSegmento,
 } from "./resumo";
 import type { Ambiente, Estado, Evento, Resumo, Segmento, Tarefa } from "./resumo";
 import { ApiConsumption } from "./consumo";
@@ -64,6 +66,7 @@ import { Infrastructure } from "./infraestrutura";
 import { AceitarConvite, GerenciarUsuarios } from "./usuarios";
 import { Metricas } from "./metricas";
 import { enderecoMetricas, paginaMetricasDoHash, paginasMetricas } from "./metricas-paginas";
+import { enderecoIfood, Ifood, paginaIfoodDoHash, paginasIfood } from "./ifood";
 import { MinhaConta } from "./minha-conta";
 import { Documentation } from "./documentacao";
 import "./style.css";
@@ -78,7 +81,8 @@ const pages = {
   conta: { nome: "Minha Conta", icone: UserRound },
   usuarios: { nome: "Gerenciar Usuários", icone: UsersRound },
   convite: { nome: "Convite", icone: UsersRound },
-  metricas: { nome: "NexoFlow Métricas", icone: ChartNoAxesColumn },
+  metricas: { nome: "Delivery", icone: ChartNoAxesColumn },
+  ifood: { nome: "iFood", icone: ShoppingBag },
 } as const;
 type Page = keyof typeof pages;
 type Slice = ReturnType<typeof janela>;
@@ -87,6 +91,7 @@ function pageFromHash(): Page {
   const slug = window.location.hash.slice(1);
   if (slug.startsWith("convite/")) return "convite";
   if (slug.startsWith("metricas/")) return "metricas";
+  if (slug.startsWith("ifood/")) return "ifood";
   return Object.hasOwn(pages, slug) ? (slug as Page) : "geral";
 }
 
@@ -145,6 +150,7 @@ function App() {
   }
   const [page, setPage] = useState(pageFromHash);
   const [paginaMetricas, setPaginaMetricas] = useState(() => paginaMetricasDoHash(window.location.hash));
+  const [paginaIfood, setPaginaIfood] = useState(() => paginaIfoodDoHash(window.location.hash));
   const [compact, setCompact] = useState(false);
   const [menu, setMenu] = useState(false);
   const [metricsAccess, setMetricsAccess] = useState<boolean | null>(null);
@@ -201,6 +207,7 @@ function App() {
     const go = () => {
       setPage(pageFromHash());
       setPaginaMetricas(paginaMetricasDoHash(window.location.hash));
+      setPaginaIfood(paginaIfoodDoHash(window.location.hash));
       setMenu(false);
       main.current?.focus();
     };
@@ -244,12 +251,14 @@ function App() {
       setPaginaMetricas("vendas");
     }
   }, [metricsOnly, page]);
-  const needsSummary = sessionStatus === "ready" && hubAccess && page !== "documentacao" && page !== "conta" && page !== "usuarios" && page !== "convite" && page !== "metricas";
+  const ifood = page === "ifood" && !metricsOnly;
+  const needsSummary = sessionStatus === "ready" && hubAccess && page !== "documentacao" && page !== "conta" && page !== "usuarios" && page !== "convite" && page !== "metricas" && !ifood;
   useEffect(() => {
-    document.title = page === "metricas" || (metricsOnly && page !== "convite")
-      ? paginasMetricas[paginaMetricas] + " · NexoFlow Métricas"
+    document.title = ifood ? paginasIfood[paginaIfood] + " · iFood · NexoFlow Métricas"
+      : page === "metricas" || (metricsOnly && page !== "convite")
+      ? paginasMetricas[paginaMetricas] + " · Delivery · NexoFlow Métricas"
       : "Central de Operações · NexoFlow Hub";
-  }, [page, metricsOnly, paginaMetricas]);
+  }, [page, metricsOnly, paginaMetricas, ifood, paginaIfood]);
   useEffect(() => {
     if (!needsSummary) return;
     const stop = new AbortController();
@@ -327,7 +336,15 @@ function App() {
       {dark ? <Sun size={18} /> : <Moon size={18} />}
     </button>
   );
-  if (page === "metricas" || metricsOnly) {
+  if (page === "metricas" || metricsOnly || ifood) {
+    const canal = ifood ? "iFood" : "Delivery";
+    const acessoProduto = ifood ? isAdmin : metricsAccess;
+    const abaAtiva = ifood ? enderecoIfood(paginaIfood) : enderecoMetricas(paginaMetricas);
+    const abas = ifood
+      ? (Object.keys(paginasIfood) as (keyof typeof paginasIfood)[]).map((pagina) => (
+        { id: pagina, nome: paginasIfood[pagina], href: enderecoIfood(pagina) }))
+      : (Object.keys(paginasMetricas) as (keyof typeof paginasMetricas)[]).map((pagina) => (
+        { id: pagina, nome: paginasMetricas[pagina], href: enderecoMetricas(pagina) }));
     return (
       <div className="metricas-page">
         {skip}
@@ -336,6 +353,7 @@ function App() {
             <div className="metricas-brand">
               <img src="/nexoflow.ico" alt="" width="28" height="28" />
               <strong>NexoFlow Métricas</strong>
+              <span className="metricas-channel">{canal}</span>
             </div>
             <div className="metricas-topbar-actions">
               {hubAccess && <a href="/#geral" className="metricas-back">
@@ -344,29 +362,29 @@ function App() {
               {themeToggle}
             </div>
           </div>
-          {metricsAccess && (
-            <nav className="metricas-pages" aria-label="Páginas do NexoFlow Métricas">
+          {acessoProduto && (
+            <nav className="metricas-pages" aria-label={"Páginas de " + canal}>
               <label className="metricas-page-picker">Página
-                <select aria-label="Página" value={paginaMetricas} onChange={(event) => {
-                  const pagina = event.target.value as keyof typeof paginasMetricas;
-                  window.location.hash = enderecoMetricas(pagina).slice(1);
+                <select aria-label="Página" value={ifood ? paginaIfood : paginaMetricas} onChange={(event) => {
+                  const aba = abas.find(({ id }) => id === event.target.value);
+                  if (aba) window.location.hash = aba.href.slice(1);
                 }}>
-                  {(Object.keys(paginasMetricas) as (keyof typeof paginasMetricas)[]).map((pagina) => (
-                    <option key={pagina} value={pagina}>{paginasMetricas[pagina]}</option>
+                  {abas.map(({ id, nome, href }) => (
+                    <option key={href} value={id}>{nome}</option>
                   ))}
                 </select>
               </label>
-              {(Object.keys(paginasMetricas) as (keyof typeof paginasMetricas)[]).map((pagina) => (
-                <a key={pagina} href={enderecoMetricas(pagina)} aria-current={pagina === paginaMetricas ? "page" : undefined}>
-                  {paginasMetricas[pagina]}
+              {abas.map(({ nome, href }) => (
+                <a key={href} href={href} aria-current={href === abaAtiva ? "page" : undefined}>
+                  {nome}
                 </a>
               ))}
             </nav>
           )}
         </header>
         <main id="conteudo" tabIndex={-1} ref={main}>
-          {metricsAccess ? <Metricas pagina={paginaMetricas} /> : <p role="status">{metricsAccess === null
-            ? "Consultando acesso ao Métricas…" : "NexoFlow Métricas indisponível para esta conta."}</p>}
+          {acessoProduto ? (ifood ? <Ifood pagina={paginaIfood} /> : <Metricas pagina={paginaMetricas} />)
+            : <p role="status">{canal} indisponível para esta conta.</p>}
         </main>
       </div>
     );
@@ -392,7 +410,7 @@ function App() {
         <nav aria-label="Navegação principal">
           <div className="navlabel">Operação</div>
           {(Object.keys(pages) as Page[])
-            .filter((key) => key !== "convite" && key !== "metricas" && (key !== "usuarios" || isAdmin))
+            .filter((key) => key !== "convite" && key !== "metricas" && key !== "ifood" && (key !== "usuarios" || isAdmin))
             .map((key) => {
             const p = pages[key],
               Icon = p.icone;
@@ -414,23 +432,31 @@ function App() {
               </a>
             );
           })}
-          <div className="navlabel products">Produtos</div>
+          <div className="navlabel products">NexoFlow Métricas</div>
           {metricsAccess ? (
             <a href="/#metricas" target="_blank" rel="noopener noreferrer"
-              aria-label="NexoFlow Métricas" aria-description="Abre em nova aba"
-              title="Abrir NexoFlow Métricas em nova aba">
-              <ChartNoAxesColumn size={19} /><span>NexoFlow Métricas</span>
+              aria-label="Delivery" aria-description="Abre em nova aba"
+              title="Abrir Delivery em nova aba">
+              <ChartNoAxesColumn size={19} /><span>Delivery</span>
               <ExternalLink className="end" size={13} aria-hidden="true" />
             </a>
           ) : <button
             className="disabled-product"
             disabled
-            title="NexoFlow Métricas desabilitado"
+            title="Delivery indisponível para esta conta"
           >
             <ChartNoAxesColumn size={19} />
-            <span>NexoFlow Métricas</span>
+            <span>Delivery</span>
             <LockKeyhole size={13} className="end" />
           </button>}
+          {isAdmin && (
+            <a href={enderecoIfood("geral")} target="_blank" rel="noopener noreferrer"
+              aria-label="iFood" aria-description="Abre em nova aba"
+              title="Abrir iFood em nova aba">
+              <ShoppingBag size={19} /><span>iFood</span>
+              <ExternalLink className="end" size={13} aria-hidden="true" />
+            </a>
+          )}
         </nav>
         <div className="aside-bottom">
           <span className="homolog">
@@ -496,11 +522,11 @@ function App() {
             {page !== "infraestrutura" && page !== "documentacao" && page !== "conta" && page !== "usuarios" && <>
             <Layers size={15} />
             <span>Segmento</span>
-            {scopes.length > 1 ? (
+            {scopes.length > 0 ? (
               <select
-                className="segment-picker"
+                className="segment-picker hub-segment-picker"
                 aria-label="Segmento da Central"
-                value={resumo?.segmento ?? request.segmento}
+                value={resumo?.segmento ?? request.segmento ?? scopes[0]}
                 onChange={(event) => {
                   const value = event.target.value;
                   if (isSegmento(value) && scopes.includes(value))
@@ -508,19 +534,15 @@ function App() {
                 }}
               >
                 {scopes.map((segmento) => (
-                  <option key={segmento}>{segmento}</option>
+                  <option key={segmento} value={segmento}>{nomesSegmento[segmento]}</option>
                 ))}
+                <optgroup label="Aguardando conexão" disabled>
+                  <option value="home-center">Home Center</option>
+                  <option value="supermercado">Supermercado</option>
+                </optgroup>
               </select>
             ) : (
-              <strong
-                aria-label={
-                  resumo
-                    ? "Segmento " + resumo.segmento
-                    : "Segmento indisponível"
-                }
-              >
-                {resumo?.segmento ?? "—"}
-              </strong>
+              <strong aria-label="Segmento indisponível">—</strong>
             )}
             </>}
             {themeToggle}
@@ -982,7 +1004,7 @@ function TaskDetail({ value, close }: { value: Tarefa; close: () => void }) {
             <p>Ensaio com dados sintéticos. Nenhuma leitura comercial.</p>
           ) : value.evidencia.modo === "referencia_congelada" ? (
             <>
-              <p>Referência congelada FARMA · READY {value.evidencia.revisao} · simulação offline</p>
+              <p>Referência congelada FarmaLíder · READY {value.evidencia.revisao} · simulação offline</p>
               <dl>
                 <dt>Etapa</dt><dd>{etapasReplay[value.evidencia.etapa]}</dd>
                 <dt>Último lote confirmado</dt><dd>{value.evidencia.ultimo_lote} / {value.evidencia.lotes_total}</dd>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { horaLocal, isSegmento } from "./resumo";
+import { horaLocal, isSegmento, nomesSegmento } from "./resumo";
 import type { Segmento } from "./resumo";
 
 const api = "/api/central/v1";
@@ -33,7 +33,7 @@ const mensagens: Record<string, string> = {
   OPERADOR_JA_TEM_ACESSO: "Sua conta já tem acesso à Central.",
   PAPEL_SUPER_ADMIN_IMUTAVEL: "O papel do Super Admin não pode ser alterado aqui.",
   OPERADOR_NAO_ENCONTRADO: "A pessoa não tem um acesso ativo à Central.",
-  METRICAS_EXIGE_FARMA: "O Métricas está disponível somente para FARMA nesta etapa.",
+  METRICAS_EXIGE_FARMA: "O Métricas está disponível somente para FarmaLíder nesta etapa.",
   METRICAS_INDISPONIVEL: "A fonte de Métricas ainda não está disponível.",
 };
 const segmentOptions: Segmento[] = ["FARMA", "PET"];
@@ -134,7 +134,7 @@ export function GerenciarUsuarios() {
               <option value="admin">Admin · Hub e Métricas</option>
             </select>
             <small>Gerenciar Usuários é exclusivo do Super Admin. Métricas respeita os segmentos autorizados.</small>
-            {papel === "convidado_metricas" && <small>Somente Vendas FARMA. Sem acesso ao Hub.</small>}
+            {papel === "convidado_metricas" && <small>Somente Vendas da FarmaLíder. Sem acesso ao Hub.</small>}
             <fieldset className="invite-segments">
               <legend>Segmentos permitidos</legend>
               {segmentOptions.map((segmento) => (
@@ -145,7 +145,7 @@ export function GerenciarUsuarios() {
                       const value = event.target.value;
                       if (isSegmento(value)) setSegmentos(event.target.checked
                         ? [...segmentos, value] : segmentos.filter((item) => item !== value));
-                    }} /> {segmento}
+                    }} /> {nomesSegmento[segmento]}
                 </label>
               ))}
             </fieldset>
@@ -177,7 +177,7 @@ export function GerenciarUsuarios() {
             {acessos?.usuarios.map((user) => (
               <li key={user.id}>
                 <strong>{user.super_admin ? "Você · Super Admin" : user.email ?? "Usuário já cadastrado"}</strong>
-                <span>{user.segmentos.join(" · ")}</span>
+                <span>{user.segmentos.map((segmento) => nomesSegmento[segmento]).join(" · ")}</span>
                 {!user.super_admin && <small>{papeis[user.papel ?? "convidado"]}</small>}
                 {!user.email && !user.super_admin && <small>Identidade Access {user.id}</small>}
                 {!user.super_admin && <div className="access-role-actions" role="group" aria-label="Alterar papel">
@@ -185,7 +185,7 @@ export function GerenciarUsuarios() {
                     const atual = (user.papel ?? "convidado") === proximo;
                     const indisponivel = proximo === "convidado_metricas" && !user.segmentos.includes("FARMA");
                     return <button type="button" key={proximo} className="plain" aria-pressed={atual}
-                      title={atual ? "Papel atual" : indisponivel ? "Requer autorização FARMA" : undefined}
+                      title={atual ? "Papel atual" : indisponivel ? "Requer autorização da FarmaLíder" : undefined}
                       disabled={busy || atual || indisponivel} onClick={() => {
                         if (window.confirm(`Alterar o papel desta pessoa para ${papeis[proximo]}? Confira as políticas correspondentes no Cloudflare Access.`)) {
                           void alterar("/usuarios/papel", { id: user.id, papel: proximo }, "Papel atualizado. Confira as políticas no Cloudflare Access.");
@@ -228,7 +228,7 @@ export function GerenciarUsuarios() {
           {grupos[aba].map((invite) => (
             <li key={invite.id}>
               <strong>{invite.email}</strong>
-              <span>{estados[invite.estado]} · {invite.segmentos.join(" · ")}</span>
+              <span>{estados[invite.estado]} · {invite.segmentos.map((segmento) => nomesSegmento[segmento]).join(" · ")}</span>
               <small>{papeis[invite.papel ?? "convidado"]}</small>
               {invite.estado === "pendente" && <>
                 <small>Válido até {horaLocal(new Date(invite.expira_em * 1000))} · Belém</small>

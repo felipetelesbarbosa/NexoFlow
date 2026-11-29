@@ -13,11 +13,11 @@ type Route = {
 const definitions = {
   hub: {
     label: "API do Hub",
-    authentication: "Use o token do segmento para executar e consultar tarefas. O webhook Weni FARMA usa uma credencial própria.",
+    authentication: "Use o token do segmento para executar e consultar tarefas. O webhook Weni da FarmaLíder usa uma credencial própria.",
   },
   central: {
     label: "API da Central",
-    authentication: "Entre com sua conta individual no Cloudflare Access. A Central aplica as permissões do usuário para FARMA e PET.",
+    authentication: "Entre com sua conta individual no Cloudflare Access. A Central aplica as permissões do usuário para FarmaLíder e Pets Líder.",
   },
 };
 

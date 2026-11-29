@@ -35,6 +35,13 @@
   font-size: .95rem;
   font-weight: 700;
 }
+.metricas-channel {
+  background: var(--active);
+  color: var(--blue);
+  border-radius: 5px;
+  padding: 3px 7px;
+  font-weight: 660;
+}
 .metricas-back, .metricas-topbar-actions .theme-toggle {
   min-height: 36px;
 }
@@ -194,6 +201,8 @@
   color: var(--soft);
 }
 .metricas-search :is(input, select) { max-width: 100%; }
+.metricas-heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.metricas-heading-actions .metricas-search { margin: 0; }
 .metricas-table td.metricas-table-empty { text-align: left; color: var(--muted); white-space: normal; }
 
 @page { size: A4 portrait; margin: 12mm; }

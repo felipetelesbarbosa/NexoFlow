@@ -5,6 +5,7 @@ import {
   Radio, RefreshCw, Waypoints, X,
 } from "lucide-react";
 import { horaLocal } from "./resumo";
+import { nomesSegmento } from "./resumo";
 import type { Segmento } from "./resumo";
 
 const labels = { hub: "API do Hub", weni: "Webhook Weni" };
@@ -249,7 +250,7 @@ export function ApiConsumption({ segment, ambiente }: { segment?: Segmento; ambi
       <div className="title-row">
         <div>
           <h1>Consumo de APIs</h1>
-          <p className="updated">Tráfego recebido pelo Hub nas últimas 24 horas{data ? ` · ${data.segmento}` : ""}</p>
+          <p className="updated">Tráfego recebido pelo Hub nas últimas 24 horas{data ? ` · ${nomesSegmento[data.segmento]}` : ""}</p>
         </div>
         <button className="refresh" onClick={() => { setBefore(undefined); setRefresh((value) => value + 1); }}>
           <RefreshCw size={16} aria-hidden="true" /> Atualizar
