@@ -311,3 +311,39 @@ def test_postgres_receiver_confirms_only_one_row_on_replay(tmp_path):
             ).fetchone()["n"]
             == 1
         )
+
+
+def test_bad_record_keeps_healthy_tickets_and_interval_can_be_rechecked():
+    db = sqlite3.connect(":memory:")
+    initialize(db)
+    now = [NOW]
+    broken = [True]
+
+    def read(start, end):
+        if not start <= NOW <= end:
+            return [[]]
+        bad = event()
+        if broken[0]:
+            bad["metadata"]["tool_result"]["result"] = (
+                "Ticket created successfully! Response: {}"
+            )
+        return [[bad, event()]]
+
+    def send(body):
+        return {
+            "estado": "CONFIRMADO",
+            "recibo": str(uuid4()),
+            "recebido_em": iso(now[0]),
+        }
+
+    original = collect(db, read, send, lambda: now[0], PROJECT)
+    assert original["estado"] == "parcial" and original["entregues"] == 1
+    assert original["janelas_para_reconferir"] == 1
+    assert db.execute("select valor from controle where chave='continuo'").fetchone()[
+        0
+    ] == iso(NOW)
+    broken[0] = False
+    now[0] += timedelta(minutes=16)
+    result = collect(db, read, send, lambda: now[0], PROJECT)
+    assert result["estado"] == "confirmado" and result["janelas_para_reconferir"] == 0
+    assert db.execute("select count(*) from tickets").fetchone() == (1,)

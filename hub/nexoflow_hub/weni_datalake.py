@@ -122,8 +122,10 @@ def pages(client, token, start, end, *, deadline=None):
 def initialize(db):
     db.executescript("""
       CREATE TABLE IF NOT EXISTS controle(chave TEXT PRIMARY KEY, valor TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS revisoes(inicio TEXT NOT NULL, fim TEXT NOT NULL,
+        tentar_em TEXT NOT NULL, PRIMARY KEY(inicio,fim));
       CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY, ocorrido TEXT NOT NULL,
-        visto TEXT NOT NULL, recibo TEXT, recebido TEXT, tentado INTEGER NOT NULL DEFAULT 0, conflito INTEGER NOT NULL DEFAULT 0);
+        visto TEXT NOT NULL, recibo TEXT, recebido TEXT, tentado TEXT, conflito INTEGER NOT NULL DEFAULT 0);
     """)
 
 
@@ -156,6 +158,7 @@ def collect(db, read, send, clock, project, *, deadline=None):
 
     def window(start, end):
         ok = True
+        all_pages = True
         try:
             for batch in read(start, end):
                 for row in batch:
@@ -175,9 +178,9 @@ def collect(db, read, send, clock, project, *, deadline=None):
                     db.execute(
                         """INSERT INTO tickets(id,ocorrido,visto) VALUES(?,?,?)
                       ON CONFLICT(id) DO UPDATE SET
-                      conflito=CASE WHEN tickets.tentado=1 AND excluded.ocorrido<tickets.ocorrido
+                      conflito=CASE WHEN tickets.tentado IS NOT NULL AND excluded.ocorrido<tickets.ocorrido
                                     THEN 1 ELSE tickets.conflito END,
-                      ocorrido=CASE WHEN tickets.tentado=0 THEN min(tickets.ocorrido,excluded.ocorrido)
+                      ocorrido=CASE WHEN tickets.tentado IS NULL THEN min(tickets.ocorrido,excluded.ocorrido)
                                     ELSE tickets.ocorrido END""",
                         (ident, iso(occurred), iso(clock())),
                     )
@@ -187,8 +190,20 @@ def collect(db, read, send, clock, project, *, deadline=None):
                 str(exc) if isinstance(exc, DataError) else "LEITURA_WENI_INCOMPLETA"
             )
             ok = False
+            all_pages = False
+        if ok:
+            db.execute(
+                "DELETE FROM revisoes WHERE inicio=? AND fim=?", (iso(start), iso(end))
+            )
+        else:
+            db.execute(
+                """INSERT INTO revisoes VALUES(?,?,?) ON CONFLICT(inicio,fim)
+                          DO UPDATE SET tentar_em=excluded.tentar_em""",
+                (iso(start), iso(end), iso(now + timedelta(minutes=15))),
+            )
+        db.commit()
         counts["janelas_completas" if ok else "janelas_incompletas"] += 1
-        return ok
+        return all_pages
 
     activated = marker("ativado", now)
     save("ativado", activated)
@@ -211,14 +226,21 @@ def collect(db, read, send, clock, project, *, deadline=None):
     if window(sweep - timedelta(seconds=1), sweep_end):
         save("revisita", now - lookback if sweep_end >= recent else sweep_end)
 
+    retry = db.execute(
+        "SELECT inicio,fim FROM revisoes WHERE tentar_em<=? ORDER BY tentar_em,inicio LIMIT 1",
+        (iso(now),),
+    ).fetchone()
+    if retry:
+        window(stamp(retry[0]), stamp(retry[1]))
+
     pending = db.execute(
-        "SELECT id,ocorrido FROM tickets WHERE recibo IS NULL ORDER BY visto,id LIMIT 200"
+        "SELECT id,ocorrido FROM tickets WHERE recibo IS NULL ORDER BY tentado,visto,id LIMIT 200"
     ).fetchall()
     for ident, occurred in pending:
         if deadline is not None and monotonic() >= deadline:
             errors.add("ENTREGA_ADIADA")
             break
-        db.execute("UPDATE tickets SET tentado=1 WHERE id=?", (ident,))
+        db.execute("UPDATE tickets SET tentado=? WHERE id=?", (iso(clock()), ident))
         db.commit()
         try:
             receipt = send(
@@ -243,6 +265,9 @@ def collect(db, read, send, clock, project, *, deadline=None):
     remaining, conflicts = db.execute(
         "SELECT count(*) FILTER (WHERE recibo IS NULL),count(*) FILTER (WHERE conflito=1) FROM tickets"
     ).fetchone()
+    reviews = db.execute("SELECT count(*) FROM revisoes").fetchone()[0]
+    if reviews:
+        errors.add("JANELAS_PARA_RECONFERIR")
     if conflicts:
         errors.add("HORARIO_ORIGINAL_DIVERGENTE")
     # Reentregas de tickets já conhecidos pelo Hub têm recibo anterior à observação.
@@ -268,5 +293,6 @@ def collect(db, read, send, clock, project, *, deadline=None):
         "estado": "parcial" if errors or remaining else "confirmado",
         "motivos": sorted(errors),
         "entregas_pendentes": remaining,
+        "janelas_para_reconferir": reviews,
         "latencia_observada": latency,
     }
