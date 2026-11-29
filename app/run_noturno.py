@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import reservas_farma
+from ds_backend.contract import StorageError
 from network_session import session_scope
 from recompra import atomic_json, read_review
 from recompra_lock import execution_file_lock
@@ -265,10 +266,22 @@ def execute(root: Path = ROOT, *, runner=run_step, full: bool = False, reservas_
                 summary["reservas_farma_sha256"] = reservas.sha256
                 summary["contatos_reservados"] = len(reservas.contatos)
                 print(f"Reservas FARMA ativas: {len(reservas.contatos)} contatos; exclusões adiadas.", flush=True)
-            code = run_flow()
+            if segment() == "FARMA" and runner is run_step:
+                from noturno_coord import run_windows
+
+                if not postgres:
+                    raise RuntimeError("NOTURNO_FARMA_REQUER_COORDENACAO_POSTGRES")
+                code = run_windows(run_flow, summary)
+            else:
+                code = run_flow()
     except KeyboardInterrupt:
         code = 130
         print("[AVISO] Execução interrompida; confira os relatórios antes de retomar.")
+    except StorageError as exc:
+        if str(exc) == "DS_TRAVA_NOTURNO_EM_USO":
+            print("[AVISO] O Noturno já está reservado no PostgreSQL. Confira a execução anterior.", flush=True)
+        else:
+            print("[ERRO] A coordenação do Noturno no PostgreSQL precisa de conferência.", flush=True)
     except (OSError, RuntimeError) as exc:
         print(
             f"[ERRO] Rotina noturna interrompida ({type(exc).__name__}). Consulte os logs da etapa."

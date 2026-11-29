@@ -189,6 +189,13 @@ def create_app(store, token, *, reader=False):
         )
 
     if store.segment == "FARMA":
+        @api.post("/v1/noturno/coordenar")
+        async def coordinate(request: Request):
+            from functools import partial
+
+            from integrations.datastudio.commercial_lock import transition
+            return await invoke(request, partial(transition, store), ("origem", "tentativa", "acao"))
+
         @api.post("/v1/estados/parte")
         async def state_part(request: Request):
             from integrations.datastudio.state_parts import receive

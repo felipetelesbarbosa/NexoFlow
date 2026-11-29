@@ -1764,3 +1764,51 @@ def test_analytics_autoabort_checks_state_under_lock_and_preserves_receipts(stor
     assert attempt(rev).status_code == 409
     assert store.finish(rev, manifest, complete=True)["state"] == "READY"
     assert attempt(rev).status_code == 409
+
+
+def test_windows_and_hub_cannot_hold_the_same_commercial_run(store):
+    from concurrent.futures import ThreadPoolExecutor
+    from functools import partial
+    from threading import Barrier
+
+    from integrations.datastudio.commercial_lock import transition
+    from noturno_coord import CommercialRun
+
+    client = TestClient(create_app(store, "x" * 40))
+    def windows(**data):
+        response = client.post("/v1/noturno/coordenar", json=data, headers={"Authorization": "Bearer " + "x" * 40})
+        if response.status_code == 409:
+            raise StorageError(response.json()["error"])
+        response.raise_for_status()
+        return response.json()
+
+    contenders = [CommercialRun("windows", windows), CommercialRun("hub", partial(transition, store))]
+    barrier = Barrier(2)
+    def race(guard):
+        barrier.wait(timeout=5)
+        try:
+            guard.acquire()
+            return True
+        except StorageError as error:
+            assert str(error) == "DS_TRAVA_NOTURNO_EM_USO"
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        result = list(pool.map(race, contenders))
+    assert result.count(True) == 1
+    owner, other = contenders[result.index(True)], contenders[result.index(False)]
+    owner.acquire()  # resposta perdida, mesma tentativa
+    with pytest.raises(StorageError, match="DONO_DIVERGENTE"):
+        other.release()
+    with pytest.raises(StorageError, match="EM_USO"):
+        CommercialRun(other.origin, other.transition).acquire()
+    owner.release()
+    owner.release()
+    other.acquire()
+    with pytest.raises(StorageError, match="TENTATIVA_ENCERRADA"):
+        owner.acquire()
+    with pytest.raises(StorageError, match="TENTATIVA_ENCERRADA"):
+        owner.release()
+    other.release()
+    with pytest.raises(StorageError, match="ESTADO_NAO_AUTORIZADO"):
+        store.state_get("noturno_comercial_farma")
