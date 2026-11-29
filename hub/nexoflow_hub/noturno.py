@@ -33,12 +33,10 @@ def publication(task_id, stage, *, response_uncertain=False):
 
 
 def run_noturno(store, task, *, interrupt_after=None):
-    saved = store.checkpoints(task)
     scenario = task["cenario"]
-    partial_ads = scenario in {"dados_incompletos", "reserva_anuncios_incompletos"}
     adapter = None
     if store.settings.noturno_test_dsn:
-        from .noturno_adapters import Adapters, PublicationUncertain
+        from .noturno_adapters import Adapters
 
         adapter = Adapters(store, task)
     elif scenario in {
@@ -47,6 +45,35 @@ def run_noturno(store, task, *, interrupt_after=None):
         "recompra_resposta_perdida",
     }:
         raise RuntimeError("DESTINO_SINTETICO_OBRIGATORIO")
+    if adapter is None:
+        return _run_stages(store, task, adapter, interrupt_after)
+
+    from functools import partial
+
+    from ds_backend.contract import StorageError
+    from integrations.datastudio.commercial_lock import transition
+    from noturno_coord import CommercialRun
+
+    # O adaptador valida o banco sintético. Leituras e replays ficam independentes.
+    guard = CommercialRun("hub", partial(transition, adapter.pub))
+    try:
+        guard.acquire()
+    except StorageError as exc:
+        if str(exc) != "DS_TRAVA_NOTURNO_EM_USO":
+            raise
+        store.finish(task, "revisao_necessaria", error="NOTURNO_COMERCIAL_EM_USO")
+        return
+    _run_stages(store, task, adapter, interrupt_after)
+    final = store.get("FARMA", task["id"])
+    if final and final["estado"] in {"concluida", "parcial", "aguardando"}:
+        guard.release()
+
+
+def _run_stages(store, task, adapter, interrupt_after):
+    from .noturno_adapters import PublicationUncertain
+
+    scenario = task["cenario"]
+    saved = store.checkpoints(task)
     result: dict[str, Any]
     for step, stage in enumerate(NOTURNO_STAGES, start=1):
         if step in saved:
@@ -61,7 +88,7 @@ def run_noturno(store, task, *, interrupt_after=None):
                 return
             result = {
                 "venda": evaluate("FARMA", "normal")["venda"],
-                "cobertura_anuncios": "parcial" if partial_ads else "completa",
+                "cobertura_anuncios": "parcial" if scenario in {"dados_incompletos", "reserva_anuncios_incompletos"} else "completa",
             }
             if scenario in {"meta_recuperacao", "meta_consulta_direta_falha"}:
                 from .meta_recovery import evaluate_meta_fixture
