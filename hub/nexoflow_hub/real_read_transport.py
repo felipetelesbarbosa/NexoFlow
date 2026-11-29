@@ -57,7 +57,7 @@ class ReadOnlySession(requests.Session):
     def send(self, request, **kwargs):
         parsed = urlsplit(request.url)
         if (
-            request.method != "GET"
+            not self._method_allowed(request.method, parsed.path, parsed.query)
             or parsed.scheme != "https"
             or parsed.hostname != self.host
             or (parsed.port or 443) != self.port
@@ -98,3 +98,6 @@ class ReadOnlySession(requests.Session):
             return response
         finally:
             response.close()
+
+    def _method_allowed(self, method, path, query):
+        return method == "GET"

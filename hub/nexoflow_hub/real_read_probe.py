@@ -148,7 +148,7 @@ def meta_from_worker():
 
 
 @contextmanager
-def weni_client_from_worker(*, planning=False):
+def weni_client_from_worker(*, planning=False, transferencias=False):
     require_scope()
     from weni_client import WeniClient
 
@@ -179,6 +179,7 @@ def weni_client_from_worker(*, planning=False):
                     if planning
                     else set()
                 )
+                | ({"/api/v2/tickets.json"} if transferencias else set())
             ),
             proxy_var="HUB_SOURCE_PROXY_URL",
             proxy_expected="http://farma-fontes-egress:3128",

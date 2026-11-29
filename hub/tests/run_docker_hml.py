@@ -227,6 +227,7 @@ def main():
                         "hub/tests/test_orders.py",
                         "hub/tests/test_weni_events.py",
                         "hub/tests/test_weni_datalake.py",
+                        "hub/tests/test_transfer_reconciliation.py",
                         "hub/tests/test_history.py",
                         *(["hub/tests/test_central.py"] if args.central else []),
                         "-q",
