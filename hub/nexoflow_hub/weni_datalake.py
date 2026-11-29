@@ -3,6 +3,7 @@
 import ast
 import json
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
 from uuid import UUID
@@ -12,6 +13,8 @@ import httpx
 BASE = "https://flows.weni.ai/api/v2/"
 EVENTS = BASE + "events.json"
 SUCCESS = "Ticket created successfully! Response: "
+INTERVAL = timedelta(minutes=5)
+ALERT_AFTER = 3 * INTERVAL
 
 
 class DataError(ValueError):
@@ -34,6 +37,19 @@ def iso(value):
     return value.astimezone(UTC).isoformat(timespec="microseconds")
 
 
+def retry_after(value, now):
+    value = (value or "").strip()
+    try:
+        if value.isascii() and value.isdecimal():
+            return max(now + timedelta(seconds=int(value)), now + timedelta(seconds=1))
+        when = parsedate_to_datetime(value)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        return max(when.astimezone(UTC), now + timedelta(seconds=1))
+    except (ValueError, OverflowError):
+        return now + INTERVAL
+
+
 def ticket(row, project):
     if not isinstance(row, dict) or row.get("key") != "tool_result":
         raise DataError("FORMATO_EVENTO")
@@ -53,8 +69,14 @@ def ticket(row, project):
         for p in params
         if isinstance(p, dict) and p.get("name") == "project_id"
     ]
-    if projects != [project]:
-        raise DataError("PROJETO_DIVERGENTE")
+    if len(projects) != 1 or not isinstance(projects[0], str):
+        raise DataError("PROJETO_AMBIGUO")
+    try:
+        source_project = str(UUID(projects[0]))
+    except ValueError:
+        raise DataError("PROJETO_INVALIDO") from None
+    if source_project != project:
+        return None
     result = tool.get("result")
     if not isinstance(result, str):
         raise DataError("RESULTADO_INVALIDO")
@@ -182,7 +204,15 @@ def collect(db, read, send, clock, project, *, deadline=None):
         )
         db.commit()
 
+    resume_at = marker("weni_retomar_em", None)
+    source_stopped = resume_at is not None and now < resume_at
+    if source_stopped:
+        errors.add("WENI_AGUARDANDO_RETRY_AFTER")
+
     def window(start, end):
+        nonlocal resume_at, source_stopped
+        if source_stopped:
+            return False, False
         ok = True
         all_pages = True
         try:
@@ -212,14 +242,28 @@ def collect(db, read, send, clock, project, *, deadline=None):
                     )
                 db.commit()
         except (httpx.HTTPError, DataError, json.JSONDecodeError) as exc:
-            errors.add(
-                str(exc) if isinstance(exc, DataError) else "LEITURA_WENI_INCOMPLETA"
-            )
+            source_stopped = True
+            if (
+                isinstance(exc, httpx.HTTPStatusError)
+                and exc.response.status_code == 429
+            ):
+                resume_at = retry_after(
+                    exc.response.headers.get("Retry-After"), clock()
+                )
+                save("weni_retomar_em", resume_at)
+                errors.add("WENI_LIMITE_DE_CONSULTAS")
+            else:
+                errors.add(
+                    str(exc)
+                    if isinstance(exc, DataError)
+                    else "LEITURA_WENI_INCOMPLETA"
+                )
             ok = False
             all_pages = False
         if ok:
             db.execute(
-                "DELETE FROM revisoes WHERE inicio=? AND fim=?", (iso(start), iso(end))
+                "DELETE FROM revisoes WHERE inicio>=? AND fim<=?",
+                (iso(start), iso(end)),
             )
         else:
             db.execute(
@@ -233,16 +277,30 @@ def collect(db, read, send, clock, project, *, deadline=None):
 
     activated = marker("ativado", now)
     save("ativado", activated)
+    coverage_start = marker("inicio_cobertura", activated - timedelta(minutes=15))
+    save("inicio_cobertura", coverage_start)
     frontier = marker("continuo", recent)
     save("continuo", frontier)
-    hot_ok, _ = window(recent, now)
+    retries = db.execute(
+        "SELECT inicio,fim FROM revisoes WHERE tentar_em<=? ORDER BY tentar_em,inicio LIMIT 1",
+        (iso(now),),
+    ).fetchone()
+    hot_ok, hot_pages = window(recent, now)
     if frontier >= recent:
         if hot_ok and now >= frontier:
             save("continuo", now)
     else:
-        end = min(frontier + step, now)
-        if window(frontier - timedelta(seconds=1), end)[0]:
-            save("continuo", end)
+        if hot_pages:
+            end = min(frontier + step, now)
+            if window(frontier - timedelta(seconds=1), end)[0]:
+                save("continuo", now if hot_ok and end >= recent else end)
+
+    if retries:
+        pending_window = db.execute(
+            "SELECT 1 FROM revisoes WHERE inicio=? AND fim=?", retries
+        ).fetchone()
+        if pending_window:
+            window(stamp(retries[0]), stamp(retries[1]))
 
     def revisit(key, oldest, until, width):
         start = marker(key, oldest)
@@ -259,13 +317,6 @@ def collect(db, read, send, clock, project, *, deadline=None):
     revisit(
         "revisita_longa", now - timedelta(days=30), now - lookback, timedelta(hours=3)
     )
-
-    retry = db.execute(
-        "SELECT inicio,fim FROM revisoes WHERE tentar_em<=? ORDER BY tentar_em,inicio LIMIT 1",
-        (iso(now),),
-    ).fetchone()
-    if retry:
-        window(stamp(retry[0]), stamp(retry[1]))
 
     pending = db.execute(
         "SELECT id,ocorrido FROM tickets WHERE recibo IS NULL ORDER BY tentado,visto,id LIMIT 200"
@@ -304,6 +355,25 @@ def collect(db, read, send, clock, project, *, deadline=None):
         errors.add("JANELAS_PARA_RECONFERIR")
     if conflicts:
         errors.add("HORARIO_ORIGINAL_DIVERGENTE")
+    read_until = marker("continuo", recent)
+    if read_until < now:
+        errors.add("LEITURA_CONTINUA_ATRASADA")
+    blocked_at = db.execute(
+        """SELECT min(instante) FROM (
+             SELECT ocorrido AS instante FROM tickets
+               WHERE ocorrido>=? AND (recibo IS NULL OR conflito=1)
+             UNION ALL
+             SELECT max(inicio, ?) FROM revisoes WHERE fim>=?
+           )""",
+        (iso(coverage_start),) * 3,
+    ).fetchone()[0]
+    confirmed_until = min(read_until, stamp(blocked_at)) if blocked_at else read_until
+    if errors or remaining:
+        failing_since = marker("parcial_desde", now)
+        save("parcial_desde", failing_since)
+    else:
+        db.execute("DELETE FROM controle WHERE chave='parcial_desde'")
+        failing_since = None
     record_errors(db, now, errors)
     # Reentregas de tickets já conhecidos pelo Hub têm recibo anterior à observação.
     sample = db.execute(
@@ -325,7 +395,17 @@ def collect(db, read, send, clock, project, *, deadline=None):
         **counts,
         "ambiente": "homologacao",
         "corte": iso(now),
-        "leitura_continua_ate": iso(marker("continuo", recent)),
+        "leitura_continua_ate": iso(read_until),
+        "inicio_cobertura": iso(coverage_start),
+        "confirmado_hub_ate": iso(confirmed_until)
+        if confirmed_until > coverage_start
+        else None,
+        "weni_retomar_em": iso(resume_at)
+        if resume_at is not None and clock() < resume_at
+        else None,
+        "parcial_desde": iso(failing_since) if failing_since is not None else None,
+        "alerta_persistente": failing_since is not None
+        and now - failing_since >= ALERT_AFTER,
         "estado": "parcial" if errors or remaining else "confirmado",
         "motivos": sorted(errors),
         "entregas_pendentes": remaining,

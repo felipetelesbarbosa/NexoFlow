@@ -13,6 +13,7 @@ from nexoflow_hub.weni_datalake import (
     initialize,
     iso,
     pages,
+    retry_after,
     stamp,
     ticket,
 )
@@ -63,7 +64,8 @@ def test_root_id_and_confirmed_result():
         ("result", "Ticket created successfully! Response: {'uuid':'a', 'uuid':'b'}"),
         ("result", "Ticket created successfully! Response: func()"),
         ("tool_name", "open-room"),
-        ("parameters", [{"name": "project_id", "value": TICKET}]),
+        ("parameters", [{"name": "project_id", "value": "inválido"}]),
+        ("parameters", [{"name": "project_id", "value": PROJECT}] * 2),
     ],
 )
 def test_unproven_ticket_is_never_forwarded(field, bad):
@@ -105,6 +107,162 @@ def test_pagination_same_route_and_invalid_next():
     ):
         list(pages(client, "test", NOW, NOW))
     assert len(calls) == 1
+
+
+def test_explicit_foreign_project_does_not_block_valid_ticket():
+    db = sqlite3.connect(":memory:")
+    initialize(db)
+    foreign = event(ident=str(uuid4()))
+    foreign["metadata"]["tool_result"]["parameters"][0]["value"] = str(uuid4())
+    deliveries = []
+
+    def read(start, end):
+        return [[foreign, event()]] if start <= NOW <= end else [[]]
+
+    def send(body):
+        deliveries.append(body["evento_id"])
+        return {"estado": "CONFIRMADO", "recibo": TICKET, "recebido_em": iso(NOW)}
+
+    result = collect(db, read, send, lambda: NOW, PROJECT)
+    assert deliveries == [TICKET]
+    assert result["estado"] == "confirmado"
+    assert result["janelas_para_reconferir"] == 0
+
+
+@pytest.mark.parametrize(
+    "header,seconds",
+    [
+        ("60", 60),
+        ("Sun, 29 Nov 2026 19:32:00 GMT", 120),
+        ("Sun, 29 Nov 2026 19:29:00 GMT", 1),
+        ("0", 1),
+        ("n/a", 300),
+        (None, 300),
+    ],
+)
+def test_retry_after_seconds_dates_and_invalid_values(header, seconds):
+    assert retry_after(header, NOW) == NOW + timedelta(seconds=seconds)
+
+
+def test_429_on_next_page_waits_across_restart_and_still_delivers(tmp_path):
+    db_path = tmp_path / "collector.db"
+    now = [NOW]
+    calls = []
+    sends = []
+    limited = True
+
+    def upstream(request):
+        calls.append(request.url)
+        if limited and request.url.params.get("cursor"):
+            return httpx.Response(429, headers={"Retry-After": "60"})
+        if limited:
+            return httpx.Response(
+                200, json={"results": [event()], "next": "?cursor=next"}
+            )
+        return httpx.Response(200, json={"results": [], "next": None})
+
+    def send(body):
+        sends.append(body["evento_id"])
+        return {"estado": "CONFIRMADO", "recibo": TICKET, "recebido_em": iso(now[0])}
+
+    def tick():
+        with (
+            sqlite3.connect(db_path) as db,
+            httpx.Client(transport=httpx.MockTransport(upstream)) as client,
+        ):
+            initialize(db)
+            return collect(
+                db,
+                lambda start, end: pages(client, "fake", start, end),
+                send,
+                lambda: now[0],
+                PROJECT,
+            )
+
+    first = tick()
+    assert len(calls) == 2
+    assert first["weni_retomar_em"] == iso(NOW + timedelta(seconds=60))
+    assert first["confirmado_hub_ate"] is None
+    assert sends == [TICKET]
+    now[0] += timedelta(seconds=59)
+    assert "WENI_AGUARDANDO_RETRY_AFTER" in tick()["motivos"]
+    assert len(calls) == 2
+    now[0] += timedelta(seconds=1)
+    limited = False
+    result = tick()
+    assert len(calls) > 2
+    assert result["weni_retomar_em"] is None
+    assert sends == [TICKET]
+
+
+def test_read_frontier_can_advance_without_receipt_and_persistent_alert_recovers():
+    db = sqlite3.connect(":memory:")
+    initialize(db)
+    now = [NOW]
+    receipt_ok = False
+    occurred = NOW - timedelta(minutes=4)
+
+    def read(start, end):
+        return [[event(occurred)]] if start <= occurred <= end else [[]]
+
+    def send(body):
+        if not receipt_ok:
+            raise httpx.ReadTimeout("simulada")
+        return {"estado": "CONFIRMADO", "recibo": TICKET, "recebido_em": iso(now[0])}
+
+    def tick():
+        return collect(db, read, send, lambda: now[0], PROJECT)
+
+    first = tick()
+    assert first["leitura_continua_ate"] == iso(NOW)
+    assert first["confirmado_hub_ate"] == iso(occurred)
+    assert not first["alerta_persistente"]
+    for _ in range(2):
+        now[0] += timedelta(minutes=5)
+        assert not tick()["alerta_persistente"]
+    now[0] += timedelta(minutes=5)
+    blocked = tick()
+    assert blocked["leitura_continua_ate"] == iso(now[0])
+    assert blocked["confirmado_hub_ate"] == iso(occurred)
+    assert blocked["alerta_persistente"]
+    receipt_ok = True
+    now[0] += timedelta(minutes=5)
+    result = tick()
+    assert result["confirmado_hub_ate"] == iso(now[0])
+    assert not result["alerta_persistente"]
+    assert result["parcial_desde"] is None
+
+
+def test_retries_restore_coverage_for_two_windows_from_existing_volume():
+    db = sqlite3.connect(":memory:")
+    initialize(db)
+    start = NOW - timedelta(minutes=15)
+    historical = NOW - timedelta(days=2)
+    windows = [
+        (start, start + timedelta(minutes=3)),
+        (historical, historical + timedelta(minutes=15)),
+    ]
+    db.executemany(
+        "INSERT INTO controle VALUES(?,?)",
+        [("ativado", iso(NOW)), ("continuo", iso(NOW))],
+    )
+    db.executemany(
+        "INSERT INTO revisoes VALUES(?,?,?)",
+        [(iso(a), iso(b), iso(NOW)) for a, b in windows],
+    )
+
+    def read(start, end):
+        if (start, end) == windows[1]:
+            raise httpx.ReadTimeout("simulada")
+        return [[]]
+
+    partial = collect(db, read, None, lambda: NOW, PROJECT)
+    assert partial["janelas_para_reconferir"] == 1
+    assert partial["confirmado_hub_ate"] == iso(NOW)
+    later = NOW + timedelta(minutes=15)
+    result = collect(db, lambda start, end: [[]], None, lambda: later, PROJECT)
+    assert result["janelas_para_reconferir"] == 0
+    assert result["confirmado_hub_ate"] == iso(later)
 
 
 def test_late_event_restart_and_lost_receipt(tmp_path):
@@ -243,6 +401,25 @@ def test_service_auth_and_overlapping_tick(tmp_path, monkeypatch):
             ]
             == "em_andamento"
         )
+    calls = []
+    real_client = httpx.Client
+
+    def rate_limited(request):
+        calls.append(request.url.path)
+        return httpx.Response(429, headers={"Retry-After": "600"})
+
+    monkeypatch.setattr(
+        service.httpx,
+        "Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(rate_limited)),
+    )
+    headers = {"Authorization": "Bearer " + "1" * 36}
+    response = client.post(route, headers=headers)
+    assert response.status_code == 200
+    assert "WENI_LIMITE_DE_CONSULTAS" in response.json()["motivos"]
+    response = client.post(route, headers=headers)
+    assert "WENI_AGUARDANDO_RETRY_AFTER" in response.json()["motivos"]
+    assert calls == ["/api/v2/org.json"]
     monkeypatch.setenv("HUB_AMBIENTE", "producao")
     with pytest.raises(ValueError, match="HOMOLOGACAO_OBRIGATORIA"):
         service.create_app()
@@ -349,6 +526,10 @@ def test_bad_record_keeps_healthy_tickets_and_interval_can_be_rechecked():
     broken[0] = False
     now[0] += timedelta(minutes=16)
     result = collect(db, read, send, lambda: now[0], PROJECT)
+    assert result["leitura_continua_ate"] == iso(NOW)
+    assert result["janelas_para_reconferir"] == 0
+    now[0] += timedelta(minutes=5)
+    result = collect(db, read, send, lambda: now[0], PROJECT)
     assert result["estado"] == "confirmado" and result["janelas_para_reconferir"] == 0
     assert db.execute("select count(*) from tickets").fetchone() == (1,)
 
@@ -373,7 +554,7 @@ def test_deep_replay_after_two_weeks_and_retention_preserves_receipts():
     assert len(sends) == 1 and sends[0]["ocorrido_em"] == iso(old)
     record_errors(db, NOW, ["FALHA_TESTE"])
     record_errors(db, NOW + timedelta(days=1), ["FALHA_TESTE"])
-    pending = ("a", "b", "c")
+    pending = (iso(old), iso(old + timedelta(hours=1)), iso(NOW + timedelta(days=31)))
     db.execute("insert into revisoes values(?,?,?)", pending)
     maintain(db, NOW + timedelta(days=30))
     assert db.execute("select total from incidentes").fetchall() == [(1,)]
@@ -415,6 +596,15 @@ def test_workflow_five_minutes_private_and_inactive_on_import():
     assert workflow["settings"]["saveDataSuccessExecution"] == "none"
     assert not workflow["settings"]["saveManualExecutions"]
     assert workflow["active"] is False
+    gate = next(node for node in workflow["nodes"] if node["type"].endswith(".if"))
+    condition = gate["parameters"]["conditions"]["conditions"][0]
+    assert "alerta_persistente === true" in condition["leftValue"]
+    on_alert, otherwise = workflow["connections"][gate["name"]]["main"]
+    assert not otherwise
+    assert any(
+        node["name"] == on_alert[0]["node"] and node["type"].endswith("stopAndError")
+        for node in workflow["nodes"]
+    )
 
 
 def test_read_model_orders_before_and_after_capture():
@@ -465,11 +655,15 @@ def test_read_model_orders_before_and_after_capture():
         insert("d", NOW, None)
         insert("e", NOW, known_ticket)
         insert("e", NOW, uuid4())
+        insert("f", None, known_ticket)
+        insert("g", None, None)
         assert states() == {
             "a": "Conciliado",
             "b": "Conciliado",
             "c": "Pedido anterior à transferência",
             "d": "Vínculo com atendimento pendente",
             "e": "Evidência divergente",
+            "f": "Vínculo com atendimento pendente",
+            "g": "Vínculo com atendimento pendente",
         }
         conn.rollback()

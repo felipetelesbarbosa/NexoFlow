@@ -13,7 +13,7 @@ from uuid import UUID
 import httpx
 from fastapi import FastAPI, Header, HTTPException
 
-from .weni_datalake import BASE, collect, initialize, maintain, pages, record_errors
+from .weni_datalake import BASE, DataError, collect, initialize, pages
 
 STATE = Path("/var/lib/nexoflow-weni-datalake")
 RECEIVER = "http://weni-eventos-homologacao:8000/v1/webhooks/weni/farma"
@@ -64,23 +64,24 @@ def create_app():
                 ) as target,
             ):
                 initialize(db)
-                maintain(db, datetime.now(UTC))
-                try:
-                    org = source.get(BASE + "org.json", headers={"Authorization": flow})
-                    org.raise_for_status()
-                    project = org.json()
-                    if not isinstance(project, dict) or (
-                        project.get("name"),
-                        project.get("timezone"),
-                    ) != ("Delivery FarmaLíder", "America/Belem"):
-                        raise ValueError()
-                except (ValueError, httpx.HTTPError):
-                    record_errors(
-                        db, datetime.now(UTC), ["ORIGEM_FARMALIDER_NAO_CONFIRMADA"]
-                    )
-                    raise HTTPException(
-                        503, "ORIGEM_FARMALIDER_NAO_CONFIRMADA"
-                    ) from None
+                deadline = monotonic() + 100
+                origin_confirmed = False
+
+                def read(start, end):
+                    nonlocal origin_confirmed
+                    if not origin_confirmed:
+                        org = source.get(
+                            BASE + "org.json", headers={"Authorization": flow}
+                        )
+                        org.raise_for_status()
+                        project = org.json()
+                        if not isinstance(project, dict) or (
+                            project.get("name"),
+                            project.get("timezone"),
+                        ) != ("Delivery FarmaLíder", "America/Belem"):
+                            raise DataError("ORIGEM_FARMALIDER_NAO_CONFIRMADA")
+                        origin_confirmed = True
+                    return pages(source, flow, start, end, deadline=deadline - 25)
 
                 def send(event):
                     response = target.post(
@@ -89,12 +90,9 @@ def create_app():
                     response.raise_for_status()
                     return response.json()
 
-                deadline = monotonic() + 100
                 return collect(
                     db,
-                    lambda start, end: pages(
-                        source, flow, start, end, deadline=deadline - 25
-                    ),
+                    read,
                     send,
                     lambda: datetime.now(UTC),
                     project_id,

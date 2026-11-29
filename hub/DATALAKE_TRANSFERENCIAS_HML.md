@@ -4,7 +4,7 @@ Piloto exclusivo do Delivery FarmaLíder em homologação. Um fluxo separado do 
 
 ## Contrato
 
-A consulta ao Datalake usa `/api/v2/events.json` com `date_start`, `date_end`, `key=tool_result` e `value=open-ticket`. O coletor confere a organização do Flows, a ferramenta nativa e o identificador de projeto presente nos parâmetros. O resultado de sucesso traz um literal Python. Somente o campo `uuid` da raiz identifica o ticket. O parser ignora falhas declaradas e outras ferramentas. Um resultado de sucesso sem UUID válido deixa a janela pendente. O registro comprova a abertura pela ferramenta do projeto. O Datalake não identifica individualmente o agente por esse evento.
+A consulta ao Datalake usa `/api/v2/events.json` com `date_start`, `date_end`, `key=tool_result` e `value=open-ticket`. O coletor confere a organização do Flows, a ferramenta nativa e o identificador de projeto presente nos parâmetros. O resultado de sucesso traz um literal Python. Somente o campo `uuid` da raiz identifica o ticket. O parser ignora falhas declaradas e outras ferramentas. Um resultado de sucesso sem UUID válido deixa a janela pendente. Um evento com UUID válido e explícito de outro projeto é descartado. Projeto ausente, inválido ou ambíguo deixa a janela pendente. O registro comprova a abertura pela ferramenta do projeto. O Datalake não identifica individualmente o agente por esse evento.
 
 ## Implantação em homologação
 
@@ -27,7 +27,7 @@ No banco do receptor, expor por leitura a projeção `hub.pedidos_farma_confirma
 | emissao | Hora de emissão oficial com fuso |
 | ticket_uuid | UUID nativo comprovado para o pedido. Deixar vazio quando essa prova faltar |
 
-A igualdade de horários, o nome do cliente, a chave gerada pelo importador de salas e o identificador de conversa, isoladamente, são insuficientes para estabelecer o vínculo. Havendo versões incompatíveis da emissão ou mais de um ticket candidato, a visão indica “Evidência divergente”. O coletor dispensa credenciais financeiras. Aplicar o SQL com `psql -X -v ON_ERROR_STOP=1` uma vez, sob o papel de implantação HML. Ele valida o nome do banco e os tipos da projeção. A consulta usa as permissões de leitura de quem a executa. A existência desse vínculo na fonte real e os privilégios do leitor são verificações de homologação pendentes.
+A igualdade de horários, o nome do cliente, a chave gerada pelo importador de salas e o identificador de conversa, isoladamente, são insuficientes para estabelecer o vínculo. Havendo versões incompatíveis da emissão ou mais de um ticket candidato, a visão indica “Evidência divergente”. Sem hora de emissão ou UUID comprovado, indica “Vínculo com atendimento pendente”. O coletor dispensa credenciais financeiras. Aplicar o SQL com `psql -X -v ON_ERROR_STOP=1` uma vez, sob o papel de implantação HML. Ele valida o nome do banco e os tipos da projeção. A consulta usa as permissões de leitura de quem a executa. A existência desse vínculo na fonte real e os privilégios do leitor são verificações de homologação pendentes.
 
 ## Atraso, concorrência e retenção
 
@@ -36,6 +36,19 @@ Cada chamada fixa um corte UTC e relê os últimos 15 minutos. O cursor contínu
 Uma página incompleta mantém o ponto de retomada. Um item inválido deixa uma pendência por intervalo e permite a entrega dos tickets válidos. A chave única do receptor deduplica a repetição e a coexistência com o emissor antigo **se ambos apresentarem o mesmo UUID de ticket e o mesmo horário**. Conferir essa condição na migração. Um conflito no recibo exige revisão. O bloqueio no volume exclusivo do coletor impede dois disparos simultâneos na VPS. As demais rotinas utilizam seus próprios volumes e agendadores. Para a implantação, confirmar também limites do proxy e capacidade do serviço Weni sob a frequência real.
 
 O coletor mantém contagens diárias apenas de falhas por motivo. A cada chamada autenticada, remove contagens vencidas há 30 dias e elimina os horários auxiliares de primeira leitura e tentativa de tickets já confirmados há 30 dias. O UUID, horário comercial, recibo, confirmação no Hub, cursores e intervalos pendentes são duráveis. O coletor descarta os retornos brutos após a leitura. O fluxo horário do Insights com OAuth continua independente.
+
+## Continuidade a partir do piloto implantado
+
+Atualizar o serviço com a imagem do commit corrigido usando o volume já em uso. Atualizar o workflow `NfDatalakeHml26` no mesmo ID, preservando sua credencial e a agenda de cinco minutos. Se necessário, suspenda somente esse agendamento durante a troca. Confirme que há uma única agenda ativa após a atualização.
+
+- Um HTTP 429 de qualquer leitura da Weni, inclusive da organização, interrompe as consultas à origem naquela rodada. O coletor respeita `Retry-After` em segundos ou data HTTP, recorrendo a cinco minutos se o cabeçalho estiver ausente ou inválido. O prazo permanece armazenado após reinício. Os tickets já lidos continuam elegíveis para entrega interna ao Hub. A retomada acontece no primeiro disparo elegível.
+- `leitura_continua_ate` informa até onde a Weni foi lida sem lacunas nas janelas contínuas. `confirmado_hub_ate` informa o limite exclusivo da cobertura efetivamente conciliada desde `inicio_cobertura`. Pode ficar vazio enquanto a primeira janela tiver lacunas. Um ticket sem recibo, um horário em conflito ou uma janela de reconferência que intersecte esse período limita a cobertura. Eventos tardios podem revelar uma lacuna anterior ao limite já informado. Janelas históricas fora desse período continuam no total de reconferências.
+- A fila prioriza uma janela vencida de reconferência antes das revisitas históricas. Uma janela inteiramente coberta por outra leitura completa é retirada da fila. Registre o intervalo inicial e o final, a categoria da pendência e o resultado agregado de cada reconsulta das duas janelas observadas na VPS. Confirme a origem de um evento explicitamente fora do projeto e mantenha em análise todo caso ambíguo. Transparência da cobertura depende de preservar os marcadores e os recibos.
+- O coletor sinaliza a partir de 15 minutos de estado parcial persistente e zera essa contagem depois de uma rodada confirmada. O workflow mostra falha operacional no n8n e pode chamar o fluxo de erro homologado já autorizado. Se for necessário notificar um canal externo, vincule o fluxo aprovado na própria HML. Verifique o disparo com uma falha simulada e a recuperação após o recibo, sem persistir conteúdo bruto do retorno.
+
+## Provar vínculo comercial na fonte
+
+A READY v20 contém as chaves dos pedidos, mas a projeção conferida não traz a hora oficial completa nem o UUID nativo do ticket. A API de listagem de atendimentos encerrados exibe `ticket_id`, porém a amostra de 27 a 29/11 não expôs campos de número de pedido. Use a API ou evidência oficial detalhada do ticket para conferir se algum campo vincula explicitamente o UUID nativo de `open-ticket` ao identificador oficial do pedido. Confronte a chave e a emissão com a API FarmaLíder pelo mesmo pedido já confirmado e na mesma identidade, seguindo a validação `CONFIRMADO_POR_ID`. Use comparação exata e trate ambiguidades como pendentes. Se houver duas chaves para a mesma sala, use somente uma correspondência explícita documentada pela Weni. Conserve os pedidos na projeção e divulgue apenas a cobertura agregada. A evidência comercial depende dessa relação na origem.
 
 ## Aceite na VPS e reversão
 

@@ -57,6 +57,51 @@
           "id": "VINCULAR_CREDENCIAL_HML"
         }
       }
+    },
+    {
+      "name": "Há falha persistente?",
+      "id": "verificar-alerta",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        530,
+        60
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "falha-persistente",
+              "leftValue": "={{ $json.alerta_persistente === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "name": "Sinalizar falha persistente",
+      "id": "alerta-operacional",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        790,
+        0
+      ],
+      "parameters": {
+        "errorMessage": "Transferências FarmaLíder HML com pendências há pelo menos 15 minutos. Consulte os indicadores agregados do coletor."
+      }
     }
   ],
   "connections": {
@@ -80,6 +125,29 @@
             "index": 0
           }
         ]
+      ]
+    },
+    "Consultar Datalake e confirmar no Hub": {
+      "main": [
+        [
+          {
+            "node": "Há falha persistente?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Há falha persistente?": {
+      "main": [
+        [
+          {
+            "node": "Sinalizar falha persistente",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
       ]
     }
   },

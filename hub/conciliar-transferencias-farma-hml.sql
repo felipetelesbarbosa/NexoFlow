@@ -20,14 +20,13 @@ WITH (security_invoker = true) AS
 WITH pedidos AS (
     SELECT revisao, pedido_chave, min(emissao) AS emissao,
            (array_agg(DISTINCT ticket_uuid) FILTER (WHERE ticket_uuid IS NOT NULL))[1] AS ticket,
-           (count(DISTINCT emissao) <> 1 OR count(emissao) <> count(*)
-             OR count(DISTINCT ticket_uuid) > 1) AS divergente
+           (count(DISTINCT emissao) > 1 OR count(DISTINCT ticket_uuid) > 1) AS divergente
     FROM hub.pedidos_farma_confirmados_para_conciliar
     GROUP BY revisao, pedido_chave
 )
 SELECT p.revisao, p.pedido_chave, p.emissao, e.ocorrido_em AS transferencia,
        CASE WHEN p.divergente THEN 'Evidência divergente'
-            WHEN p.ticket IS NULL THEN 'Vínculo com atendimento pendente'
+            WHEN p.ticket IS NULL OR p.emissao IS NULL THEN 'Vínculo com atendimento pendente'
             WHEN e.recibo IS NULL THEN 'Aguardando transferência'
             WHEN p.emissao < e.ocorrido_em THEN 'Pedido anterior à transferência'
             ELSE 'Conciliado' END AS situacao
