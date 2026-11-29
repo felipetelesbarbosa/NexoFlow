@@ -13,7 +13,7 @@ from uuid import UUID
 import httpx
 from fastapi import FastAPI, Header, HTTPException
 
-from .weni_datalake import BASE, collect, initialize, pages
+from .weni_datalake import BASE, collect, initialize, maintain, pages, record_errors
 
 STATE = Path("/var/lib/nexoflow-weni-datalake")
 RECEIVER = "http://weni-eventos-homologacao:8000/v1/webhooks/weni/farma"
@@ -64,6 +64,7 @@ def create_app():
                 ) as target,
             ):
                 initialize(db)
+                maintain(db, datetime.now(UTC))
                 try:
                     org = source.get(BASE + "org.json", headers={"Authorization": flow})
                     org.raise_for_status()
@@ -74,6 +75,9 @@ def create_app():
                     ) != ("Delivery FarmaLíder", "America/Belem"):
                         raise ValueError()
                 except (ValueError, httpx.HTTPError):
+                    record_errors(
+                        db, datetime.now(UTC), ["ORIGEM_FARMALIDER_NAO_CONFIRMADA"]
+                    )
                     raise HTTPException(
                         503, "ORIGEM_FARMALIDER_NAO_CONFIRMADA"
                     ) from None
@@ -85,11 +89,11 @@ def create_app():
                     response.raise_for_status()
                     return response.json()
 
-                deadline = monotonic() + 37
+                deadline = monotonic() + 100
                 return collect(
                     db,
                     lambda start, end: pages(
-                        source, flow, start, end, deadline=deadline
+                        source, flow, start, end, deadline=deadline - 25
                     ),
                     send,
                     lambda: datetime.now(UTC),

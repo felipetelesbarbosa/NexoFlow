@@ -124,9 +124,34 @@ def initialize(db):
       CREATE TABLE IF NOT EXISTS controle(chave TEXT PRIMARY KEY, valor TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS revisoes(inicio TEXT NOT NULL, fim TEXT NOT NULL,
         tentar_em TEXT NOT NULL, PRIMARY KEY(inicio,fim));
+      CREATE TABLE IF NOT EXISTS incidentes(dia TEXT NOT NULL,motivo TEXT NOT NULL,
+        ultima TEXT NOT NULL,total INTEGER NOT NULL,PRIMARY KEY(dia,motivo));
       CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY, ocorrido TEXT NOT NULL,
         visto TEXT NOT NULL, recibo TEXT, recebido TEXT, tentado TEXT, conflito INTEGER NOT NULL DEFAULT 0);
     """)
+
+
+def maintain(db, now):
+    cutoff = iso(now - timedelta(days=30))
+    db.execute("DELETE FROM incidentes WHERE ultima<=?", (cutoff,))
+    # A primeira leitura e a última tentativa são telemetria do coletor.
+    # O horário de origem e o de confirmação integram o recibo durável.
+    db.execute(
+        """UPDATE tickets SET visto='',tentado=NULL
+           WHERE recibo IS NOT NULL AND visto<>'' AND recebido<=?""",
+        (cutoff,),
+    )
+    db.commit()
+
+
+def record_errors(db, now, reasons):
+    instant = iso(now)
+    db.executemany(
+        """INSERT INTO incidentes VALUES(?,?,?,1)
+           ON CONFLICT(dia,motivo) DO UPDATE SET ultima=excluded.ultima,total=total+1""",
+        [(instant[:10], reason, instant) for reason in reasons],
+    )
+    db.commit()
 
 
 def collect(db, read, send, clock, project, *, deadline=None):
@@ -139,7 +164,8 @@ def collect(db, read, send, clock, project, *, deadline=None):
         raise DataError("VOLUME_DE_OUTRO_PROJETO")
     db.commit()
     now = clock()
-    recent = now - timedelta(minutes=5)
+    maintain(db, now)
+    recent = now - timedelta(minutes=15)
     lookback = timedelta(days=1)
     step = timedelta(minutes=15)
     errors: set[str] = set()
@@ -178,9 +204,9 @@ def collect(db, read, send, clock, project, *, deadline=None):
                     db.execute(
                         """INSERT INTO tickets(id,ocorrido,visto) VALUES(?,?,?)
                       ON CONFLICT(id) DO UPDATE SET
-                      conflito=CASE WHEN tickets.tentado IS NOT NULL AND excluded.ocorrido<tickets.ocorrido
+                      conflito=CASE WHEN (tickets.tentado IS NOT NULL OR tickets.recibo IS NOT NULL) AND excluded.ocorrido<tickets.ocorrido
                                     THEN 1 ELSE tickets.conflito END,
-                      ocorrido=CASE WHEN tickets.tentado IS NULL THEN min(tickets.ocorrido,excluded.ocorrido)
+                      ocorrido=CASE WHEN tickets.tentado IS NULL AND tickets.recibo IS NULL THEN min(tickets.ocorrido,excluded.ocorrido)
                                     ELSE tickets.ocorrido END""",
                         (ident, iso(occurred), iso(clock())),
                     )
@@ -203,28 +229,36 @@ def collect(db, read, send, clock, project, *, deadline=None):
             )
         db.commit()
         counts["janelas_completas" if ok else "janelas_incompletas"] += 1
-        return all_pages
+        return ok, all_pages
 
     activated = marker("ativado", now)
     save("ativado", activated)
     frontier = marker("continuo", recent)
     save("continuo", frontier)
-    hot_ok = window(recent, now)
+    hot_ok, _ = window(recent, now)
     if frontier >= recent:
         if hot_ok and now >= frontier:
             save("continuo", now)
     else:
         end = min(frontier + step, now)
-        if window(frontier - timedelta(seconds=1), end):
+        if window(frontier - timedelta(seconds=1), end)[0]:
             save("continuo", end)
 
-    sweep = marker("revisita", now - lookback)
-    if sweep >= recent:
-        sweep = now - lookback
-    save("revisita", sweep)
-    sweep_end = min(sweep + step, recent)
-    if window(sweep - timedelta(seconds=1), sweep_end):
-        save("revisita", now - lookback if sweep_end >= recent else sweep_end)
+    def revisit(key, oldest, until, width):
+        start = marker(key, oldest)
+        if start >= until:
+            start = oldest
+        end = min(start + width, until)
+        # Uma interrupção longa continua do cursor durável mesmo fora da faixa.
+        if window(start - timedelta(seconds=1), end)[1]:
+            save(key, oldest if end >= until else end)
+        else:
+            save(key, start)
+
+    revisit("revisita", now - lookback, recent, step)
+    revisit(
+        "revisita_longa", now - timedelta(days=30), now - lookback, timedelta(hours=3)
+    )
 
     retry = db.execute(
         "SELECT inicio,fim FROM revisoes WHERE tentar_em<=? ORDER BY tentar_em,inicio LIMIT 1",
@@ -270,6 +304,7 @@ def collect(db, read, send, clock, project, *, deadline=None):
         errors.add("JANELAS_PARA_RECONFERIR")
     if conflicts:
         errors.add("HORARIO_ORIGINAL_DIVERGENTE")
+    record_errors(db, now, errors)
     # Reentregas de tickets já conhecidos pelo Hub têm recibo anterior à observação.
     sample = db.execute(
         """SELECT ocorrido,visto,recebido FROM tickets
@@ -290,6 +325,7 @@ def collect(db, read, send, clock, project, *, deadline=None):
         **counts,
         "ambiente": "homologacao",
         "corte": iso(now),
+        "leitura_continua_ate": iso(marker("continuo", recent)),
         "estado": "parcial" if errors or remaining else "confirmado",
         "motivos": sorted(errors),
         "entregas_pendentes": remaining,

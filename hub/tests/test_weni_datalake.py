@@ -184,7 +184,7 @@ def test_incomplete_page_does_not_advance_and_keeps_confirmed_ticket():
     assert result["estado"] == "parcial" and result["entregues"] == 1
     assert db.execute("select valor from controle where chave='continuo'").fetchone()[
         0
-    ] == iso(NOW - timedelta(minutes=5))
+    ] == iso(NOW - timedelta(minutes=15))
     assert not any(
         k in json.dumps(result) for k in (TICKET, "conversation_uuid", "tool_result")
     )
@@ -202,12 +202,12 @@ def test_sweep_restarts_after_reaching_the_recent_window():
     collect(db, read, None, lambda: NOW, PROJECT)
     db.execute(
         "update controle set valor=? where chave='revisita'",
-        (iso(NOW - timedelta(minutes=6)),),
+        (iso(NOW - timedelta(minutes=16)),),
     )
     collect(db, read, None, lambda: NOW, PROJECT)
     now = NOW + timedelta(minutes=1)
     collect(db, read, None, lambda: now, PROJECT)
-    assert dates[-1][0] <= NOW - timedelta(days=1)
+    assert dates[-2][0] <= NOW - timedelta(days=1)
 
 
 def test_service_auth_and_overlapping_tick(tmp_path, monkeypatch):
@@ -311,6 +311,10 @@ def test_postgres_receiver_confirms_only_one_row_on_replay(tmp_path):
             ).fetchone()["n"]
             == 1
         )
+        conn.execute(
+            "DELETE FROM hub.eventos_weni WHERE segmento='FARMA' AND evento_id=%s",
+            (ticket_id,),
+        )
 
 
 def test_bad_record_keeps_healthy_tickets_and_interval_can_be_rechecked():
@@ -341,9 +345,131 @@ def test_bad_record_keeps_healthy_tickets_and_interval_can_be_rechecked():
     assert original["janelas_para_reconferir"] == 1
     assert db.execute("select valor from controle where chave='continuo'").fetchone()[
         0
-    ] == iso(NOW)
+    ] == iso(NOW - timedelta(minutes=15))
     broken[0] = False
     now[0] += timedelta(minutes=16)
     result = collect(db, read, send, lambda: now[0], PROJECT)
     assert result["estado"] == "confirmado" and result["janelas_para_reconferir"] == 0
     assert db.execute("select count(*) from tickets").fetchone() == (1,)
+
+
+def test_deep_replay_after_two_weeks_and_retention_preserves_receipts():
+    from nexoflow_hub.weni_datalake import maintain, record_errors
+
+    db = sqlite3.connect(":memory:")
+    initialize(db)
+    old = NOW - timedelta(days=14)
+    db.execute("insert into controle values('revisita_longa',?)", (iso(old),))
+    sends = []
+
+    def read(start, end):
+        return [[event(old)]] if start <= old <= end else [[]]
+
+    def send(body):
+        sends.append(body)
+        return {"estado": "CONFIRMADO", "recibo": TICKET, "recebido_em": iso(NOW)}
+
+    collect(db, read, send, lambda: NOW, PROJECT)
+    assert len(sends) == 1 and sends[0]["ocorrido_em"] == iso(old)
+    record_errors(db, NOW, ["FALHA_TESTE"])
+    record_errors(db, NOW + timedelta(days=1), ["FALHA_TESTE"])
+    pending = ("a", "b", "c")
+    db.execute("insert into revisoes values(?,?,?)", pending)
+    maintain(db, NOW + timedelta(days=30))
+    assert db.execute("select total from incidentes").fetchall() == [(1,)]
+    assert db.execute(
+        "select ocorrido,recibo,recebido,visto,tentado from tickets"
+    ).fetchone() == (
+        iso(old),
+        TICKET,
+        iso(NOW),
+        "",
+        None,
+    )
+    assert db.execute("select * from revisoes").fetchone() == pending
+    assert db.execute(
+        "select valor from controle where chave='continuo'"
+    ).fetchone() == (iso(NOW),)
+    db.execute("update controle set valor=? where chave='revisita_longa'", (iso(old),))
+    collect(db, read, send, lambda: NOW + timedelta(days=30), PROJECT)
+    assert len(sends) == 1
+
+
+def test_workflow_five_minutes_private_and_inactive_on_import():
+    from pathlib import Path
+
+    workflow = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "n8n"
+            / "transferencias-datalake-farma-hml.json"
+        ).read_text()
+    )
+    (schedule,) = [
+        node for node in workflow["nodes"] if node["type"].endswith("scheduleTrigger")
+    ]
+    assert schedule["parameters"]["rule"]["interval"] == [
+        {"field": "minutes", "minutesInterval": 5}
+    ]
+    assert workflow["settings"]["timezone"] == "America/Belem"
+    assert workflow["settings"]["saveDataSuccessExecution"] == "none"
+    assert not workflow["settings"]["saveManualExecutions"]
+    assert workflow["active"] is False
+
+
+def test_read_model_orders_before_and_after_capture():
+    import os
+    from pathlib import Path
+
+    import psycopg
+
+    dsn = os.getenv("DATALAKE_TEST_DSN")
+    if not dsn:
+        pytest.skip("requer PostgreSQL descartável migrado")
+    script = (
+        Path(__file__).resolve().parents[1] / "conciliar-transferencias-farma-hml.sql"
+    ).read_text()
+    receipt_id, known_ticket, revision = uuid4(), uuid4(), uuid4()
+    with psycopg.connect(dsn) as conn:
+        assert conn.execute(
+            "SELECT current_setting('nexoflow.test_instance',true)"
+        ).fetchone() == ("isolated_synthetic_only",)
+        # Executar todo o ensaio sob rollback, incluindo os objetos de teste.
+        conn.execute("""CREATE TABLE hub.pedidos_farma_confirmados_para_conciliar (
+            revisao uuid not null, pedido_chave text not null, emissao timestamptz, ticket_uuid uuid)""")
+        conn.execute(script.split("BEGIN;", 1)[1].removesuffix("COMMIT;\n"))
+
+        def insert(key, moment, ident):
+            conn.execute(
+                "insert into hub.pedidos_farma_confirmados_para_conciliar values(%s,%s,%s,%s)",
+                (revision, key, moment, ident),
+            )
+
+        def states():
+            return dict(
+                conn.execute(
+                    "select pedido_chave,situacao from hub.conciliacao_transferencias_farma"
+                )
+            )
+
+        insert("a", NOW + timedelta(seconds=10), known_ticket)
+        assert states() == {"a": "Aguardando transferência"}
+        conn.execute(
+            """insert into hub.eventos_weni(segmento,evento_id,tipo,ocorrido_em,recebido_em,recibo)
+                    values('FARMA',%s,'atendimento_transferido',%s,%s,%s)""",
+            (known_ticket, NOW, NOW + timedelta(hours=4), receipt_id),
+        )
+        insert("b", NOW, known_ticket)
+        insert("b", NOW, known_ticket)
+        insert("c", NOW - timedelta(microseconds=1), known_ticket)
+        insert("d", NOW, None)
+        insert("e", NOW, known_ticket)
+        insert("e", NOW, uuid4())
+        assert states() == {
+            "a": "Conciliado",
+            "b": "Conciliado",
+            "c": "Pedido anterior à transferência",
+            "d": "Vínculo com atendimento pendente",
+            "e": "Evidência divergente",
+        }
+        conn.rollback()

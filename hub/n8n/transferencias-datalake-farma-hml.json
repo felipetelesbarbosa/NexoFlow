@@ -3,7 +3,7 @@
   "active": false,
   "nodes": [
     {
-      "name": "A cada minuto",
+      "name": "A cada cinco minutos",
       "id": "minuto",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -16,7 +16,7 @@
           "interval": [
             {
               "field": "minutes",
-              "minutesInterval": 1
+              "minutesInterval": 5
             }
           ]
         }
@@ -48,7 +48,7 @@
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "options": {
-          "timeout": 80000
+          "timeout": 150000
         }
       },
       "credentials": {
@@ -60,7 +60,7 @@
     }
   ],
   "connections": {
-    "A cada minuto": {
+    "A cada cinco minutos": {
       "main": [
         [
           {
@@ -86,8 +86,8 @@
   "settings": {
     "timezone": "America/Belem",
     "executionOrder": "v1",
-    "executionTimeout": 85,
-    "saveDataSuccessExecution": "all",
+    "executionTimeout": 165,
+    "saveDataSuccessExecution": "none",
     "saveDataErrorExecution": "none",
     "saveManualExecutions": false,
     "saveExecutionProgress": false

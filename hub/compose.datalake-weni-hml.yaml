@@ -6,6 +6,10 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    cpus: 0.5
+    mem_limit: 256m
+    logging: {driver: local, options: {max-size: 1m, max-file: "2"}}
     restart: unless-stopped
     environment:
       HUB_AMBIENTE: homologacao
