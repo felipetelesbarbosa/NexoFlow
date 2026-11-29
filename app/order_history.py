@@ -442,8 +442,10 @@ def _phone(value):
 class IdentityIndex:
     """O(n) para construir; cruzamento sem consultas individuais e sem fusões."""
 
-    def __init__(self, contacts):
+    def __init__(self, contacts, *, transferencias=False):
+        self.transferencias = transferencias
         self.by_cpf, self.by_phone, self.by_email = {}, {}, {}
+        self.by_local_phone = {}
         for contact in contacts:
             fields = contact.get("fields") or {}
             fields = {
@@ -454,11 +456,13 @@ class IdentityIndex:
             if not uid:
                 continue
             name = _name(fields.get("nome") or contact.get("name"))
+            parse = transfer_phone if transferencias else _phone
             phones = {
-                _phone(v)
+                parse(v)
                 for v in [
                     fields.get("telefone"),
                     fields.get("celular"),
+                    fields.get("whatsapp") if transferencias else None,
                     *(contact.get("urns") or []),
                 ]
             } - {""}
@@ -468,11 +472,17 @@ class IdentityIndex:
                 self.by_cpf.setdefault(entry[4], {})[uid] = entry
             for phone in phones:
                 self.by_phone.setdefault(phone, {})[uid] = entry
+                if transferencias:
+                    local = phone[2:] if len(phone) >= 10 else phone
+                    for key in transfer_local_keys(local):
+                        self.by_local_phone.setdefault(key, {})[uid] = entry
             if "@" in email:
                 self.by_email.setdefault(email, {})[uid] = entry
 
     def match(self, customer):
         cpf = _cpf(customer.get("cpf"))
+        if self.transferencias:
+            return self._match_transfer(customer, cpf)
         if not cpf:
             return "", "CPF_AUSENTE_OU_MALFORMADO"
         name, phone = _name(customer.get("nome")), _phone(customer.get("celular"))
@@ -496,6 +506,75 @@ class IdentityIndex:
         if len(matches) == 1:
             return matches[0], "NOME_E_CANAL_CONFIRMADOS"
         return "", "AMBIGUO" if matches else "IDENTIDADE_NAO_COMPROVADA"
+
+    def _match_transfer(self, customer, cpf):
+        valid_cpf = cpf_checksum_valid(cpf)
+        candidates = self.by_cpf.get(cpf, {}) if valid_cpf else {}
+        if candidates:
+            return (
+                (next(iter(candidates)), "CPF_VALIDO_UNICO")
+                if len(candidates) == 1
+                else ("", "AMBIGUO")
+            )
+        name = _name(customer.get("nome"))
+        number = transfer_phone(customer.get("celular"))
+        if not number:
+            return "", "IDENTIDADE_NAO_COMPROVADA"
+        local = number[2:] if len(number) >= 10 else number
+        matches = {
+            uid: entry
+            for key in transfer_local_keys(local)
+            for uid, entry in self.by_local_phone.get(key, {}).items()
+            if any(
+                len(number) < 10 or len(other) < 10 or number[:2] == other[:2]
+                for other in entry[2]
+                if transfer_local_keys(local)
+                & transfer_local_keys(other[2:] if len(other) >= 10 else other)
+            )
+        }
+        if len(matches) > 1:
+            return "", "AMBIGUO"
+        if matches:
+            uid, other_name, _, _, other_cpf = next(iter(matches.values()))
+            if (
+                len(name.split()) >= 2
+                and name == other_name
+                and not (
+                    valid_cpf and cpf_checksum_valid(other_cpf) and cpf != other_cpf
+                )
+            ):
+                return uid, "NOME_E_TELEFONE_CONFIRMADOS"
+            return "", "IDENTIDADE_NAO_COMPROVADA"
+        # Uma coincidência com DDD explícito diferente exige revisão antes de
+        # criar outro contato, mas não impede um vínculo exato no DDD correto.
+        if any(self.by_local_phone.get(key) for key in transfer_local_keys(local)):
+            return "", "IDENTIDADE_NAO_COMPROVADA"
+        return "", "SEM_CONTATO" if len(number) >= 10 and len(
+            name.split()
+        ) >= 2 else "IDENTIDADE_NAO_COMPROVADA"
+
+
+def transfer_phone(value):
+    text = str(value or "").strip()
+    if ":" in text:
+        kind, text = text.split(":", 1)
+        if kind not in ("tel", "whatsapp"):
+            return ""
+    if not re.fullmatch(r"[+0-9 ()-]+", text):
+        return ""
+    digits = re.sub(r"[^0-9]", "", text)
+    if text.startswith("+") or len(digits) in (12, 13):
+        if len(digits) not in (12, 13) or not digits.startswith("55"):
+            return ""
+        digits = digits[2:]
+    return digits if len(digits) in (8, 9, 10, 11) and len(set(digits)) > 1 else ""
+
+
+def transfer_local_keys(local):
+    keys = {local}
+    if re.fullmatch(r"9[6-9]\d{7}", local):
+        keys.add(local[1:])
+    return keys
 
 
 def attribute_history(order, events, *, window_days):

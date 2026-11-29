@@ -1,0 +1,294 @@
+import sqlite3
+import sys
+from datetime import UTC, datetime, timedelta
+
+import pytest
+import synthetic_settings
+from nexoflow_hub.transfer_reconciliation import (
+    TransferCoverage,
+    create_lab_contact,
+    directory_rows,
+    precise_time,
+    read_ticket_contacts,
+    read_transfers,
+    reconcile,
+)
+from nexoflow_hub.weni_datalake import initialize, iso
+
+from order_history import IdentityIndex
+
+NOW = datetime(2026, 11, 29, 19, 30, tzinfo=UTC)
+CONTACT = "11111111-1111-4111-8111-111111111111"
+TICKET = "22222222-2222-4222-8222-222222222222"
+PERSON = {"nome": "Pessoa Sintética", "celular": "91998765432", "cpf": "0"}
+FULL = TransferCoverage(NOW - timedelta(days=2), NOW + timedelta(days=2))
+PARTIAL = TransferCoverage(None, None)
+
+
+def contact(cpf=0, number="5591998765432"):
+    return {
+        "uuid": CONTACT,
+        "name": PERSON["nome"],
+        "urns": ["whatsapp:" + number],
+        "fields": {"cpf": {"value": cpf}, "email": "pessoa@example.invalid"},
+    }
+
+
+@pytest.mark.parametrize("cpf", [0, "0", None, "", "12345678901"])
+@pytest.mark.parametrize(
+    "number", ["5591998765432", "91998765432", "998765432", "9198765432"]
+)
+def test_transfer_identity_normalizes_invalid_cpf_and_phone(cpf, number):
+    weni = IdentityIndex([contact(cpf)], transferencias=True)
+    assert weni.match(PERSON | {"celular": number}) == (
+        CONTACT,
+        "NOME_E_TELEFONE_CONFIRMADOS",
+    )
+
+
+def test_transfer_matching_checks_conflicts_and_avoids_email():
+    valid = IdentityIndex([contact("52998224725")], transferencias=True)
+    assert valid.match(PERSON | {"cpf": "52998224725", "celular": ""}) == (
+        CONTACT,
+        "CPF_VALIDO_UNICO",
+    )
+    assert not valid.match(PERSON | {"cpf": "11144477735"})[0]
+    assert not valid.match(PERSON | {"celular": "92998765432"})[0]
+    assert not valid.match(PERSON | {"celular": "", "email": "pessoa@example.invalid"})[
+        0
+    ]
+    assert not valid.match(PERSON | {"nome": "Outra Pessoa"})[0]
+    other = contact() | {"uuid": "OUTRA", "name": "Nome Diferente"}
+    assert IdentityIndex([contact(), other], transferencias=True).match(PERSON) == (
+        "",
+        "AMBIGUO",
+    )
+
+
+def test_reconciliation_24_hours_multiple_orders_and_overlap():
+    orders = [
+        ("1", "101", NOW - timedelta(seconds=1)),
+        ("2", "101", NOW),
+        ("3", "101", NOW + timedelta(hours=1)),
+        ("4", "101", NOW + timedelta(hours=24)),
+        ("5", "101", NOW + timedelta(hours=24, microseconds=1)),
+        ("6", "101", None),
+    ]
+    owners, partial = directory_rows([PERSON | {"id": 101}])
+    assert not partial
+    contacts = {CONTACT: contact()}
+    original = [(TICKET, NOW, CONTACT)]
+    results, candidates, summary = reconcile(
+        orders, original, contacts, owners, coverage=FULL
+    )
+    assert not candidates
+    assert summary == {
+        "Pedido fora da janela": 2,
+        "Conciliado por nome e telefone": 3,
+        "Horário do pedido pendente": 1,
+    }
+    assert {pedido for pedido, ticket, _ in results if ticket} == {"2", "3", "4"}
+    results, _, summary = reconcile(
+        orders,
+        [*original, ("novo", NOW + timedelta(minutes=30), CONTACT)],
+        contacts,
+        owners,
+        coverage=FULL,
+    )
+    assert summary["Múltiplos atendimentos candidatos"] == 2
+    assert [r for r in results if r[0] == "3"] == [
+        ("3", None, "Múltiplos atendimentos candidatos")
+    ]
+    results, _, _ = reconcile(orders, original, contacts, owners, coverage=PARTIAL)
+    assert results[1] == ("2", None, "Um candidato com cobertura parcial")
+    assert precise_time("2026-11-29") is None
+
+
+def test_absence_keeps_one_creation_for_multiple_orders_and_blocks_shared_number():
+    orders = [("1", "101", NOW), ("2", "101", NOW)]
+    owners = {"101": PERSON}
+    _, create, counts = reconcile(orders, [], {}, owners, coverage=PARTIAL)
+    assert counts["Contato ausente na Weni"] == 2
+    assert list(create) == ["101"]
+    _, create, _ = reconcile(
+        orders,
+        [],
+        {},
+        owners | {"102": PERSON | {"nome": "Outra Pessoa", "cpf": "52998224725"}},
+        coverage=FULL,
+    )
+    assert not create
+    _, create, _ = reconcile(
+        orders, [], {}, owners, coverage=FULL, directory_partial=True
+    )
+    assert not create
+
+
+def test_ticket_contact_requires_exact_uuid_and_closed_coverage():
+    class Source:
+        def format_datetime(self, dt):
+            return iso(dt)
+
+        def _iter_paginated(self, url, params, **kwargs):
+            assert url.endswith("/tickets.json")
+            assert set(params) == {"after"}
+            return [
+                {"uuid": "não relacionado"},
+                {"uuid": TICKET, "contact": {"uuid": CONTACT}},
+            ]
+
+    with sqlite3.connect(":memory:") as db:
+        initialize(db)
+        start = NOW - timedelta(hours=25)
+        db.executemany(
+            "INSERT INTO controle VALUES(?,?)",
+            [("inicio_cobertura", iso(start)), ("continuo", iso(NOW))],
+        )
+        db.execute(
+            "INSERT INTO tickets(id,ocorrido,visto,recibo) VALUES(?,?,?,?)",
+            (TICKET, iso(NOW), iso(NOW), "recibo"),
+        )
+        transfers, full = read_transfers(db, start, NOW)
+        assert full.covers(start, NOW) and transfers == {TICKET: NOW}
+        db.execute(
+            "INSERT INTO revisoes VALUES(?,?,?)", (iso(start), iso(NOW), iso(NOW))
+        )
+        assert not read_transfers(db, start, NOW)[1].covers(start, NOW)
+        assert read_ticket_contacts(Source(), transfers, start) == {TICKET: CONTACT}
+
+
+def test_contact_creation_reuses_found_contact_after_lost_response(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setitem(sys.modules, "secrets_config", synthetic_settings)
+    from weni_client import WeniError
+
+    class Lab:
+        calls = 0
+        visible = False
+
+        def _iter_paginated(self, url, params, **kwargs):
+            return [contact()] if self.visible else []
+
+        def create_contact(self, *, name, urns, fields):
+            assert name == PERSON["nome"] and urns == ["whatsapp:5591998765432"]
+            assert fields == {}
+            self.calls += 1
+            raise WeniError("Simulação de resposta perdida")
+
+    lab = Lab()
+    db_file = tmp_path / "reconciliacao.sqlite3"
+    with sqlite3.connect(db_file) as db:
+        db.execute(
+            "CREATE TABLE criacoes(cliente TEXT PRIMARY KEY,situacao TEXT NOT NULL)"
+        )
+        assert (
+            create_lab_contact(db, lab, [], "101", PERSON) == "Criação sem confirmação"
+        )
+    with sqlite3.connect(db_file) as db:
+        assert (
+            create_lab_contact(db, lab, [], "101", PERSON)
+            == "Criação anterior em conferência"
+        )
+        lab.visible = True
+        assert create_lab_contact(db, lab, [], "101", PERSON) == "já existe"
+        assert db.execute("SELECT situacao FROM criacoes").fetchone() == ("confirmado",)
+    assert lab.calls == 1
+
+
+def test_hub_job_reads_orders_and_conciliates_a_later_arriving_ticket(
+    tmp_path, monkeypatch
+):
+    from contextlib import nullcontext
+
+    from nexoflow_hub import transfer_reconciliation as job
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (NOW + timedelta(days=2)).astimezone(tz)
+
+    class Weni:
+        def format_datetime(self, at):
+            return iso(at)
+
+        def _iter_paginated(self, url, params, **kwargs):
+            if url.endswith("/tickets.json"):
+                return [{"uuid": TICKET, "contact": CONTACT}]
+            return [contact()]
+
+    class Farma:
+        def get_clientes_segmento(self, segment):
+            assert segment == "FARMA"
+            return [PERSON | {"id": 101}]
+
+        def get_pedidos_history(self, query, page):
+            assert query.segment == "FARMA"
+            return {
+                "pagina": page,
+                "limite": query.limit,
+                "totalRegistros": 1,
+                "totalPaginas": 1,
+                "pedidos": [
+                    {
+                        "capa": {
+                            "id": 1,
+                            "codCliente": 101,
+                            "segmento": "FARMA",
+                            "emissao": iso(NOW + timedelta(minutes=5)),
+                            "status": 2,
+                            "formaPagamento": 5,
+                            "frete": 0,
+                        },
+                        "itens": [
+                            {
+                                "id": "item",
+                                "codPedido": 1,
+                                "codProduto": 5,
+                                "descricao": "Produto teste",
+                                "quantidade": 1,
+                                "valor": 10,
+                                "total": 10,
+                                "desconto": 0,
+                            }
+                        ],
+                    }
+                ],
+            }
+
+    monkeypatch.setattr(job, "STATE", tmp_path)
+    monkeypatch.setattr(job, "datetime", Clock)
+    monkeypatch.setattr(job, "require_scope", lambda: None)
+    monkeypatch.setattr(
+        job, "weni_client_from_worker", lambda **kwargs: nullcontext(Weni())
+    )
+    monkeypatch.setattr(
+        job, "farmalider_client_from_worker", lambda: nullcontext(Farma())
+    )
+    with sqlite3.connect(tmp_path / "coleta.sqlite3") as db:
+        initialize(db)
+        db.executemany(
+            "INSERT INTO controle VALUES(?,?)",
+            [
+                ("inicio_cobertura", iso(NOW - timedelta(days=2))),
+                ("continuo", iso(NOW + timedelta(days=1))),
+            ],
+        )
+
+    query = job.HistoryQuery("FARMA", "2026-11-29", "2026-11-29")
+    first = job.run(query)
+    assert first["pedidos"] == {"Sem atendimento elegível": 1}
+    with sqlite3.connect(tmp_path / "coleta.sqlite3") as db:
+        db.execute(
+            "INSERT INTO tickets(id,ocorrido,visto,recibo) VALUES(?,?,?,?)",
+            (TICKET, iso(NOW), iso(NOW + timedelta(hours=12)), "recibo-teste"),
+        )
+
+    result = job.run(query)
+    assert result["pedidos"] == {"Conciliado por nome e telefone": 1}
+    assert PERSON["nome"] not in str(result) and CONTACT not in str(result)
+    assert job.run(query)["pedidos_validos"] == 1
+    with sqlite3.connect(tmp_path / "conciliacao.sqlite3") as db:
+        assert db.execute("SELECT pedido,ticket FROM resultados").fetchall() == [
+            ("1", TICKET)
+        ]

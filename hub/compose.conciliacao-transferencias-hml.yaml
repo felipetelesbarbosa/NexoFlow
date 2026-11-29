@@ -1,0 +1,33 @@
+# Executar junto ao Compose do coletor para reutilizar o mesmo volume e projeto.
+services:
+  weni-conciliacao-hml:
+    profiles: [conciliacao]
+    image: ${DATALAKE_HML_IMAGE:?imagem homologada do Hub obrigatória}
+    entrypoint: [python, -m, nexoflow_hub.transfer_reconciliation]
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      HUB_AMBIENTE: homologacao
+      HUB_ESCRITA_REAL: 'false'
+      NEXOFLOW_PERFIL: FARMA
+      HUB_REAL_READ_PROBE_ENABLED: 'true'
+      WENI_PROXY_ACTIVE: '0'
+      HUB_SOURCE_PROXY_URL: http://farma-fontes-egress:3128
+      HUB_WENI_FLOWS_READ_TOKEN_FILE: /run/secrets/leitor_flows
+      HUB_FARMALIDER_TOKEN_FILE: /run/secrets/farmalider_leitura
+      HUB_WENI_LAB_CONTACT_TOKEN_FILE: /run/secrets/lab_contatos
+      HUB_CONCILIACAO_CLIENTE_TESTE: ${CONCILIACAO_HML_CLIENTE_TESTE:-}
+    volumes: [datalake:/var/lib/nexoflow-weni-datalake]
+    networks: [leitura_farma]
+    secrets: [leitor_flows, farmalider_leitura, lab_contatos]
+    pids_limit: 64
+    cpus: 0.5
+    mem_limit: 512m
+    logging: {driver: local, options: {max-size: 1m, max-file: "2"}}
+networks:
+  leitura_farma: {external: true, name: '${CONCILIACAO_HML_REDE_PROXY:?rede privada farma-fontes-egress}'}
+secrets:
+  farmalider_leitura: {file: '${CONCILIACAO_HML_FARMALIDER_FILE:?credencial FarmaLíder de leitura}'}
+  lab_contatos: {file: '${CONCILIACAO_HML_WENI_LAB_FILE:-/dev/null}'}
