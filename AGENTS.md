@@ -1,5 +1,11 @@
 # Operação atual do NexoFlow
 
+## Atualização operacional de 30/11/2026 (Belém)
+
+Na nuvem, use o nome **NexoFlow Incremental** para o processo antes chamado Noturno; preserve o nome histórico do Windows, identificadores técnicos `noturno`, contratos e checkpoints. O Hub e a Central têm ambientes distintos; produção é a entrada padrão quando autorizada. Padronize n8n e fluxos próprios do NexoFlow como `Segmento · Objetivo · Produção/Homologação`; use `NexoFlow` para rotinas compartilhadas. Publique apenas workflows aprovados no destino correto; preserve versões anteriores, não elimine fluxos comerciais e não duplique escritas Windows/Hub.
+
+A Central exibe consumo de APIs instrumentadas e um catálogo de integrações (Nuvem e Windows) sem estatísticas inventadas. Mantenha a documentação OpenAPI/Swagger de Hub e Central separada por ambiente, somente leitura. Pendências recuperáveis são `Sucesso*`, não incidentes graves. A Central implantada em 30/11 foi validada no SHA `f234236dff557eb2414b30d9630c5e0b191d3299` (repasse privado; código da revisão de implantação ainda não está sincronizado com este branch). O processo Incremental integral continua em homologação; não interprete a cadência alvo como agendas já ativas. Conservar Recompra v199 e a regra de único escritor; conferir estado real antes de publicar. Detalhes: [Central](hub/CENTRAL.md) e [Base Mestre](docs/planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md).
+
 Comece em [Operação Windows, VPS e Looker](docs/OPERACAO_WINDOWS_VPS.md) e no [guia de instalação](docs/README%20INSTALACAO.md). O fluxo comercial FARMA usa Windows → API publicadora privada → PostgreSQL na VPS → API leitora → Apps Script → Looker Studio. O Windows continua executando Weni, Analytics, Recompra e Noturno. No modo PostgreSQL do perfil, use a credencial privada do destino. Google Sheets é opção legada e ainda atende componentes do relatório pendentes de troca.
 
 Confirme separadamente `VERSION`, release, versão instalada no PC, perfil, ambiente, estado da publicação READY e fonte dos componentes no Looker oficial. Preserve a separação FARMA/PET e homologação/produção. As entradas de release abaixo registram estados históricos.
