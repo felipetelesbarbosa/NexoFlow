@@ -499,6 +499,8 @@ class RecompraCliProfileTests(unittest.TestCase):
                 patch("weni_update._open_farmalider", return_value=Mock())
             )
             stack.enter_context(patch("proxy_config.configure_proxy"))
+            stack.enter_context(patch("run_recompra.configured", return_value=True))
+            stack.enter_context(patch("noturno_coord.windows_guard"))
             stack.enter_context(patch("logging_config.configure_logging"))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             self.assertEqual(main(["--cleanup-cancelled", "--dry-run"]), 0)

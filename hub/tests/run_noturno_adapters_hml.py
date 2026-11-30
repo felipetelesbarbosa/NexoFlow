@@ -34,6 +34,24 @@ s = Store(
     )
 )
 s.migrate()
+from functools import partial
+
+from integrations.datastudio.commercial_lock import transition
+from integrations.datastudio.store import Store as Publisher
+from integrations.datastudio.store import migrate
+from noturno_coord import CommercialRun
+
+migrate(os.environ["TEST_PUB_DSN"], "homologacao")
+publisher = Publisher(os.environ["TEST_PUB_DSN"], "homologacao", "FARMA")
+windows = CommercialRun("windows", partial(transition, publisher))
+windows.acquire()
+blocked = s.create("FARMA", "teste", "trava-ocupada", "normal", noturno=True)
+assert run_once(s)
+blocked_state = s.get("FARMA", blocked["id"])
+assert blocked_state["estado"] == "revisao_necessaria" and blocked_state["erro"] == "NOTURNO_COMERCIAL_EM_USO"
+with s.connect() as conn:
+    assert not conn.execute("SELECT 1 FROM hub.checkpoints WHERE tarefa_id=%s", (blocked["id"],)).fetchone()
+windows.release()
 for scenario in [
     "reserva_isolada",
     "reserva_anuncios_incompletos",

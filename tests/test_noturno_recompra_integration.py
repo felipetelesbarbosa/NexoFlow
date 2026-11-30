@@ -163,6 +163,8 @@ class NoturnoRecompraIntegrationTests(unittest.TestCase):
                 contextlib.ExitStack() as patches,
                 contextlib.chdir(root),
                 contextlib.redirect_stdout(io.StringIO()),
+                patch("run_recompra.configured", return_value=True),
+                patch("noturno_coord.windows_guard"),
                 patch("proxy_config.configure_proxy"),
                 patch("logging_config.configure_logging"),
                 patch("weni_client.WeniClient", side_effect=client_factory),

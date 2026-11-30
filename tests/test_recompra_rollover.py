@@ -418,6 +418,8 @@ class RecompraRunnerRolloverTests(unittest.TestCase):
     def patches(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
+        stack.enter_context(patch("run_recompra.configured", return_value=True))
+        stack.enter_context(patch("noturno_coord.windows_guard"))
         self.proxy = stack.enter_context(patch("proxy_config.configure_proxy"))
         stack.enter_context(patch("logging_config.configure_logging"))
         self.weni_factory = stack.enter_context(

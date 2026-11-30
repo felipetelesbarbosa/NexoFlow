@@ -1764,3 +1764,179 @@ def test_analytics_autoabort_checks_state_under_lock_and_preserves_receipts(stor
     assert attempt(rev).status_code == 409
     assert store.finish(rev, manifest, complete=True)["state"] == "READY"
     assert attempt(rev).status_code == 409
+
+
+def test_windows_and_hub_cannot_hold_the_same_commercial_run(store):
+    from concurrent.futures import ThreadPoolExecutor
+    from functools import partial
+    from threading import Barrier
+
+    from integrations.datastudio.commercial_lock import transition
+    from noturno_coord import CommercialRun
+
+    client = TestClient(create_app(store, "x" * 40))
+    def windows(**data):
+        response = client.post("/v1/noturno/coordenar", json=data, headers={"Authorization": "Bearer " + "x" * 40})
+        if response.status_code == 409:
+            raise StorageError(response.json()["error"])
+        response.raise_for_status()
+        return response.json()
+
+    contenders = [CommercialRun("windows", windows), CommercialRun("hub", partial(transition, store))]
+    barrier = Barrier(2)
+    def race(guard):
+        barrier.wait(timeout=5)
+        try:
+            guard.acquire()
+            return True
+        except StorageError as error:
+            assert str(error) == "DS_TRAVA_NOTURNO_EM_USO"
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        result = list(pool.map(race, contenders))
+    assert result.count(True) == 1
+    owner, other = contenders[result.index(True)], contenders[result.index(False)]
+    owner.acquire()  # resposta perdida, mesma tentativa
+    with pytest.raises(StorageError, match="DONO_DIVERGENTE"):
+        other.release()
+    with pytest.raises(StorageError, match="EM_USO"):
+        CommercialRun(other.origin, other.transition).acquire()
+    owner.release()
+    owner.release()
+    other.acquire()
+    with pytest.raises(StorageError, match="TENTATIVA_ENCERRADA"):
+        owner.acquire()
+    with pytest.raises(StorageError, match="TENTATIVA_ENCERRADA"):
+        owner.release()
+    other.release()
+    with pytest.raises(StorageError, match="ESTADO_NAO_AUTORIZADO"):
+        store.state_get("noturno_comercial_farma")
+
+
+def test_recompra_cli_and_parent_receipt_share_windows_hub_guard(store, monkeypatch):
+    from functools import partial
+    from unittest.mock import Mock
+    from uuid import UUID
+
+    import noturno_coord
+    import run_recompra
+    from ds_backend.client import Client
+    from integrations.datastudio.commercial_lock import transition
+
+    api = TestClient(create_app(store, "x" * 40))
+    def call(route, data):
+        response = api.post(route, json=data, headers={"Authorization": "Bearer " + "x" * 40})
+        if response.status_code == 409:
+            raise StorageError(response.json()["error"])
+        response.raise_for_status()
+        return response.json()
+
+    monkeypatch.setattr("run_recompra.configured", lambda: True)
+    monkeypatch.setattr("recompra.read_review", lambda path: {"structure": {"segment": "FARMA"}})
+    monkeypatch.setattr("recompra.ensure_review_current", lambda *args: None)
+    monkeypatch.setattr(Client, "from_settings", lambda *a: Mock(call=call))
+    monkeypatch.setattr("project_paths.load_private_settings", lambda: None)
+    hub = noturno_coord.CommercialRun("hub", partial(transition, store))
+    applied = Mock(return_value=0)
+    monkeypatch.setattr(run_recompra, "_execute", applied)
+    argv = ["--perfil", "FARMA", "--apply", "--require-review", "sintetico.json"]
+
+    # A entrada comercial real fica bloqueada antes de abrir uma revisão ou aplicar na Weni.
+    hub.acquire()
+    assert run_recompra.main(argv) == 1 and applied.call_count == 0
+    hub.release()
+
+    def race_inside_apply(*args, **kwargs):
+        with pytest.raises(StorageError, match="EM_USO"):
+            noturno_coord.CommercialRun("hub", partial(transition, store)).acquire()
+        return 3
+
+    applied.side_effect = race_inside_apply
+    assert run_recompra.main(argv) == 3 and applied.call_count == 1
+
+    inherited = [*argv, "--reserva-do-noturno"]
+    def child():
+        proof = noturno_coord.noturno_windows.get()
+        assert proof
+        # A tentativa pública da auditoria não prova que este comando é o filho.
+        monkeypatch.setattr(noturno_coord, "read_parent_proof", lambda: UUID(noturno_coord.parent_attempt(proof)))
+        assert run_recompra.main(inherited) == 1
+        assert run_recompra.main(argv) == 1
+        monkeypatch.setattr(noturno_coord, "read_parent_proof", lambda: proof)
+        assert run_recompra.main(inherited) == 3 and applied.call_count == 2
+        # O filho não libera a reserva do pai.
+        race_inside_apply()
+        return 0
+
+    assert noturno_coord.run_windows(child, {"fluxo_completo": True}) == 0
+    # Reuso do comprovante de um processo pai já encerrado falha sem mutação.
+    assert run_recompra.main(inherited) == 1 and applied.call_count == 2
+    with monkeypatch.context() as local:
+        local.setattr("run_recompra.configured", lambda: False)
+        assert run_recompra.main(argv) == 1 and applied.call_count == 2
+    applied.side_effect = None
+    applied.return_value = 1
+    assert run_recompra.main(argv) == 1 and applied.call_count == 3
+    with pytest.raises(StorageError, match="EM_USO"):
+        noturno_coord.CommercialRun("hub", partial(transition, store)).acquire()
+
+
+def test_linux_cli_uses_hub_reservation_and_cannot_delegate_windows_proof(store, monkeypatch):
+    import sys
+    from functools import partial
+    from unittest.mock import Mock
+
+    import noturno_coord
+    import run_recompra
+    from ds_backend.client import Client
+    from integrations.datastudio.commercial_lock import transition
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("A entrada do Hub é exclusiva do Linux.")
+    api = TestClient(create_app(store, "x" * 40))
+
+    def call(route, data):
+        response = api.post(route, json=data, headers={"Authorization": "Bearer " + "x" * 40})
+        if response.status_code == 409:
+            raise StorageError(response.json()["error"])
+        response.raise_for_status()
+        return response.json()
+
+    monkeypatch.setenv("NEXOFLOW_EXECUTOR", "hub")
+    monkeypatch.setattr(run_recompra, "configured", lambda: True)
+    monkeypatch.setattr("recompra.read_review", lambda path: {"structure": {"segment": "FARMA"}})
+    monkeypatch.setattr("recompra.ensure_review_current", lambda *args: None)
+    monkeypatch.setattr(Client, "from_settings", lambda *a: Mock(call=call))
+    monkeypatch.setattr("project_paths.load_private_settings", lambda: None)
+    applied = Mock(return_value=0)
+    monkeypatch.setattr(run_recompra, "_execute", applied)
+    arguments = ["--perfil", "FARMA", "--apply", "--require-review", "sintetico.json"]
+    windows = noturno_coord.CommercialRun("windows", partial(transition, store))
+    windows.acquire()
+    assert run_recompra.main(arguments) == 1
+    assert applied.call_count == 0
+    windows.release()
+
+    def parent():
+        proof = noturno_coord.noturno_windows.get()
+        assert proof
+        monkeypatch.setattr(noturno_coord, "read_parent_proof", lambda: proof)
+        delegated = [*arguments, "--reserva-do-noturno"]
+        with monkeypatch.context() as wrong_executor:
+            wrong_executor.setenv("NEXOFLOW_EXECUTOR", "windows")
+            assert run_recompra.main(delegated) == 1
+        assert applied.call_count == 0
+        assert run_recompra.main(delegated) == 0
+        assert applied.call_count == 1
+        with pytest.raises(StorageError, match="EM_USO"):
+            noturno_coord.CommercialRun("windows", partial(transition, store)).acquire()
+        return 0
+
+    assert noturno_coord.run_commercial(parent, {"fluxo_completo": True}) == 0
+    # A segunda chamada sem delegação adquire uma nova reserva de origem Hub.
+    assert run_recompra.main(arguments) == 0
+    assert applied.call_count == 2
+    windows = noturno_coord.CommercialRun("windows", partial(transition, store))
+    windows.acquire()
+    windows.release()
