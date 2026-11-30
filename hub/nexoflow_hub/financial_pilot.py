@@ -10,7 +10,6 @@ import re
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
@@ -245,6 +244,20 @@ def uncovered_dates(queries):
     return gaps
 
 
+def verify_financial_totals(conn, expected):
+    row = conn.execute(
+        """SELECT count(*) AS pedidos,
+           count(*) FILTER (WHERE estado='valido') AS validos,
+           count(*) FILTER (WHERE estado='cancelado') AS cancelados,
+           coalesce(sum(produtos*100) FILTER (WHERE estado='valido'),0) AS produtos,
+           coalesce(sum(frete*100) FILTER (WHERE estado='valido'),0) AS frete,
+           coalesce(sum(faturamento*100) FILTER (WHERE estado='valido'),0) AS faturamento
+           FROM farma.ds_historico_pedidos WHERE vigente='Sim'"""
+    ).fetchone()
+    if row is None or tuple(row.values()) != expected:
+        raise StorageError("DS_CONFERENCIA_FINANCEIRA_DIVERGENTE")
+
+
 def publish(history, queries, store, sources):
     series = sources is not None
     if store.marker != (SERIES_MARKER if series else MARKER):
@@ -304,30 +317,33 @@ def publish(history, queries, store, sources):
                 store.seal(revision, manifest)
             elif status["sealed_manifest"] != manifest:
                 raise StorageError("DS_PLANO_SELADO_DIVERGENTE")
-            result = store.finish(revision, manifest, complete=True)
+            result = store.finish(
+                revision,
+                manifest,
+                complete=True,
+                verify_candidate=lambda conn: verify_financial_totals(conn, expected),
+            )
         if not isinstance(result, dict) or not ready_receipt_matches(
             result, revision=revision, manifest_hash=signature
         ):
             raise StorageError("DS_RECIBO_DIVERGENTE")
+        # A conferência dentro do fechamento protege o ponteiro READY. A
+        # repetição também valida os totais da revisão que recuperou.
+        with store.connect(readonly=True) as conn:
+            if store.active(conn) != result["version"]:
+                raise StorageError("DS_CONFERENCIA_DIVERGENTE")
+            verify_financial_totals(conn, expected)
         audit = store.audit()
         if audit["version"] != result["version"] or audit["segment"] != "FARMA":
             raise StorageError("DS_CONFERENCIA_DIVERGENTE")
-        totals = [row for row in audit["periods"] if row["recorte"] == "TOTAL"]
-        keys = (
-            "pedidos",
-            "validos",
-            "cancelados",
-            "produtos_centavos",
-            "frete_centavos",
-            "faturamento_centavos",
-        )
-        observed = (
-            tuple(Decimal(str(totals[0][k])) for k in keys)
-            if totals
-            else (0,) * len(keys)
-        )
-        if len(totals) > 1 or observed != expected:
-            raise StorageError("DS_CONFERENCIA_FINANCEIRA_DIVERGENTE")
+    keys = (
+        "pedidos",
+        "validos",
+        "cancelados",
+        "produtos_centavos",
+        "frete_centavos",
+        "faturamento_centavos",
+    )
     return {
         "ambiente": "homologacao",
         "escopo": "histórico financeiro do recorte em banco isolado",

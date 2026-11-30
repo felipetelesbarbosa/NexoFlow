@@ -141,8 +141,9 @@ def create_app(settings: Settings | None = None):
         title="NexoFlow Hub — Homologação",
         version=__version__,
         description=(
-            "API interna para integrações do Hub. As execuções e o histórico "
-            "deste ambiente usam dados sintéticos. Para o n8n na rede de "
+            "API interna para integrações do Hub. A homologação oferece simulações, "
+            "reconferência de referências congeladas e cenários de leitura real em ambiente configurado. "
+            "Para o n8n na rede de "
             "homologação, use a URL base interna configurada no Compose."
         ),
         servers=[

@@ -20,7 +20,7 @@ def main():
     parser.add_argument(
         "--piloto-financeiro-hub",
         action="store_true",
-        help="Executar somente a integração Linux do piloto financeiro isolado",
+        help="Executar os contratos de integração FARMA do Hub Linux",
     )
     args = parser.parse_args()
     name = "nf-bi-publisher-test-" + uuid4().hex[:12]
@@ -86,12 +86,17 @@ def main():
             environment["NEXOFLOW_DATASTUDIO_TEST_IMAGE"] = args.image
         environment["PYTHONPATH"] = os.pathsep.join(["app", "."])
         suite = (
-            "tests/datastudio/test_linux_financial_pilot.py"
+            [
+                "tests/datastudio/test_linux_financial_pilot.py",
+                "tests/datastudio/test_meta_ready_export.py",
+                "tests/datastudio/test_meta_destination_period.py",
+                "tests/datastudio/test_ds_database.py",
+            ]
             if args.piloto_financeiro_hub
-            else "tests/datastudio"
+            else ["tests/datastudio"]
         )
         return subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", suite], env=environment
+            [sys.executable, "-m", "pytest", "-q", *suite], env=environment
         ).returncode
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)

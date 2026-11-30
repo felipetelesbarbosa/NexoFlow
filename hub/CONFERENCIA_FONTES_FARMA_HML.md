@@ -53,3 +53,33 @@ A execução manual da Meta aceita um intervalo no corpo JSON. Nesse modo calcul
 2. Na HML, adicione `hub/compose.fontes-meta-ready-hml.yaml` ao Compose de fontes. Aponte suas quatro variáveis para o caminho da exportação, SHA-256 do arquivo, UUID e hash do manifesto do recibo conferido. A montagem só fornece ao serviço o extrato de mídia. A conexão com o banco fica com o operador de leitura.
 3. No workflow manual existente `NfFontesMeta29`, envie para `POST /v1/farma/meta/conferir` o corpo `{"inicio":"2026-11-01","fim":"2026-11-24"}` e depois repita com início em 06/11. Mantenha a autenticação interna Meta HML, confirme a versão no GitHub e compare as contagens que a resposta chama de “grãos” (um anúncio em um dia). Confira as consultas diretas, omissões restantes e os subtotais de investimento/conversas. O novo recibo de leitura usa arquivo distinto e só substitui a última leitura concluída nessa modalidade quando as métricas observadas coincidem com a revisão em cada anúncio/dia. A cobertura de leitura e a paridade financeira são informadas separadamente. O investimento original representa o gasto da conta nesses anúncios e dias. O gasto exclusivo FarmaLíder requer prova de destino e fica indisponível.
 4. O mesmo algoritmo do Windows relê as conversas historicamente informadas quando o grão desaparece da consulta por conta. O limite é de 20 consultas diretas e o catálogo Meta deve confirmar a presença do anúncio. Uma resposta incompleta mantém a lacuna. Esta conferência não descobre anúncios exclusivos em novas datas, não substitui a prova de destino nem atribui vendas. A receita, os pedidos, o CPA, o ROAS e o CAC continuam indisponíveis aqui. A atribuição comercial de sete dias requer evidências oficiais adicionais.
+
+## Conferir atribuição comercial a partir de entradas congeladas
+
+O módulo `nexoflow_hub.meta_commercial_replay` executa a regra compartilhada de 168 horas e monta a evidência `nf_pedidos_periodo_v1` em memória. A saída contém contagens agregadas, pedido e receita atribuídos quando comprovados, investimento elegível, CPA, ROAS, CAC e as lacunas de cobertura. Ele usa o subconjunto financeiro de anúncios com investimento FARMA comprovado. O leitor PostgreSQL continua sendo a referência dos indicadores publicados.
+
+Monte um JSON privado e somente leitura de uma única captura FARMA, com `ambiente=homologacao`, `segmento=FARMA`, `revisao_ready_hml` do recibo oficial da cópia, `inicio`, `fim` inclusivos em Belém e `corte` com fuso posterior ao último dia do recorte. Confronte o UUID com o recibo antes de preparar a captura. Use a mesma estrutura que alimenta `sync_native_meta`:
+
+| Campo | Origem |
+| --- | --- |
+| `tabelas.Meta_Ads_Diario` e `tabelas.BI_Meta_Resultados` | Grãos diários e classificação oficial da coleta Meta, com chaves, metadados, fuso, moeda e verificação de investimento atribuível. |
+| `eventos_ctwa` | Evidência de abertura associada ao anúncio, contato e data produzida pelo coletor Meta/Weni compartilhado. |
+| `conversas` e `conversas_com_falha` | Classificação do Flows por URN no formato oficial e lista de leituras não confirmadas. |
+| `contatos_weni` e `cadastros_farma` | Contatos do projeto FARMA e diretório oficial integral para confirmar CPF válido e único. |
+| `contatos_operacionais` e `pedidos_operacionais` | Entradas Meta operacionais do publicador na revisão de referência. |
+| `historico`, `pedidos_brutos` e `cobertura_historica` | `Historico_Pedidos`, `Cache_history_orders` e `BI_Cobertura_Historica`. Inclua pedidos válidos sem atribuição para conferir primeira compra. |
+
+Execute no ambiente privado do contêiner de fontes FARMA HML com a configuração de leitura existente:
+
+```
+python -m nexoflow_hub.meta_commercial_replay --arquivo /run/secrets/recorte_atribuicao --sha256 "$HASH_DA_CAPTURA" --inicio 2026-11-01 --fim 2026-11-24
+```
+
+Repita de 06 a 24/11, compare com o diagnóstico da READY de referência e teste uma leitura de conversa com falha. Registre a lacuna e o motivo se o investimento exclusivo ou a primeira compra não puderem ser comprovados. O ensaio gera a evidência em memória. A conexão do coletor real ao publicador e o recibo de revisão nova são verificações adicionais da ativação comercial. Para retirar o ensaio, pare o comando avulso e preserve os insumos privados conforme a retenção aplicável.
+
+## Ordem de homologação da candidata consolidada
+
+1. A conciliação produtiva já usa o leitor em fluxo e a fila. Confira por leitura os recibos naturais, sem recriar seu serviço. Janelas observadas e janelas integralmente revalidadas são medidas distintas.
+2. No piloto financeiro, prepare um PostgreSQL novo com a marca de homologação de janelas, rede isolada e credencial dedicada. Use fontes somente leitura. Confira no resultado do CLI a base, a revisão de ensaio e a contagem de lotes. Para ensaiar os recortes 26–27/11 e 27–28/11, use a seção “Ampliar o ensaio com janelas completas”. O fechamento compara as contagens e os centavos dentro da transação. Verifique uma falha de conferência preservando a READY de base, a revisão pendente e seus lotes. Retome com o mesmo conjunto de entradas. Reversão operacional desse piloto consiste em parar somente seu executor e conservar banco e volume dedicados.
+3. No publicador HML, teste a trava e os recibos com Windows e executor Linux contra a mesma autoridade. Use o guia [Operação Windows, VPS e Looker](../docs/OPERACAO_WINDOWS_VPS.md) e o ensaio `hub/tests/run_noturno_adapters_hml.py` com bancos descartáveis. Confirme a chamada pelo Noturno e a Recompra avulsa. O Linux usa `NEXOFLOW_EXECUTOR=hub` na mesma CLI compartilhada. Um reinício com aplicação incerta exige conferir o executor anterior, seu recibo e os efeitos no destino. Reverta a imagem do executor somente com a trava liberada após essa conferência.
+4. Com a trava comprovada, rode o Incremental manual com os destinos de homologação aprovados. Confira Update Weni, Analytics, publicação PostgreSQL, Recompra e Analytics final, com retomada depois de interrupção e de resposta perdida. Consulte os contratos autenticados do Hub e da Central e registre as etapas, o recibo e as pendências em cada caso. Mantenha o executor comercial Windows ativo até o aceite operacional de ponta a ponta.

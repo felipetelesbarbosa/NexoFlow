@@ -411,7 +411,7 @@ class Store:
         with self.connect() as conn:
             return self.status(conn, revision)
 
-    def finish(self, revision, manifest, *, complete):
+    def finish(self, revision, manifest, *, complete, verify_candidate=None):
         if complete is not True or not isinstance(manifest, dict):
             raise StorageError("DS_EXTRACAO_INCOMPLETA")
         revision = identifier(revision)
@@ -511,6 +511,8 @@ class Store:
             from integrations.datastudio.financial_views import assert_financial
 
             assert_financial(conn, self.schema)
+            if verify_candidate is not None:
+                verify_candidate(conn)
             return receipt
 
     def rollback(self, revision, expected_version):

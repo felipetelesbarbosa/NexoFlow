@@ -309,3 +309,34 @@ def test_gaps_and_prior_receipt(store, pilot, windows):  # noqa: F811
         series.info()["version"] == prior["recibo"]["version"]
         and not series.info()["pending"]
     )
+
+
+@pytest.mark.skipif(not DSN, reason="PostgreSQL descartável obrigatório")
+def test_failed_precommit_reconciliation_preserves_ready(
+    store, pilot, windows, monkeypatch  # noqa: F811
+):  # noqa: F811
+    from hub.nexoflow_hub import financial_pilot as financial
+
+    first = windows("2026-11-24", "2026-11-24", [])
+    second = windows("2026-11-25", "2026-11-25", [])
+    with store.connect() as db:
+        db.execute(
+            sql.SQL("COMMENT ON DATABASE nexoflow_datastudio_homologacao IS {}").format(
+                sql.Literal(financial.SERIES_MARKER)
+            )
+        )
+    series = PilotStore(pilot.dsn, series=True)
+    prior = financial.publish_series([first], series)
+    original = financial.verify_financial_totals
+    with monkeypatch.context() as changes:
+        changes.setattr(
+            financial,
+            "verify_financial_totals",
+            lambda conn, expected: original(conn, (expected[0] + 1, *expected[1:])),
+        )
+        with pytest.raises(StorageError, match="DS_CONFERENCIA_FINANCEIRA_DIVERGENTE"):
+            financial.publish_series([first, second], series)
+    assert series.info()["version"] == prior["recibo"]["version"]
+    assert len(series.info()["pending"]) == 1
+    assert financial.publish_series([first, second], series)["recibo"]["version"] == 2
+    assert not series.info()["pending"]
