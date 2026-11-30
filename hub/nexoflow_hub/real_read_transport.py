@@ -12,9 +12,9 @@ class ProbePending(RuntimeError):
     """Somente códigos internos, nunca URL, credencial ou dados da resposta."""
 
 
-def require_scope():
+def require_scope(*, production=False):
     required = {
-        "HUB_AMBIENTE": "homologacao",
+        "HUB_AMBIENTE": "producao" if production else "homologacao",
         "HUB_ESCRITA_REAL": "false",
         "NEXOFLOW_PERFIL": "FARMA",
         "HUB_REAL_READ_PROBE_ENABLED": "true",

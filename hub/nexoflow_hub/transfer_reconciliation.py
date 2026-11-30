@@ -27,7 +27,7 @@ from .real_read_transport import (
     private_token,
     require_scope,
 )
-from .weni_datalake import BASE, stamp
+from .weni_datalake import BASE, iso, retry_after, stamp
 
 STATE = Path("/var/lib/nexoflow-weni-datalake")
 CONTACTS = BASE + "contacts.json"
@@ -354,11 +354,19 @@ def create_lab_contact(db, weni, contacts, owner, person):
 
 
 @contextmanager
-def laboratory():
+def laboratory(*, production=False):
     from weni_client import WeniClient
 
-    token = private_token("HUB_WENI_LAB_CONTACT_TOKEN_FILE")
-    if token == private_token("HUB_WENI_FLOWS_READ_TOKEN_FILE"):
+    variable = (
+        "HUB_WENI_FARMA_WRITE_TOKEN_FILE"
+        if production
+        else "HUB_WENI_LAB_CONTACT_TOKEN_FILE"
+    )
+    expected_org = "Delivery FarmaLíder" if production else LAB
+    token = private_token(variable)
+    # A produção pode reutilizar a credencial Flows da mesma organização.
+    # O laboratório continua separado da origem comercial.
+    if not production and token == private_token("HUB_WENI_FLOWS_READ_TOKEN_FILE"):
         raise ProbePending("CREDENCIAL_WENI_LAB_EXCLUSIVA")
 
     class LabSession(ReadOnlySession):
@@ -375,8 +383,8 @@ def laboratory():
     class LabClient(WeniClient):
         def _check_profile_org(self):
             org = self.get_org()
-            if not isinstance(org, dict) or org.get("name") != LAB:
-                raise ProbePending("PROJETO_WENI_LAB_NAO_CONFIRMADO")
+            if not isinstance(org, dict) or org.get("name") != expected_org:
+                raise ProbePending("PROJETO_WENI_DESTINO_NAO_CONFIRMADO")
             session.verified = self._profile_verified = True
 
     client = LabClient(token, retry_mutations=False)
@@ -398,8 +406,25 @@ def laboratory():
         client.close()
 
 
-def run(query, lab_customer=None):
-    require_scope()
+def farm_cooldown(header=None):
+    path = STATE / "farmalider-retomar-em"
+    now = datetime.now(UTC)
+    if header is not None:
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(iso(retry_after(header, now)), encoding="ascii")
+        temporary.replace(path)
+        raise ProbePending("FARMALIDER_RETRY_AFTER")
+    if path.exists() and stamp(path.read_text(encoding="ascii")) > now:
+        raise ProbePending("FARMALIDER_RETRY_AFTER")
+
+
+def run(query, lab_customer=None, *, production=False):
+    if production:
+        require_scope(production=True)
+        if lab_customer or private_token("HUB_FARMA_CREATION_OWNER_FILE") != "hub":
+            raise ProbePending("EXCLUSIVIDADE_DE_CRIACAO_NAO_CONFIRMADA")
+    else:
+        require_scope()
     cutoff = datetime.now(UTC)
     start = query.start_at.astimezone(UTC) - WINDOW
     end = min(query.end_at.astimezone(UTC), cutoff)
@@ -414,12 +439,17 @@ def run(query, lab_customer=None):
         ) as events:
             events.execute("BEGIN")
             transfers, coverage = read_transfers(events, start, end)
-        with weni_client_from_worker(transferencias=True) as weni:
-            contacts_by_ticket = read_ticket_contacts(weni, transfers, start)
-            contacts = read_contacts(weni)
-        with farmalider_client_from_worker() as farm:
-            owners, incomplete = directory_rows(farm.get_clientes_segmento("FARMA"))
+        farm_options = (
+            {"production": True, "cooldown": farm_cooldown} if production else {}
+        )
+        with farmalider_client_from_worker(**farm_options) as farm:
             records, raw = collect_history(farm, query, cutoff, max_pages=100)
+            owners, incomplete = directory_rows(farm.get_clientes_segmento("FARMA"))
+            with weni_client_from_worker(
+                transferencias=True, **({"production": True} if production else {})
+            ) as weni:
+                contacts_by_ticket = read_ticket_contacts(weni, transfers, start)
+                contacts = read_contacts(weni)
             orders = [
                 (
                     record["id"],
@@ -462,33 +492,54 @@ def run(query, lab_customer=None):
                 created = Counter()
                 if lab_customer and lab_customer not in planned:
                     created["Cadastro de teste sem criação elegível"] += 1
-                if lab_customer in planned:
-                    with laboratory() as lab:
-                        lab_contacts = list(read_contacts(lab).values())
-                        order, person = planned[lab_customer]
-                        confirmed = farm.get_pedido(order)
-                        if isinstance(confirmed, dict) and isinstance(
-                            confirmed.get("capa"), dict
-                        ):
-                            check = normalize_order(
-                                confirmed, "FARMA", cutoff.isoformat()
-                            )
-                        else:
-                            check = {}
-                        if (
-                            check.get("id"),
-                            check.get("owner"),
-                            check.get("state"),
-                        ) == (order, lab_customer, "valido"):
-                            created[
-                                create_lab_contact(
-                                    db, lab, lab_contacts, lab_customer, person
+                selected = (
+                    sorted(planned)[:20]
+                    if production
+                    else ([lab_customer] if lab_customer in planned else [])
+                )
+                if selected:
+                    with laboratory(production=production) as target:
+                        target_contacts = list(read_contacts(target).values())
+                        for owner in selected:
+                            if (
+                                production
+                                and private_token("HUB_FARMA_CREATION_OWNER_FILE")
+                                != "hub"
+                            ):
+                                raise ProbePending(
+                                    "EXCLUSIVIDADE_DE_CRIACAO_NAO_CONFIRMADA"
                                 )
+                            order, person = planned[owner]
+                            confirmed = farm.get_pedido(order)
+                            check = (
+                                normalize_order(confirmed, "FARMA", cutoff.isoformat())
+                                if (
+                                    isinstance(confirmed, dict)
+                                    and isinstance(confirmed.get("capa"), dict)
+                                )
+                                else {}
+                            )
+                            if (
+                                check.get("id"),
+                                check.get("owner"),
+                                check.get("state"),
+                            ) != (order, owner, "valido"):
+                                created["Pedido precisa de reconfirmação"] += 1
+                                continue
+                            state = create_lab_contact(
+                                db, target, target_contacts, owner, person
+                            )
+                            created[
+                                "Contato criado"
+                                if production and state == "Criado no laboratório"
+                                else state
                             ] += 1
-                        else:
-                            created["Pedido precisa de reconfirmação"] += 1
+                if production and len(planned) > len(selected):
+                    created["Aguardando próxima execução"] += len(planned) - len(
+                        selected
+                    )
     return {
-        "ambiente": "homologacao",
+        "ambiente": "producao" if production else "homologacao",
         "corte": cutoff.isoformat(),
         "inicio": query.start,
         "fim": query.end,
@@ -505,7 +556,7 @@ def run(query, lab_customer=None):
         or incomplete
         or any(c not in contacts for _, _, c in tickets),
         "pedidos": summary,
-        "criacao_laboratorio": dict(created),
+        ("criacao" if production else "criacao_laboratorio"): dict(created),
     }
 
 

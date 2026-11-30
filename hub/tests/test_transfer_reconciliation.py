@@ -208,21 +208,26 @@ def test_hub_job_reads_orders_and_conciliates_a_later_arriving_ticket(
         def now(cls, tz=None):
             return (NOW + timedelta(days=2)).astimezone(tz)
 
+    reads = []
+
     class Weni:
         def format_datetime(self, at):
             return iso(at)
 
         def _iter_paginated(self, url, params, **kwargs):
+            reads.append("weni")
             if url.endswith("/tickets.json"):
                 return [{"uuid": TICKET, "contact": CONTACT}]
             return [contact()]
 
     class Farma:
         def get_clientes_segmento(self, segment):
+            reads.append("diretorio")
             assert segment == "FARMA"
             return [PERSON | {"id": 101}]
 
         def get_pedidos_history(self, query, page):
+            reads.append("historico")
             assert query.segment == "FARMA"
             return {
                 "pagina": page,
@@ -277,6 +282,7 @@ def test_hub_job_reads_orders_and_conciliates_a_later_arriving_ticket(
 
     query = job.HistoryQuery("FARMA", "2026-11-29", "2026-11-29")
     first = job.run(query)
+    assert reads[:3] == ["historico", "diretorio", "weni"]
     assert first["pedidos"] == {"Sem atendimento elegível": 1}
     with sqlite3.connect(tmp_path / "coleta.sqlite3") as db:
         db.execute(
@@ -292,3 +298,99 @@ def test_hub_job_reads_orders_and_conciliates_a_later_arriving_ticket(
         assert db.execute("SELECT pedido,ticket FROM resultados").fetchall() == [
             ("1", TICKET)
         ]
+
+
+def test_farm_retry_after_survives_next_execution(tmp_path, monkeypatch):
+    from nexoflow_hub import transfer_reconciliation as job
+    from nexoflow_hub.real_read_transport import ProbePending
+
+    monkeypatch.setattr(job, "STATE", tmp_path)
+    with pytest.raises(ProbePending, match="FARMALIDER_RETRY_AFTER"):
+        job.farm_cooldown("3600")
+    with pytest.raises(ProbePending, match="FARMALIDER_RETRY_AFTER"):
+        job.farm_cooldown()
+    (tmp_path / "farmalider-retomar-em").write_text(iso(NOW - timedelta(days=1)))
+    job.farm_cooldown()
+
+
+def test_production_service_retries_same_window_and_accepts_empty_run(
+    tmp_path, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    from nexoflow_hub import transfer_service
+    from nexoflow_hub.real_read_transport import ProbePending
+
+    now = [NOW]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now[0].astimezone(tz)
+
+    calls = []
+
+    def run(query, *, production):
+        assert production
+        calls.append((query.start, query.end))
+        if len(calls) == 1:
+            raise ProbePending("FARMALIDER_RETRY_AFTER")
+        return {"criacao": {}, "pendencia_na_origem": False, "pedidos_validos": 0}
+
+    monkeypatch.setattr(transfer_service, "STATE", tmp_path)
+    monkeypatch.setattr(transfer_service, "datetime", Clock)
+    monkeypatch.setattr(transfer_service, "run", run)
+    monkeypatch.setattr(transfer_service, "require_scope", lambda **kw: None)
+    monkeypatch.setattr(transfer_service, "private_token", lambda name: name + "x" * 32)
+    headers = {"Authorization": "Bearer HUB_CONCILIACAO_N8N_TOKEN_FILE" + "x" * 32}
+    client = TestClient(transfer_service.create_app())
+    url = "/v1/farma/conciliacao"
+    assert client.post(url).status_code == 401
+    assert client.post(url, headers=headers).status_code == 503
+    assert not list(tmp_path.glob("*confirmado"))
+    now[0] += timedelta(days=1)
+    assert client.post(url, headers=headers).json()["estado"] == "concluido"
+    assert calls[0] == calls[1]
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_production_weni_accepts_shared_or_separate_credential(shared, monkeypatch):
+    from nexoflow_hub import transfer_reconciliation as job
+    monkeypatch.setitem(sys.modules, "secrets_config", synthetic_settings)
+    from weni_client import WeniClient
+
+    monkeypatch.setenv("HUB_SOURCE_PROXY_URL", "http://farma-fontes-egress:3128")
+    monkeypatch.setattr(
+        job,
+        "private_token",
+        lambda name: "synthetic-read-token"
+        if shared or name == "HUB_WENI_FLOWS_READ_TOKEN_FILE"
+        else "synthetic-write-token",
+    )
+    monkeypatch.setattr(
+        WeniClient, "get_org", lambda self: {"name": "Delivery FarmaLíder"}
+    )
+    with job.laboratory(production=True) as client:
+        session = client.session
+        assert client._profile_verified
+        assert session._method_allowed("GET", "/api/v2/contacts.json", "")
+        assert session._method_allowed("POST", "/api/v2/contacts.json", "")
+        assert not session._method_allowed("PUT", "/api/v2/contacts.json", "")
+        assert not session._method_allowed("DELETE", "/api/v2/contacts.json", "")
+        assert not session._method_allowed("POST", "/api/v2/flow_starts.json", "")
+
+
+def test_shared_weni_credential_preserves_lab_and_destination_checks(monkeypatch):
+    from nexoflow_hub import transfer_reconciliation as job
+    from nexoflow_hub.real_read_transport import ProbePending
+    monkeypatch.setitem(sys.modules, "secrets_config", synthetic_settings)
+    from weni_client import WeniClient
+
+    monkeypatch.setenv("HUB_SOURCE_PROXY_URL", "http://farma-fontes-egress:3128")
+    monkeypatch.setattr(job, "private_token", lambda name: "synthetic-shared-token")
+    with pytest.raises(ProbePending, match="CREDENCIAL_WENI_LAB_EXCLUSIVA"):
+        with job.laboratory():
+            pytest.fail("O laboratório não deve reutilizar a credencial comercial.")
+    monkeypatch.setattr(WeniClient, "get_org", lambda self: {"name": job.LAB})
+    with pytest.raises(ProbePending, match="PROJETO_WENI_DESTINO_NAO_CONFIRMADO"):
+        with job.laboratory(production=True):
+            pytest.fail("O projeto incorreto deve ser recusado.")

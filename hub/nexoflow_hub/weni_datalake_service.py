@@ -20,8 +20,18 @@ RECEIVER = "http://weni-eventos-homologacao:8000/v1/webhooks/weni/farma"
 
 
 def create_app():
+    return collector("homologacao", RECEIVER)
+
+
+def create_production_app():
+    return collector(
+        "producao", "http://weni-eventos-producao:8000/v1/webhooks/weni/farma"
+    )
+
+
+def collector(environment, receiver):
     if (
-        os.environ.get("HUB_AMBIENTE") != "homologacao"
+        os.environ.get("HUB_AMBIENTE") != environment
         or os.environ.get("HUB_ESCRITA_REAL") != "false"
     ):
         raise ValueError("HOMOLOGACAO_OBRIGATORIA")
@@ -53,7 +63,7 @@ def create_app():
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                return {"estado": "em_andamento", "ambiente": "homologacao"}
+                return {"estado": "em_andamento", "ambiente": environment}
             with (
                 closing(sqlite3.connect(STATE / "coleta.sqlite3")) as db,
                 httpx.Client(
@@ -85,12 +95,12 @@ def create_app():
 
                 def send(event):
                     response = target.post(
-                        RECEIVER, json=event, headers={"Authorization": "Bearer " + hub}
+                        receiver, json=event, headers={"Authorization": "Bearer " + hub}
                     )
                     response.raise_for_status()
                     return response.json()
 
-                return collect(
+                result = collect(
                     db,
                     read,
                     send,
@@ -98,5 +108,6 @@ def create_app():
                     project_id,
                     deadline=deadline,
                 )
+                return result | {"ambiente": environment}
 
     return app

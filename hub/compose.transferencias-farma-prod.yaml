@@ -1,0 +1,66 @@
+services:
+  weni-datalake-prod:
+    image: ${DATALAKE_PROD_IMAGE:?imagem aprovada do Hub obrigatória}
+    command: [python, -m, uvicorn, 'nexoflow_hub.weni_datalake_service:create_production_app', --factory, --host, '0.0.0.0', --port, '8000', --no-access-log]
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    cpus: 0.5
+    mem_limit: 256m
+    logging: {driver: local, options: {max-size: 1m, max-file: "2"}}
+    restart: unless-stopped
+    environment:
+      HUB_AMBIENTE: producao
+      HUB_ESCRITA_REAL: 'false'
+      DATALAKE_FLOWS_TOKEN_FILE: /run/secrets/leitor_flows
+      DATALAKE_RECEPTOR_TOKEN_FILE: /run/secrets/receptor_prod
+      DATALAKE_N8N_TOKEN_FILE: /run/secrets/chamada_n8n
+      DATALAKE_FARMA_PROJECT_UUID: ${DATALAKE_PROD_PROJETO:?UUID do projeto Delivery FarmaLider autorizado}
+      DATALAKE_EGRESS_PROXY: ${DATALAKE_PROD_PROXY:?proxy da Weni obrigatório}
+    volumes: [datalake:/var/lib/nexoflow-weni-datalake]
+    networks: [operacao, egress]
+    secrets: [leitor_flows, receptor_prod, chamada_n8n]
+  weni-conciliacao-prod:
+    image: ${DATALAKE_PROD_IMAGE:?imagem aprovada do Hub obrigatória}
+    command: [python, -m, uvicorn, 'nexoflow_hub.transfer_service:create_app', --factory, --host, '0.0.0.0', --port, '8000', --no-access-log]
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    environment:
+      HUB_AMBIENTE: producao
+      HUB_ESCRITA_REAL: 'false'
+      NEXOFLOW_PERFIL: FARMA
+      HUB_REAL_READ_PROBE_ENABLED: 'true'
+      WENI_PROXY_ACTIVE: '0'
+      HUB_SOURCE_PROXY_URL: http://farma-fontes-egress:3128
+      HUB_WENI_FLOWS_READ_TOKEN_FILE: /run/secrets/leitor_flows
+      HUB_WENI_FARMA_WRITE_TOKEN_FILE: /run/secrets/escritor_farma
+      HUB_FARMALIDER_TOKEN_FILE: /run/secrets/farmalider_leitura
+      HUB_CONCILIACAO_N8N_TOKEN_FILE: /run/secrets/chamada_conciliacao
+      HUB_FARMA_CREATION_OWNER_FILE: /run/nexoflow/owner
+    volumes:
+      - datalake:/var/lib/nexoflow-weni-datalake
+      - "${DATALAKE_PROD_OWNER_DIR:?diretório privado de responsabilidade}:/run/nexoflow:ro"
+    networks: [operacao, egress]
+    secrets: [leitor_flows, escritor_farma, farmalider_leitura, chamada_conciliacao]
+    pids_limit: 64
+    cpus: 1
+    mem_limit: 512m
+    logging: {driver: local, options: {max-size: 1m, max-file: "2"}}
+networks:
+  operacao: {external: true, name: '${DATALAKE_PROD_REDE:?rede privada do n8n e receptor de produção}'}
+  egress: {external: true, name: '${DATALAKE_PROD_REDE_PROXY:?rede do proxy de produção}'}
+volumes:
+  datalake:
+    name: nexoflow-farmalider-transferencias-producao
+secrets:
+  leitor_flows: {file: '${DATALAKE_PROD_FLOWS_FILE:?arquivo privado de leitura}'}
+  receptor_prod: {file: '${DATALAKE_PROD_RECEPTOR_FILE:?credencial do receptor de produção}'}
+  chamada_n8n: {file: '${DATALAKE_PROD_N8N_FILE:?credencial própria do piloto}'}
+  escritor_farma: {file: '${DATALAKE_PROD_WENI_WRITE_FILE:?arquivo privado da credencial comercial}'}
+  farmalider_leitura: {file: '${DATALAKE_PROD_FARMALIDER_FILE:?credencial oficial de leitura}'}
+  chamada_conciliacao: {file: '${DATALAKE_PROD_CONCILIACAO_TOKEN_FILE:?credencial da automação}'}
