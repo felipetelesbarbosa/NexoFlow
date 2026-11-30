@@ -186,10 +186,10 @@ def main(argv=None):
         if not postgres:
             print("[ERRO] RECOMPRA_FARMA_REQUER_COORDENACAO_POSTGRES")
             return 1
-        from noturno_coord import run_windows_recompra
+        from noturno_coord import run_commercial_recompra
 
         try:
-            return run_windows_recompra(execute, from_noturno=args.reserva_do_noturno)
+            return run_commercial_recompra(execute, from_noturno=args.reserva_do_noturno)
         except StorageError as exc:
             print(f"[ERRO] Coordenação ou publicação da Recompra: {exc}.")
             return 1

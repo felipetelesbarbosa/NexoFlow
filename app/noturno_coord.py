@@ -14,8 +14,20 @@ from ds_backend.contract import StorageError, digest
 noturno_windows: ContextVar[UUID | None] = ContextVar("noturno_windows", default=None)
 
 
-def parent_attempt(proof):
-    return str(uuid5(NAMESPACE_URL, "nexoflow:noturno:windows:" + str(proof)))
+def executor_origin():
+    """O modo Hub é uma escolha explícita do executor Linux, não do pedido."""
+    origin = os.environ.get("NEXOFLOW_EXECUTOR", "windows")
+    if origin not in {"windows", "hub"} or (
+        origin == "hub" and not sys.platform.startswith("linux")
+    ):
+        raise StorageError("DS_EXECUTOR_COMERCIAL_INVALIDO")
+    return origin
+
+
+def parent_attempt(proof, origin="windows"):
+    if origin not in {"windows", "hub"}:
+        raise StorageError("DS_EXECUTOR_COMERCIAL_INVALIDO")
+    return str(uuid5(NAMESPACE_URL, f"nexoflow:noturno:{origin}:" + str(proof)))
 
 
 def read_parent_proof():
@@ -73,7 +85,7 @@ class CommercialRun:
 
 
 @contextmanager
-def windows_guard(attempt=None):
+def publisher_guard(origin, attempt=None):
     from ds_backend.client import UNCERTAIN_RESPONSE_ERRORS, Client
     from project_paths import load_private_settings
 
@@ -88,14 +100,30 @@ def windows_guard(attempt=None):
                     raise
             return client.call("/v1/noturno/coordenar", data)
 
-        yield CommercialRun("windows", transition, attempt=attempt)
+        yield CommercialRun(origin, transition, attempt=attempt)
     finally:
         client.close()
 
 
-def run_windows(run, summary):
+@contextmanager
+def windows_guard(attempt=None):
+    with publisher_guard("windows", attempt) as guard:
+        yield guard
+
+
+@contextmanager
+def hub_guard(attempt=None):
+    with publisher_guard("hub", attempt) as guard:
+        yield guard
+
+
+def run_commercial(run, summary, *, origin=None):
+    origin = executor_origin() if origin is None else origin
+    if origin not in {"windows", "hub"}:
+        raise StorageError("DS_EXECUTOR_COMERCIAL_INVALIDO")
+    guard_for = windows_guard if origin == "windows" else hub_guard
     proof = uuid4()
-    with windows_guard(parent_attempt(proof)) as guard:
+    with guard_for(parent_attempt(proof, origin)) as guard:
         guard.acquire()
         token = noturno_windows.set(proof)
         try:
@@ -107,9 +135,17 @@ def run_windows(run, summary):
         return code
 
 
-def run_windows_recompra(run, *, from_noturno=False):
-    inherited = parent_attempt(read_parent_proof()) if from_noturno else None
-    with windows_guard(inherited) as guard:
+def run_windows(run, summary):
+    return run_commercial(run, summary, origin="windows")
+
+
+def run_commercial_recompra(run, *, from_noturno=False, origin=None):
+    origin = executor_origin() if origin is None else origin
+    if origin not in {"windows", "hub"}:
+        raise StorageError("DS_EXECUTOR_COMERCIAL_INVALIDO")
+    guard_for = windows_guard if origin == "windows" else hub_guard
+    inherited = parent_attempt(read_parent_proof(), origin) if from_noturno else None
+    with guard_for(inherited) as guard:
         if inherited is not None:
             guard.confirm_parent()
             return run()
@@ -119,3 +155,7 @@ def run_windows_recompra(run, *, from_noturno=False):
             # 4 indica expiração antes da mutação e permite uma revisão nova.
             guard.release()
         return code
+
+
+def run_windows_recompra(run, *, from_noturno=False):
+    return run_commercial_recompra(run, from_noturno=from_noturno, origin="windows")
