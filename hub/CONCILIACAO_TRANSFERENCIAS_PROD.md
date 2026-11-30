@@ -51,3 +51,9 @@ comercial deverão consumir recortes integralmente revalidados no mesmo corte;
 esta entrega não libera a agenda Windows, Recompra nem Anúncios. Reversão:
 retirar a variável e voltar a imagem anterior do serviço de conciliação,
 preservando volume, SQLite, recibos e workflow. Não destruir os dados.
+
+## Candidata para leitura integral do cadastro
+
+O cliente de conciliação passa a receber a resposta de `clientes/FARMA` como uma sequência JSON de cadastros. A sessão mantém o mesmo proxy privado, TLS verificado, host, porta e rota GET autorizados. O leitor limita a resposta a 256 MiB e seis minutos, sem criar arquivo de dados pessoais. A normalização de identidade percorre todas as linhas, preservando conflitos e lacunas. Resposta HTTP diferente de 200, formato incorreto, interrupção de leitura ou limite excedido mantém o recorte pendente. O Retry-After existente continua durável.
+
+A mudança precisa ser conferida com a resposta integral real em homologação antes de uma promoção. O histórico paginado de pedidos é independente desta alteração.

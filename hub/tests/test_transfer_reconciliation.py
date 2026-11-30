@@ -221,7 +221,7 @@ def test_hub_job_reads_orders_and_conciliates_a_later_arriving_ticket(
             return [contact()]
 
     class Farma:
-        def get_clientes_segmento(self, segment):
+        def iter_clientes_segmento(self, segment):
             reads.append("diretorio")
             assert segment == "FARMA"
             return [PERSON | {"id": 101}]
