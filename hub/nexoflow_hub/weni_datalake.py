@@ -120,8 +120,10 @@ def pages(client, token, start, end, *, deadline=None):
             "/api/v2/events.json",
         ) or dest.fragment:
             raise DataError("DESTINO_PAGINACAO_INVALIDO")
-        if url in seen or len(seen) >= 120:
+        if url in seen:
             raise DataError("PAGINACAO_INCOMPLETA")
+        if len(seen) >= 120:
+            raise DataError("LIMITE_DE_PAGINAS_DA_JANELA")
         seen.add(url)
         response = client.get(url, params=params, headers={"Authorization": token})
         response.raise_for_status()
@@ -209,10 +211,11 @@ def collect(db, read, send, clock, project, *, deadline=None):
     if source_stopped:
         errors.add("WENI_AGUARDANDO_RETRY_AFTER")
 
-    def window(start, end):
+    def window(start, end, *, retry=False):
         nonlocal resume_at, source_stopped
         if source_stopped:
             return False, False
+        split_retry = False
         ok = True
         all_pages = True
         try:
@@ -253,6 +256,15 @@ def collect(db, read, send, clock, project, *, deadline=None):
                 save("weni_retomar_em", resume_at)
                 errors.add("WENI_LIMITE_DE_CONSULTAS")
             else:
+                split_retry = (
+                    retry
+                    and end - start > 2 * step
+                    and (
+                        isinstance(exc, httpx.ReadTimeout)
+                        or isinstance(exc, DataError)
+                        and str(exc) == "LIMITE_DE_PAGINAS_DA_JANELA"
+                    )
+                )
                 errors.add(
                     str(exc)
                     if isinstance(exc, DataError)
@@ -266,10 +278,20 @@ def collect(db, read, send, clock, project, *, deadline=None):
                 (iso(start), iso(end)),
             )
         else:
-            db.execute(
+            intervals = [(start, end)]
+            if split_retry:
+                # A troca pela dívida das duas metades é atômica; os limites
+                # sobrepostos preservam o evento no instante da divisão.
+                middle = start + (end - start) / 2
+                intervals = [(start, middle), (middle - timedelta(seconds=1), end)]
+                db.execute(
+                    "DELETE FROM revisoes WHERE inicio=? AND fim=?",
+                    (iso(start), iso(end)),
+                )
+            db.executemany(
                 """INSERT INTO revisoes VALUES(?,?,?) ON CONFLICT(inicio,fim)
                           DO UPDATE SET tentar_em=excluded.tentar_em""",
-                (iso(start), iso(end), iso(now + timedelta(minutes=15))),
+                [(iso(a), iso(b), iso(now + step)) for a, b in intervals],
             )
         db.commit()
         counts["janelas_completas" if ok else "janelas_incompletas"] += 1
@@ -300,18 +322,29 @@ def collect(db, read, send, clock, project, *, deadline=None):
             "SELECT 1 FROM revisoes WHERE inicio=? AND fim=?", retries
         ).fetchone()
         if pending_window:
-            window(stamp(retries[0]), stamp(retries[1]))
+            window(stamp(retries[0]), stamp(retries[1]), retry=True)
 
     def revisit(key, oldest, until, width):
         start = marker(key, oldest)
         if start >= until:
             start = oldest
         end = min(start + width, until)
-        # Uma interrupção longa continua do cursor durável mesmo fora da faixa.
-        if window(start - timedelta(seconds=1), end)[1]:
-            save(key, oldest if end >= until else end)
-        else:
-            save(key, start)
+        scan_start = start - timedelta(seconds=1)
+        bounds = (iso(scan_start), iso(end))
+        scheduled = (
+            bounds == retries
+            or db.execute(
+                "SELECT 1 FROM revisoes WHERE inicio=? AND fim=?", bounds
+            ).fetchone()
+        )
+        if not scheduled:
+            if source_stopped:
+                save(key, start)
+                return
+            # Antes de avançar a varredura, window confirma a leitura ou
+            # persiste o intervalo para reconferência pelo prazo da fila.
+            window(scan_start, end)
+        save(key, oldest if end >= until else end)
 
     revisit("revisita", now - lookback, recent, step)
     revisit(
