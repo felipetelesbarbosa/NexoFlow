@@ -1,5 +1,7 @@
 # NexoFlow | Cronograma mestre: Hub, Central de Operações e Métricas
 
+**Atualização 30/11/2026:** o processo integrado na nuvem chama-se NexoFlow Incremental (antigo Noturno); o nome Windows permanece Noturno. A cadência alvo e o corte seguro estão na [Base Mestre](DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md). As agendas existentes não equivalem à ativação da cadeia completa. Nomenclatura de workflows: `Segmento · Objetivo · Produção/Homologação`; para rotinas comuns, `NexoFlow` como primeiro elemento.
+
 **Planejamento de 07/11/2026; estado da distribuição atualizado em 10/11/2026.** Consulte a [Base Mestre](DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md). Este documento registra prioridades, responsáveis, dependências e critérios de aceite. **Não autoriza implantação comercial, exposição pública ou exclusão de dados.** Datas de entrega dependem de homologação e recursos reais.
 
 ## 1. Produtos, acesso e identidade
@@ -120,7 +122,7 @@ Antes da Etapa 6, Work/Codex deverá **percorrer cada página de ambos os relat�
 **Central de Operações própria:**
 - Dashboard principal de saúde, success/error rates, últimas execuções e recursos.
 - Aplicações/Integrações: FARMA/PET, Weni, Meta, Google Ads, Sheets, n8n e fontes futuras, separadas por ambiente.
-- Execuções e filas: histórico/Analytics/Noturno/Recompra, jobs, retries, checkpoints, auditorias e estados.
+- Execuções e filas: histórico/Analytics/NexoFlow Incremental/Recompra, jobs, retries, checkpoints, auditorias e estados.
 - Logs/Erros: busca e detalhe sanitizado de request/response, endpoint sem tokens, método, status, tempo, código classificado, correlation ID; **nunca mostrar cabeçalhos secretos**.
 - Dados/Capacidade: metadados e contagens agregadas de tabelas, tamanhos e crescimento, **sem console SQL administrativo exposto**.
 - Usuários/Permissões: admin, desenvolvedor, leitor técnico com políticas do backend. Login próprio + proteção adicional Cloudflare Access.
