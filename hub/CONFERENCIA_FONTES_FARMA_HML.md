@@ -28,3 +28,19 @@ O piloto manual usa o SQLite do Analytics do PR #29 e projeta pedidos, itens, co
 
 4. Registre o UUID, a versão, o hash do manifesto, os lotes e os totais do recibo de **ensaio**. A repetição do comando com a mesma fonte recupera a mesma revisão. Se o processo cair, repita o mesmo comando após verificar a disponibilidade do banco. Ele confere os recibos e o selo já gravados. Pendências financeiras, fontes incompletas e snapshots alterados exigem revisão antes do aceite. A comparação final usa a revisão recém-confirmada no banco de ensaio. Se apresentar divergência, preserve a revisão para a investigação e mantenha o aceite pendente. Para outro recorte, use outra instância vazia.
 5. O serviço é avulso e termina após a conferência. Para suspender o ensaio, interrompa os disparos manuais e preserve o banco do piloto e seus recibos. O coletor, o volume original do Analytics e a READY congelada têm ciclos independentes.
+
+### Ampliar o ensaio com janelas completas
+
+O modo `--janela INICIO FIM` recebe datas civis de Belém. Cada par identifica um snapshot completo do PR #29. A execução informa os recortes cobertos e as datas sem cobertura entre eles. Um dia descoberto permanece sem medição. A interseção de duas janelas deve conter os mesmos IDs e registros de pedidos. O piloto conta cada pedido oficial uma vez e recalcula os produtos, o frete, o faturamento e o LTV da união. Uma divergência de identidade, valor, estado ou população interrompe o ensaio antes da abertura de outra revisão.
+
+1. Mantenha a instância do piloto de 27/11 e a cópia v20 separadas. Prepare **uma terceira instância privada vazia**, com o instalador e o papel dedicados descritos acima. Marque somente esse novo banco com `COMMENT ON DATABASE nexoflow_datastudio_homologacao IS 'nexoflow:piloto-financeiro:janelas:farma:hml'`. Use um projeto Compose de ensaio próprio, sua rede interna e sua referência de credencial. O modo de uma janela do PR #31 mantém a marca anterior.
+2. No serviço de leitura, conclua e conserve os snapshots dos intervalos que serão testados. Exemplo com sobreposição em 27/11, para quando ambas as janelas estiverem disponíveis:
+
+   ```sh
+   docker compose -f hub/compose.financeiro-piloto-hml.yaml run --rm financeiro-piloto --janela 2026-11-26 2026-11-27
+   docker compose -f hub/compose.financeiro-piloto-hml.yaml run --rm financeiro-piloto --janela 2026-11-26 2026-11-27 --janela 2026-11-27 2026-11-28
+   ```
+
+3. Confira o UUID e o manifesto da primeira revisão antes da extensão. A próxima revisão confere o recibo da base e exige todas as janelas anteriores íntegras e ao menos uma adicional. Repetir a mesma seleção, inclusive em outra ordem, recupera o mesmo recibo. Após uma interrupção, reapresente a mesma seleção e confira a retomada do lote ou do selo.
+4. Compare os pedidos e valores na união com a fonte para o mesmo corte, incluindo um comprador e um pedido presentes em duas janelas. Registre os totais, cobertura por janela e recibos agregados. A consolidação usa SQLite temporário de uso exclusivo do processo. Se o espaço temporário for insuficiente, dimensione o ensaio e retome com os mesmos snapshots.
+5. A atualização de uma janela histórica já confirmada exige investigação e nova referência. O modo atual cobre a extensão de uma base de ensaio com snapshots imutáveis. A revisão financeira de produção, a agenda Windows e a atribuição de Anúncios têm aceites próprios. Para suspender o ensaio, interrompa os disparos manuais e preserve o volume e os recibos do novo banco.
