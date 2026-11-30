@@ -21,7 +21,9 @@ def test_history_retains_confirmed_page_after_interruption(tmp_path: Path):
             calls.append(page)
             if page == 2 and broken:
                 raise TimeoutError
-            return synthetic.get_pedidos_history(q, page)
+            payload = synthetic.get_pedidos_history(q, page)
+            payload["pedidos"][0]["capa"]["frete"] = "1.75"
+            return payload
 
     path = tmp_path / "history.sqlite3"
     with pytest.raises(TimeoutError):
@@ -31,7 +33,9 @@ def test_history_retains_confirmed_page_after_interruption(tmp_path: Path):
     assert calls == [1, 2, 2]
     assert result["paginacao_completa"]
     assert result["contagens"] == {"valido": 2}
-    assert result["receita_valida_centavos"] == 16000
+    assert result["receita_produtos_centavos"] == 16000
+    assert result["frete_centavos"] == 350
+    assert result["receita_valida_centavos"] == 16350
     assert not result["publicado"]
 
 
