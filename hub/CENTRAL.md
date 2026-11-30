@@ -1,5 +1,18 @@
 # Central de Operações do NexoFlow Hub
 
+## Atualização de operação e interface — 30/11/2026
+
+Versão implantada e conferida na Central de homologação e produção: `f234236dff557eb2414b30d9630c5e0b191d3299` (repasse de código privado, ainda não sincronizado neste branch). Validação: 52 testes Python, 14 frontend e 32 cenários Playwright. As imagens anteriores foram preservadas.
+
+- Visão geral abre no filtro **Hoje** (Belém); Eventos Weni e Execuções priorizam resumo por tipo, com histórico paginado sob demanda. `Exigem atenção` indica falha grave; pendências recuperáveis na próxima rodada são `Sucesso*` com explicação no log.
+- **Consumo de APIs**: NexoFlow Nuvem e NexoFlow Windows. Hub e webhook Weni exibem chamadas efetivamente instrumentadas; outras integrações são catalogadas sem valores fictícios. Ausência de telemetria não é ausência de consumo. Não registrar credenciais, dados pessoais nem corpos integrais. Instrumentar novos clientes apenas com isolamento e retenção limitada, sem afetar a resposta comercial.
+- **Documentação**: Hub e Central disponibilizam OpenAPI/Swagger de consulta por ambiente, limitados às rotas efetivamente existentes e às permissões do operador. Não expor token, credencial nem ferramenta de escrita pública.
+- **Ambiente**: produção é a entrada padrão quando autorizada; homologação exige escolha explícita no endereço oficial; o endereço dedicado HML permanece HML. FARMA e PET aparecem de acordo com escopo; PET sem sinal não equivale a worker ativo.
+- **Gerenciar usuários**: Super Admin pode alterar segmentos de usuários aceitos; FARMA, PET, Home Center e Supermercado. Convidado Delivery, Convidado iFood e Convidado Métricas (ambos os produtos), além dos papéis Hub/Admin. Convites e concessões de produção continuam separados; alterar escopo não concede acesso de produção automaticamente.
+- **NexoFlow Incremental** é o nome do antigo Noturno em nuvem. IDs internos e checkpoints se mantêm. A cadeia de operação integral ainda é HML. Workflow: `Segmento · Objetivo · Produção/Homologação`; rotinas comuns começam com `NexoFlow`.
+
+As seções abaixo preservam o histórico de implementação; quando divergirem, prevalece esta atualização.
+
 A primeira entrega para homologação reúne as execuções do Hub e os eventos recebidos do fluxo FARMA. O frontend React/TypeScript consulta uma API FastAPI dedicada. Cada resposta cobre até as 50 tarefas e os 50 eventos mais recentes do segmento autorizado. Uma falha de leitura tem estado próprio na interface. O NexoFlow Métricas dispõe de um piloto privado opcional para Vendas FARMA.
 
 Para a futura paridade com o Looker Studio, a recomendação para FARMA é uma API de leitura do Métricas sobre a mesma revisão comercial READY do PostgreSQL que alimenta o relatório. Visões SQL podem agregar os fatos por período. Uma fonte ainda mantida em planilha deve ser inventariada, inclusive se houver entrada manual. Os dois painéis podem compartilhar uma única entrada. O inventário e a homologação do PET são independentes.
@@ -142,7 +155,7 @@ Valide com o projeto Docker descartável. Envie uma chamada autorizada que retor
 
 ## Ambientes e Minha Conta
 
-A Central abre em **Homologação**. O endereço `central-hml.nexoflowhub.com.br` fica dedicado a homologação. No endereço oficial `central.nexoflowhub.com.br`, **Produção** só fica disponível com uma fonte configurada e uma autorização específica por operador e segmento. As consultas usam o banco e os escopos do ambiente escolhido. A troca limpa a seleção de segmento e os resultados exibidos. Infraestrutura mostra a VPS compartilhada e Documentação mostra os contratos do software.
+No endereço oficial, a Central abre em **Produção** quando autorizada; o endereço dedicado abre em **Homologação**. O endereço `central-hml.nexoflowhub.com.br` fica dedicado a homologação. No endereço oficial `central.nexoflowhub.com.br`, **Produção** só fica disponível com uma fonte configurada e uma autorização específica por operador e segmento. As consultas usam o banco e os escopos do ambiente escolhido. A troca limpa a seleção de segmento e os resultados exibidos. Infraestrutura mostra a VPS compartilhada e Documentação mostra os contratos do software.
 
 Para disponibilizar a opção, monte separadamente `CENTRAL_PROD_DSN_FILE` e `CENTRAL_PROD_IDENTIDADES_FILE` na API da Central. Use o banco operacional do Hub `nexoflow_hub_prod`, com as visões da Central e um login `hub_central_leitor` limitado a consultas, credenciais de produção e acesso privado. O arquivo de escopos de produção tem o mesmo formato da homologação (identidade do Access por segmento), em arquivo próprio. Aplique as permissões às visões antes de disponibilizar a opção. Dois operadores de ensaio, um com autorização de produção e outro somente de homologação, devem verificar a separação entre ambientes e segmentos. Para retirar a opção, retire as duas configurações e recrie apenas a API da Central.
 
