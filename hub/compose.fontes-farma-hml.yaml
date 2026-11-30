@@ -1,0 +1,40 @@
+services:
+  farma-fontes-hml:
+    image: ${FARMA_FONTES_HML_IMAGE:?imagem HML obrigatoria}
+    command: [python, -m, uvicorn, 'nexoflow_hub.cloud_source_checks:create_app', --factory, --host, '0.0.0.0', --port, '8000', --no-access-log]
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ['/tmp:mode=1777,size=32m']
+    mem_limit: 512m
+    cpus: 1
+    restart: unless-stopped
+    environment:
+      HUB_AMBIENTE: homologacao
+      HUB_ESCRITA_REAL: 'false'
+      HUB_REAL_READ_PROBE_ENABLED: 'true'
+      NEXOFLOW_PERFIL: FARMA
+      WENI_PROXY_ACTIVE: '0'
+      HUB_SOURCE_PROXY_URL: http://farma-fontes-egress:3128
+      HUB_META_PROXY_URL: http://farma-meta-egress:3128
+      HUB_META_ACCOUNT_ID: ${FARMA_FONTES_HML_META_CONTA:?conta Meta FARMA homologada}
+      HUB_META_API_VERSION: ${FARMA_FONTES_HML_META_API:?versao API homologada}
+      HUB_META_TOKEN_FILE: /run/secrets/meta
+      HUB_FARMALIDER_TOKEN_FILE: /run/secrets/farmalider
+      HUB_META_HML_TRIGGER_FILE: /run/secrets/meta_n8n
+      HUB_ANALYTICS_HML_TRIGGER_FILE: /run/secrets/analytics_n8n
+    networks: [n8n, fontes, meta]
+    secrets: [meta, farmalider, meta_n8n, analytics_n8n]
+    volumes: [fontes-farma:/var/lib/nexoflow-fontes-farma]
+volumes:
+  fontes-farma: {}
+networks:
+  n8n: {external: true, name: '${FARMA_FONTES_HML_N8N_REDE:?rede HML do n8n}'}
+  fontes: {external: true, name: '${FARMA_FONTES_HML_PROXY_REDE:?rede do proxy FARMA}'}
+  meta: {external: true, name: '${FARMA_FONTES_HML_META_REDE:?rede do proxy Meta}'}
+secrets:
+  meta: {file: '${FARMA_FONTES_HML_META_FILE:?arquivo privado Meta de leitura}'}
+  farmalider: {file: '${FARMA_FONTES_HML_API_FILE:?arquivo privado FarmaLider de leitura}'}
+  meta_n8n: {file: '${FARMA_FONTES_HML_META_N8N_FILE:?credencial interna Meta}'}
+  analytics_n8n: {file: '${FARMA_FONTES_HML_ANALYTICS_N8N_FILE:?credencial interna Analytics}'}
