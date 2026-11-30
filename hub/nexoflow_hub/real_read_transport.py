@@ -11,6 +11,9 @@ import requests
 class ProbePending(RuntimeError):
     """Somente códigos internos, nunca URL, credencial ou dados da resposta."""
 
+    etapa: str | None = None
+    http: int | None = None
+
 
 def require_scope(*, production=False):
     required = {
