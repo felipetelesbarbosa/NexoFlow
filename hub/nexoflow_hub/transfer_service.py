@@ -1,6 +1,7 @@
 """Entrada privada do n8n para conciliação FARMA de produção."""
 
 import fcntl
+import os
 import secrets
 import sqlite3
 from contextlib import closing
@@ -13,7 +14,8 @@ from order_history import HistoryQuery
 from pedido_utils import BUSINESS_TIMEZONE
 
 from .real_read_transport import ProbePending, private_token, require_scope
-from .transfer_reconciliation import STATE, run
+from .transfer_reconciliation import STATE, farm_cooldown, run
+from .history_queue import tick as history_tick
 
 
 def scheduled_window(today, progress, pending):
@@ -62,6 +64,16 @@ def run_scheduled(query, progress, pending, execution_id, started):
                 ),
             )
 
+        # Leitura independente e limitada; não entra no caminho de gravações.
+        history = None
+        if os.environ.get("HUB_FARMA_HISTORY_QUEUE_ENABLED") == "true":
+            try:
+                history = history_tick(
+                    STATE / "historico-fila.sqlite3", query, cutoff, execution_id,
+                    production=True, cooldown=farm_cooldown,
+                )
+            except Exception:
+                history = {"estado": "erro", "motivo": "FILA_HISTORICO_INDISPONIVEL", "publicado": False}
         result = {}
         failure = None
         keep_window = True
@@ -91,6 +103,12 @@ def run_scheduled(query, progress, pending, execution_id, started):
             state = "erro"
             failure = ProbePending("FALHA_NA_LEITURA_OU_CONCILIACAO")
 
+        history_pending = (
+            failure is not None and failure.etapa == "farmalider_historico"
+            and history is not None and history.get("recibo") is not None
+        )
+        if history_pending:
+            state = "parcial"
         with db:
             db.execute(
                 """UPDATE execucoes SET estado=?, finalizado=?, etapa=?, motivo=?,
@@ -112,6 +130,13 @@ def run_scheduled(query, progress, pending, execution_id, started):
                 temp = progress.with_suffix(".tmp")
                 temp.write_text(query.end, encoding="ascii")
                 temp.replace(progress)
+        if history_pending:
+            return {
+                "estado": "parcial", "recibo": receipt, "corte": cutoff.isoformat(),
+                "etapa": failure.etapa, "motivo": str(failure),
+                "http_origem": failure.http, "recorte_confirmado": False,
+                "fila_historico": history, "publicado": False,
+            }
         if failure:
             # Conservar o contrato HTTP existente e fornecer o recibo no cabeçalho.
             raise HTTPException(
@@ -119,7 +144,9 @@ def run_scheduled(query, progress, pending, execution_id, started):
             )
         if not keep_window:
             pending.unlink()
-        return result | {"estado": state, "recibo": receipt}
+        return result | {"estado": state, "recibo": receipt} | (
+            {"fila_historico": history} if history is not None else {}
+        )
 
 
 def create_app():
