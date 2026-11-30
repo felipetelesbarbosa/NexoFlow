@@ -18,3 +18,14 @@ regexTarget = "secret"
 # têm usuário, senha, query ou fragmento; não há exceção por arquivo,
 # commit, prefixo ou regra. Somente estes dois literais públicos exatos.
 regexes = ['''^3200/farmalider$''', '''^8000/tarefas/historico$''', '''^faturamento_produtos=$''', '''^nf_atribuicao_comercial_v1$''', '''^3200/farmalider/api/Delivery/pedidos/farma$''', '''^3200/farmalider/api/Delivery/pedidos/pet$''']
+
+# Em 86904e8, o scanner detectou a expressão Python plan=signature na
+# construção da evidência do piloto financeiro. O identificador se refere
+# ao hash calculado no código. Esta exceção exige esse arquivo e texto exatos.
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''^hub/nexoflow_hub/financial_pilot\.py$''']
+regexTarget = "secret"
+regexes = ['''^plan=signature$''']

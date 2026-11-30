@@ -75,6 +75,8 @@ def run_step(
             errors="replace",
         ) as process:
             if proof is not None:
+                if process.stdin is None:
+                    raise RuntimeError("Pipe da reserva indisponível.")
                 with process.stdin as pipe:
                     pipe.write(str(proof) + "\n")
             if process.stdout is None:
