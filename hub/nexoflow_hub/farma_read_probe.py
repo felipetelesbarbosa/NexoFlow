@@ -5,10 +5,16 @@ from __future__ import annotations
 import os
 import re
 from contextlib import contextmanager
+from time import monotonic
 
 from order_history import HistoryQuery, page_envelope
 
-from .real_read_transport import ReadOnlySession, private_token, require_scope
+from .real_read_transport import (
+    ProbePending,
+    ReadOnlySession,
+    private_token,
+    require_scope,
+)
 
 EXTERNAL = "https://api.farmalider.net.br:3200/farmalider"
 PREFIX = "/farmalider/api/Delivery/"
@@ -95,6 +101,40 @@ def inspect_sources(client, start, end, *, limit=10, directory=False):
     return result
 
 
+class _DirectoryReader:
+    """Leitura limitada após a confirmação do destino HTTPS."""
+
+    MAX_BYTES = 256 * 1024 * 1024
+
+    def __init__(self, raw, deadline):
+        self.raw = raw
+        self.deadline = deadline
+        self.size = 0
+
+    def read(self, size):
+        if size == 0:
+            return b""
+        if monotonic() >= self.deadline:
+            raise ProbePending("LIMITE_DE_TEMPO_DO_CADASTRO")
+        data = self.raw.read(min(size, 64 * 1024), decode_content=True)
+        self.size += len(data)
+        if self.size > self.MAX_BYTES:
+            raise ProbePending("LIMITE_DE_BYTES_DO_CADASTRO")
+        return data
+
+
+def _directory_items(response, deadline):
+    import ijson
+
+    events = ijson.parse(_DirectoryReader(response.raw, deadline), use_float=True)
+    try:
+        if next(events, None) != ("", "start_array", None):
+            raise ProbePending("FORMATO_DO_CADASTRO_OFICIAL")
+        yield from ijson.items(events, "item")
+    except ijson.JSONError:
+        raise ProbePending("CADASTRO_OFICIAL_INCOMPLETO") from None
+
+
 @contextmanager
 def farmalider_client_from_worker(*, production=False, cooldown=None):
     """Reutiliza cliente Windows, fixando a rota externa sem fallback corporativo."""
@@ -108,7 +148,10 @@ def farmalider_client_from_worker(*, production=False, cooldown=None):
                 cooldown()
             response = super().send(request, **kwargs)
             if cooldown and response.status_code == 429:
-                cooldown(response.headers.get("Retry-After", ""))
+                try:
+                    cooldown(response.headers.get("Retry-After", ""))
+                finally:
+                    response.close()
             return response
 
     class FarmaliderExternal(FarmaliderClient):
@@ -123,9 +166,29 @@ def farmalider_client_from_worker(*, production=False, cooldown=None):
                 ),
                 proxy_var="HUB_SOURCE_PROXY_URL",
                 proxy_expected="http://farma-fontes-egress:3128",
+                stream_path=PREFIX + "clientes/FARMA",
             )
             session.headers.update({"Accept": "application/json"})
             return session
+
+        def iter_clientes_segmento(self, segmento):
+            if segmento != "FARMA":
+                raise ProbePending("ESCOPO_FARMA_HML_OBRIGATORIO")
+            session = self._get_session()
+            url = EXTERNAL + self._delivery_path("clientes/FARMA")
+            # Uma tentativa com limite e pausa durável em 429 no SourceSession.
+            with session.get(
+                url,
+                params={"token": self.token},
+                timeout=(30, 120),
+                stream=True,
+                allow_redirects=False,
+            ) as response:
+                if response.status_code != 200:
+                    error = ProbePending("CADASTRO_OFICIAL_INDISPONIVEL")
+                    error.http = response.status_code
+                    raise error
+                yield from _directory_items(response, monotonic() + 360)
 
         def _request_route(self, path):
             return EXTERNAL + path, {}
@@ -135,7 +198,11 @@ def farmalider_client_from_worker(*, production=False, cooldown=None):
 
     client = FarmaliderExternal(token)
     try:
-        if client.base_url != EXTERNAL or client.customer_segment != "FARMA":
+        if (
+            not isinstance(client, FarmaliderExternal)
+            or client.base_url != EXTERNAL
+            or client.customer_segment != "FARMA"
+        ):
             raise ValueError("ROTA_EXTERNA_FARMA_OBRIGATORIA")
         yield client
     finally:

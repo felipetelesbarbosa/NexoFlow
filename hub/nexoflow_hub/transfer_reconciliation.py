@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -63,7 +64,7 @@ def as_customer(contact):
 
 
 def directory_rows(payload):
-    if not isinstance(payload, list) or not payload:
+    if not isinstance(payload, (list, Iterator)):
         raise ProbePending("CADASTRO_OFICIAL_INDISPONIVEL")
     candidates = defaultdict(set)
     incomplete = False
@@ -464,7 +465,7 @@ def run(query, lab_customer=None, *, production=False, cutoff=None):
             with reconciliation_stage("farmalider_historico"):
                 records, raw = collect_history(farm, query, cutoff, max_pages=100)
             with reconciliation_stage("farmalider_cadastros"):
-                owners, incomplete = directory_rows(farm.get_clientes_segmento("FARMA"))
+                owners, incomplete = directory_rows(farm.iter_clientes_segmento("FARMA"))
             with (
                 reconciliation_stage("weni_organizacao"),
                 weni_client_from_worker(

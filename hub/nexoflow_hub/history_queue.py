@@ -3,6 +3,7 @@
 A origem não fornece snapshot/cursor estável. Páginas de tentativas diferentes são
 observações; mesmo com cardinalidade fechada não autorizam READY nem mutações Weni.
 """
+
 from __future__ import annotations
 
 import json
@@ -12,7 +13,13 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from order_history import HistoryQuery, digest, empty_history_envelope, normalize_order, page_envelope
+from order_history import (
+    HistoryQuery,
+    digest,
+    empty_history_envelope,
+    normalize_order,
+    page_envelope,
+)
 from pedido_utils import BUSINESS_TIMEZONE
 
 from .farma_read_probe import EXTERNAL, farmalider_client_from_worker
@@ -40,7 +47,9 @@ CREATE TABLE IF NOT EXISTS fila_rodadas (
 
 
 def _local_hour(dt):
-    return dt.astimezone(BUSINESS_TIMEZONE).replace(minute=0, second=0, microsecond=0, tzinfo=None)
+    return dt.astimezone(BUSINESS_TIMEZONE).replace(
+        minute=0, second=0, microsecond=0, tzinfo=None
+    )
 
 
 def _text(dt):
@@ -58,7 +67,9 @@ class HistoryQueue:
             "INSERT INTO fila_janelas(inicio,fim,geracao,limite) VALUES(?,?,?,?)",
             (start, end, generation, limit),
         )
-        self.db.execute("INSERT INTO fila_paginas(janela,pagina) VALUES(?,1)", (cursor.lastrowid,))
+        self.db.execute(
+            "INSERT INTO fila_paginas(janela,pagina) VALUES(?,1)", (cursor.lastrowid,)
+        )
         return cursor.lastrowid
 
     def enqueue(self, query, cutoff):
@@ -66,140 +77,273 @@ class HistoryQueue:
         # A janela recente continua entrando mesmo quando um recorte antigo falha.
         now = _local_hour(cutoff)
         start = _local_hour(query.start_at)
-        old_end = min(now, _local_hour(query.end_at) + timedelta(hours=1), start + timedelta(days=7))
+        old_end = min(
+            now,
+            _local_hour(query.end_at) + timedelta(hours=1),
+            start + timedelta(days=7),
+        )
         ranges = ((start, old_end), (now - timedelta(hours=24), now))
         with self.db:
             for first, last in ranges:
                 while first < last:
                     second = first + timedelta(hours=1)
                     a, b = _text(first), _text(second)
-                    if not self.db.execute("SELECT 1 FROM fila_janelas WHERE inicio=? AND fim=?", (a,b)).fetchone():
+                    if not self.db.execute(
+                        "SELECT 1 FROM fila_janelas WHERE inicio=? AND fim=?", (a, b)
+                    ).fetchone():
                         self._new(a, b, 1, 10)
                     first = second
 
     def due(self, now):
-        return self.db.execute("""SELECT j.id,j.inicio,j.fim,j.geracao,j.limite,j.total,j.paginas,
+        return self.db.execute(
+            """SELECT j.id,j.inicio,j.fim,j.geracao,j.limite,j.total,j.paginas,
                                       p.pagina,p.tentativas
             FROM fila_janelas j JOIN fila_paginas p ON p.janela=j.id
             WHERE j.estado='pendente' AND p.estado='pendente' AND p.retomar<=?
-            ORDER BY p.tentativas, j.fim DESC,p.pagina LIMIT 1""", (now,)).fetchone()
+            ORDER BY p.tentativas, j.fim DESC,p.pagina LIMIT 1""",
+            (now,),
+        ).fetchone()
 
     def _fail(self, row, now, http, reason, *, split=False):
-        ident,a,b,generation,limit,_,_,page,attempts = row
-        delay = min(6*3600, 1800 * 2**min(attempts,4))
+        ident, a, b, generation, limit, _, _, page, attempts = row
+        delay = min(6 * 3600, 1800 * 2 ** min(attempts, 4))
         with self.db:
-            self.db.execute("""UPDATE fila_paginas SET tentativas=tentativas+1,retomar=?,http=?,motivo=?,observado=?
-                WHERE janela=? AND pagina=?""", (now+delay,http,reason,datetime.fromtimestamp(now,UTC).isoformat(),ident,page))
-            if split and limit>1:
+            self.db.execute(
+                """UPDATE fila_paginas SET tentativas=tentativas+1,retomar=?,http=?,motivo=?,observado=?
+                WHERE janela=? AND pagina=?""",
+                (
+                    now + delay,
+                    http,
+                    reason,
+                    datetime.fromtimestamp(now, UTC).isoformat(),
+                    ident,
+                    page,
+                ),
+            )
+            if split and limit > 1:
                 # Nova geração integral com limite 1; não misturar cursores nem
                 # descartar os recibos/observações da tentativa anterior.
-                self.db.execute("UPDATE fila_janelas SET estado='subdividida' WHERE id=?", (ident,))
-                new = self._new(a,b,generation+1,1)
+                self.db.execute(
+                    "UPDATE fila_janelas SET estado='subdividida' WHERE id=?", (ident,)
+                )
+                new = self._new(a, b, generation + 1, 1)
                 # Permitir outras janelas avançarem antes de insistir na origem.
-                self.db.execute("UPDATE fila_paginas SET retomar=? WHERE janela=?",(now+1800,new))
+                self.db.execute(
+                    "UPDATE fila_paginas SET retomar=? WHERE janela=?",
+                    (now + 1800, new),
+                )
 
     def accept(self, row, payload, observed, http=200):
-        ident,a,b,generation,limit,expected_total,expected_pages,page,attempts = row
-        query = HistoryQuery("FARMA",a,b,limit)
-        rows,total,pages = page_envelope(payload,query,page)
-        if pages>500:
+        (
+            ident,
+            a,
+            b,
+            generation,
+            limit,
+            expected_total,
+            expected_pages,
+            page,
+            attempts,
+        ) = row
+        query = HistoryQuery("FARMA", a, b, limit)
+        rows, total, pages = page_envelope(payload, query, page)
+        if pages > 500:
             raise ProbePending("FILA_LIMITE_DE_PAGINAS")
-        if expected_total is not None and (total,pages)!=(expected_total,expected_pages):
+        if expected_total is not None and (total, pages) != (
+            expected_total,
+            expected_pages,
+        ):
             # Totais divergentes invalidam a união. Preservar a geração anterior.
             with self.db:
-                self.db.execute("UPDATE fila_janelas SET estado='revisao' WHERE id=?",(ident,))
-                new = self._new(a,b,generation+1,limit)
-                self.db.execute("UPDATE fila_paginas SET retomar=? WHERE janela=?",(observed.timestamp()+1800,new))
+                self.db.execute(
+                    "UPDATE fila_janelas SET estado='revisao' WHERE id=?", (ident,)
+                )
+                new = self._new(a, b, generation + 1, limit)
+                self.db.execute(
+                    "UPDATE fila_paginas SET retomar=? WHERE janela=?",
+                    (observed.timestamp() + 1800, new),
+                )
             return
-        records=[]
+        records = []
         for raw in rows:
-            header=raw['capa']
-            if str(header.get('segmento','')).upper()!='FARMA' or not query.contains(header.get('emissao')):
+            header = raw["capa"]
+            if str(header.get("segmento", "")).upper() != "FARMA" or not query.contains(
+                header.get("emissao")
+            ):
                 raise ProbePending("FILA_CONTEXTO_DIVERGENTE")
-            record=normalize_order(raw,'FARMA',observed.isoformat())
+            record = normalize_order(raw, "FARMA", observed.isoformat())
             records.append(record)
         with self.db:
-            self.db.execute("UPDATE fila_janelas SET total=?,paginas=? WHERE id=?",(total,pages,ident))
-            self.db.executemany("INSERT OR IGNORE INTO fila_paginas(janela,pagina) VALUES(?,?)",[(ident,i) for i in range(1,max(1,pages)+1)])
-            self.db.executemany("INSERT INTO fila_pedidos VALUES(?,?,?,?)", [(ident,page,r['id'],json.dumps(r,ensure_ascii=False,separators=(',',':'))) for r in records])
-            self.db.execute("""UPDATE fila_paginas SET estado='observada',tentativas=tentativas+1,http=?,motivo=NULL,
-                observado=?,recebido=?,recibo=? WHERE janela=? AND pagina=?""",(http,observed.isoformat(),len(records),digest(records),ident,page))
-            pending=self.db.execute("SELECT count(*) FROM fila_paginas WHERE janela=? AND estado!='observada'",(ident,)).fetchone()[0]
+            self.db.execute(
+                "UPDATE fila_janelas SET total=?,paginas=? WHERE id=?",
+                (total, pages, ident),
+            )
+            self.db.executemany(
+                "INSERT OR IGNORE INTO fila_paginas(janela,pagina) VALUES(?,?)",
+                [(ident, i) for i in range(1, max(1, pages) + 1)],
+            )
+            self.db.executemany(
+                "INSERT INTO fila_pedidos VALUES(?,?,?,?)",
+                [
+                    (
+                        ident,
+                        page,
+                        r["id"],
+                        json.dumps(r, ensure_ascii=False, separators=(",", ":")),
+                    )
+                    for r in records
+                ],
+            )
+            self.db.execute(
+                """UPDATE fila_paginas SET estado='observada',tentativas=tentativas+1,http=?,motivo=NULL,
+                observado=?,recebido=?,recibo=? WHERE janela=? AND pagina=?""",
+                (
+                    http,
+                    observed.isoformat(),
+                    len(records),
+                    digest(records),
+                    ident,
+                    page,
+                ),
+            )
+            pending = self.db.execute(
+                "SELECT count(*) FROM fila_paginas WHERE janela=? AND estado!='observada'",
+                (ident,),
+            ).fetchone()[0]
             if not pending:
-                count,unique=self.db.execute("SELECT count(*),count(DISTINCT pedido) FROM fila_pedidos WHERE janela=?",(ident,)).fetchone()
-                if count==unique==total:
-                    self.db.execute("UPDATE fila_janelas SET estado='observada' WHERE id=?",(ident,))
+                count, unique = self.db.execute(
+                    "SELECT count(*),count(DISTINCT pedido) FROM fila_pedidos WHERE janela=?",
+                    (ident,),
+                ).fetchone()
+                if count == unique == total:
+                    self.db.execute(
+                        "UPDATE fila_janelas SET estado='observada' WHERE id=?",
+                        (ident,),
+                    )
                 else:
-                    self.db.execute("UPDATE fila_janelas SET estado='revisao' WHERE id=?",(ident,))
-                    new=self._new(a,b,generation+1,limit)
-                    self.db.execute("UPDATE fila_paginas SET retomar=? WHERE janela=?",(observed.timestamp()+1800,new))
+                    self.db.execute(
+                        "UPDATE fila_janelas SET estado='revisao' WHERE id=?", (ident,)
+                    )
+                    new = self._new(a, b, generation + 1, limit)
+                    self.db.execute(
+                        "UPDATE fila_paginas SET retomar=? WHERE janela=?",
+                        (observed.timestamp() + 1800, new),
+                    )
 
     def summary(self):
-        windows=dict(self.db.execute("SELECT estado,count(*) FROM fila_janelas GROUP BY estado"))
-        pages=dict(self.db.execute("""SELECT p.estado,count(*) FROM fila_paginas p JOIN fila_janelas j ON j.id=p.janela
-            WHERE j.estado IN ('pendente','observada') GROUP BY p.estado"""))
-        pending_codes=dict(self.db.execute("""SELECT coalesce(p.motivo,'AGUARDANDO'),count(*) FROM fila_paginas p
-            JOIN fila_janelas j ON j.id=p.janela WHERE j.estado='pendente' AND p.estado='pendente' GROUP BY 1"""))
-        return {"janelas":windows,"paginas":pages,"pendencias":pending_codes,
-                "estado":"parcial" if windows.get('pendente',0) else "observada",
-                "publicado":False,"cobertura_comercial_confirmada":False}
+        windows = dict(
+            self.db.execute("SELECT estado,count(*) FROM fila_janelas GROUP BY estado")
+        )
+        pages = dict(
+            self.db.execute("""SELECT p.estado,count(*) FROM fila_paginas p JOIN fila_janelas j ON j.id=p.janela
+            WHERE j.estado IN ('pendente','observada') GROUP BY p.estado""")
+        )
+        pending_codes = dict(
+            self.db.execute("""SELECT coalesce(p.motivo,'AGUARDANDO'),count(*) FROM fila_paginas p
+            JOIN fila_janelas j ON j.id=p.janela WHERE j.estado='pendente' AND p.estado='pendente' GROUP BY 1""")
+        )
+        return {
+            "janelas": windows,
+            "paginas": pages,
+            "pendencias": pending_codes,
+            "estado": "parcial" if windows.get("pendente", 0) else "observada",
+            "publicado": False,
+            "cobertura_comercial_confirmada": False,
+        }
 
 
 def _read_page(farm, query, page, timeout):
     # Mesmo transporte GET privado do serviço. Uma chamada; não repetir sem orçamento.
-    session=farm._get_session()
-    with session.get(EXTERNAL+'/api/Delivery/pedidos/farma',params={
-        'dataInicio':query.start,'dataFim':query.api_end,'pagina':page,'limite':query.limit,'token':farm.token
-    },timeout=(min(30,timeout),min(45,timeout)),allow_redirects=False,verify=True) as response:
-        code=response.status_code
-        if code==200:
-            return code,response.json()
-        if code==404:
-            return code,empty_history_envelope(code,response.text,page,query.limit)
-        return code,None
+    session = farm._get_session()
+    with session.get(
+        EXTERNAL + "/api/Delivery/pedidos/farma",
+        params={
+            "dataInicio": query.start,
+            "dataFim": query.api_end,
+            "pagina": page,
+            "limite": query.limit,
+            "token": farm.token,
+        },
+        timeout=(min(30, timeout), min(45, timeout)),
+        allow_redirects=False,
+        verify=True,
+    ) as response:
+        code = response.status_code
+        if code == 200:
+            return code, response.json()
+        if code == 404:
+            return code, empty_history_envelope(code, response.text, page, query.limit)
+        return code, None
 
 
-def process(queue, reader, *, max_requests=8, max_seconds=120, clock=time.time, monotonic=time.monotonic):
-    deadline=monotonic()+max_seconds
-    requests=0
-    while requests<max_requests and monotonic()<deadline:
-        row=queue.due(clock())
-        if row is None: break
-        _,a,b,_,limit,_,_,page,_=row
-        query=HistoryQuery('FARMA',a,b,limit)
-        requests+=1
+def process(
+    queue,
+    reader,
+    *,
+    max_requests=8,
+    max_seconds=120,
+    clock=time.time,
+    monotonic=time.monotonic,
+):
+    deadline = monotonic() + max_seconds
+    requests = 0
+    while requests < max_requests and monotonic() < deadline:
+        row = queue.due(clock())
+        if row is None:
+            break
+        _, a, b, _, limit, _, _, page, _ = row
+        query = HistoryQuery("FARMA", a, b, limit)
+        requests += 1
         try:
-            code,payload=reader(query,page,max(1,deadline-monotonic()))
-            now=clock()
-            if payload is not None and code in (200,404):
-                queue.accept(row,payload,datetime.fromtimestamp(now,UTC),http=code)
+            code, payload = reader(query, page, max(1, deadline - monotonic()))
+            now = clock()
+            if payload is not None and code in (200, 404):
+                queue.accept(row, payload, datetime.fromtimestamp(now, UTC), http=code)
             else:
-                queue._fail(row,now,code,f'HTTP_{code}',split=500<=code<=599)
-                if code in (401,403,429): break
+                queue._fail(row, now, code, f"HTTP_{code}", split=500 <= code <= 599)
+                if code in (401, 403, 429):
+                    break
         except ProbePending as exc:
             # Só motivos internos predefinidos. Nunca colocar texto do fornecedor na fila.
-            reason='RETRY_AFTER' if str(exc)=='FARMALIDER_RETRY_AFTER' else 'LEITURA_NAO_CONFIRMADA'
-            queue._fail(row,clock(),None,reason)
-            if reason=='RETRY_AFTER': break
+            reason = (
+                "RETRY_AFTER"
+                if str(exc) == "FARMALIDER_RETRY_AFTER"
+                else "LEITURA_NAO_CONFIRMADA"
+            )
+            queue._fail(row, clock(), None, reason)
+            if reason == "RETRY_AFTER":
+                break
         except sqlite3.Error:
             raise
         except Exception as exc:
-            reason='TIMEOUT' if type(exc).__name__ in ('ReadTimeout','ConnectTimeout','Timeout') else 'LEITURA_NAO_CONFIRMADA'
-            queue._fail(row,clock(),None,reason)
-    return queue.summary() | {'consultas_rodada':requests}
+            reason = (
+                "TIMEOUT"
+                if type(exc).__name__ in ("ReadTimeout", "ConnectTimeout", "Timeout")
+                else "LEITURA_NAO_CONFIRMADA"
+            )
+            queue._fail(row, clock(), None, reason)
+    return queue.summary() | {"consultas_rodada": requests}
 
 
 def tick(path, query, cutoff, execution_id=None, *, production, cooldown=None):
     # Mesma agenda/trava da conciliação no chamador; esta fila não toca a READY.
-    receipt=str(uuid4())
+    receipt = str(uuid4())
     with closing(sqlite3.connect(path)) as db:
-        queue=HistoryQueue(db)
-        queue.enqueue(query,cutoff)
+        queue = HistoryQueue(db)
+        queue.enqueue(query, cutoff)
         with db:
-            db.execute("INSERT INTO fila_rodadas(recibo,execucao_n8n,inicio) VALUES(?,?,?)",(receipt,execution_id,cutoff.isoformat()))
-        with farmalider_client_from_worker(production=production,cooldown=cooldown) as farm:
-            summary=process(queue,lambda q,p,t:_read_page(farm,q,p,t))
-        summary|={'recibo':receipt}
+            db.execute(
+                "INSERT INTO fila_rodadas(recibo,execucao_n8n,inicio) VALUES(?,?,?)",
+                (receipt, execution_id, cutoff.isoformat()),
+            )
+        with farmalider_client_from_worker(
+            production=production, cooldown=cooldown
+        ) as farm:
+            summary = process(queue, lambda q, p, t: _read_page(farm, q, p, t))
+        summary |= {"recibo": receipt}
         with db:
-            db.execute("UPDATE fila_rodadas SET fim=?,resumo=? WHERE recibo=?",(datetime.now(UTC).isoformat(),json.dumps(summary),receipt))
+            db.execute(
+                "UPDATE fila_rodadas SET fim=?,resumo=? WHERE recibo=?",
+                (datetime.now(UTC).isoformat(), json.dumps(summary), receipt),
+            )
         return summary
