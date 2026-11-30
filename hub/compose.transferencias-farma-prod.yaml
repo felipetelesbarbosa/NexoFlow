@@ -61,6 +61,6 @@ secrets:
   leitor_flows: {file: '${DATALAKE_PROD_FLOWS_FILE:?arquivo privado de leitura}'}
   receptor_prod: {file: '${DATALAKE_PROD_RECEPTOR_FILE:?credencial do receptor de produção}'}
   chamada_n8n: {file: '${DATALAKE_PROD_N8N_FILE:?credencial própria do piloto}'}
-  escritor_farma: {file: '${DATALAKE_PROD_WENI_WRITE_FILE:?credencial comercial exclusiva}'}
+  escritor_farma: {file: '${DATALAKE_PROD_WENI_WRITE_FILE:?arquivo privado da credencial comercial}'}
   farmalider_leitura: {file: '${DATALAKE_PROD_FARMALIDER_FILE:?credencial oficial de leitura}'}
   chamada_conciliacao: {file: '${DATALAKE_PROD_CONCILIACAO_TOKEN_FILE:?credencial da automação}'}

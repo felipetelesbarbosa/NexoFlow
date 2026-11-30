@@ -350,3 +350,47 @@ def test_production_service_retries_same_window_and_accepts_empty_run(
     now[0] += timedelta(days=1)
     assert client.post(url, headers=headers).json()["estado"] == "concluido"
     assert calls[0] == calls[1]
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_production_weni_accepts_shared_or_separate_credential(shared, monkeypatch):
+    from nexoflow_hub import transfer_reconciliation as job
+    monkeypatch.setitem(sys.modules, "secrets_config", synthetic_settings)
+    from weni_client import WeniClient
+
+    monkeypatch.setenv("HUB_SOURCE_PROXY_URL", "http://farma-fontes-egress:3128")
+    monkeypatch.setattr(
+        job,
+        "private_token",
+        lambda name: "synthetic-read-token"
+        if shared or name == "HUB_WENI_FLOWS_READ_TOKEN_FILE"
+        else "synthetic-write-token",
+    )
+    monkeypatch.setattr(
+        WeniClient, "get_org", lambda self: {"name": "Delivery FarmaLíder"}
+    )
+    with job.laboratory(production=True) as client:
+        session = client.session
+        assert client._profile_verified
+        assert session._method_allowed("GET", "/api/v2/contacts.json", "")
+        assert session._method_allowed("POST", "/api/v2/contacts.json", "")
+        assert not session._method_allowed("PUT", "/api/v2/contacts.json", "")
+        assert not session._method_allowed("DELETE", "/api/v2/contacts.json", "")
+        assert not session._method_allowed("POST", "/api/v2/flow_starts.json", "")
+
+
+def test_shared_weni_credential_preserves_lab_and_destination_checks(monkeypatch):
+    from nexoflow_hub import transfer_reconciliation as job
+    from nexoflow_hub.real_read_transport import ProbePending
+    monkeypatch.setitem(sys.modules, "secrets_config", synthetic_settings)
+    from weni_client import WeniClient
+
+    monkeypatch.setenv("HUB_SOURCE_PROXY_URL", "http://farma-fontes-egress:3128")
+    monkeypatch.setattr(job, "private_token", lambda name: "synthetic-shared-token")
+    with pytest.raises(ProbePending, match="CREDENCIAL_WENI_LAB_EXCLUSIVA"):
+        with job.laboratory():
+            pytest.fail("O laboratório não deve reutilizar a credencial comercial.")
+    monkeypatch.setattr(WeniClient, "get_org", lambda self: {"name": job.LAB})
+    with pytest.raises(ProbePending, match="PROJETO_WENI_DESTINO_NAO_CONFIRMADO"):
+        with job.laboratory(production=True):
+            pytest.fail("O projeto incorreto deve ser recusado.")

@@ -364,7 +364,9 @@ def laboratory(*, production=False):
     )
     expected_org = "Delivery FarmaLíder" if production else LAB
     token = private_token(variable)
-    if token == private_token("HUB_WENI_FLOWS_READ_TOKEN_FILE"):
+    # A produção pode reutilizar a credencial Flows da mesma organização.
+    # O laboratório continua separado da origem comercial.
+    if not production and token == private_token("HUB_WENI_FLOWS_READ_TOKEN_FILE"):
         raise ProbePending("CREDENCIAL_WENI_LAB_EXCLUSIVA")
 
     class LabSession(ReadOnlySession):

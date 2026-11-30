@@ -4,6 +4,10 @@ Comece em [Operação Windows, VPS e Looker](docs/OPERACAO_WINDOWS_VPS.md) e no 
 
 Confirme separadamente `VERSION`, release, versão instalada no PC, perfil, ambiente, estado da publicação READY e fonte dos componentes no Looker oficial. Preserve a separação FARMA/PET e homologação/produção. As entradas de release abaixo registram estados históricos.
 
+## Decisão vigente: credencial da Weni Flows (29/11/2026)
+
+Não exigir tokens distintos de leitura/gravação no mesmo projeto Weni Flows: Felipe autorizou uma credencial compartilhada para `GET`, `POST`, `PUT` e `DELETE` quando o endpoint e a operação forem autorizados. Preserve o escopo de cada rotina, a confirmação do projeto de destino, a exclusividade de escrita Hub/Windows, a idempotência, os consentimentos e o isolamento FARMA/PET e homologação/produção. Insights OAuth e credenciais internas n8n permanecem independentes. Nunca registrar os valores dos segredos no Git. Consulte [a decisão e as regras de implementação](docs/planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md#credencial-compartilhada-do-weni-flows-decisão-de-29112026). A decisão não confirma implantação nem autoriza exclusões automáticas.
+
 # NexoFlow 1.5.59 publicada
 
 Publicada em **23/11/26 20:23:43 (Belém)**. [Release](https://github.com/felipetelesbarbosa/NexoFlow/releases/tag/v1.5.59) · [Commit](https://github.com/felipetelesbarbosa/NexoFlow/commit/3159cb44e67d6b1c89ef89bc95a59b7ede06c021) · [CI Windows e pacotes](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/45285569537) · [CodeQL](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/45285569392) · [Meta](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/45285569385) · [Publicação](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/45288357131).
