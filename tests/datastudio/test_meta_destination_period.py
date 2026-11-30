@@ -414,3 +414,103 @@ def test_native_postgres_with_lost_batch_response(store, tmp_path, monkeypatch):
     assert corrected["applied"], corrected
     assert recovered.finish(complete=True)["state"] == "READY"
     assert published() == 8
+
+
+def test_cac_requires_history_for_every_candidate_in_the_selected_period(store):  # noqa: F811
+    with store.connect() as conn:
+        grants(conn, "FARMA")
+    revision = begin(store)
+    base = dict(
+        chave="synthetic",
+        segmento="FARMA",
+        classificacao="FARMA",
+        conta_id="1",
+        anuncio_id="2",
+        data="2026-11-08",
+        moeda="BRL",
+        fuso="America/Belem",
+        politica_atribuicao="A",
+    )
+    sale = dict(
+        abertura="2026-11-07",
+        emissao="2026-11-08",
+        receita="50",
+        vinculo="direto",
+        compra_anterior=None,
+    )
+    evidence = dict(
+        inicio="2026-11-01",
+        fim="2026-11-24",
+        cobertura="dados_parciais",
+        coletado_em="2026-11-25T05:00:00Z",
+        pedidos=[
+            dict(sale, primeira_compra_desde="2026-11-01"),
+            dict(sale, primeira_compra_desde="2026-11-06"),
+        ],
+    )
+
+    def spend(**fields):
+        return row(
+            "BI_Meta_Resultados", impressoes=5, investimento_original=100, **fields
+        )
+
+    batch(store, revision, "BI_Meta_Resultados", [spend(**base)])
+    batch(
+        store,
+        revision,
+        "Meta_Ads_Diario",
+        [
+            row(
+                "Meta_Ads_Diario",
+                payload_api_json=json.dumps({"nf_pedidos_periodo_v1": evidence}),
+                **base,
+            )
+        ],
+    )
+    finish(store, revision)
+    update_farma_report(store, revision, destinations=True)
+    reader = Reader(DSN, "homologacao", "FARMA")
+    fields = [
+        "pedidos_atribuidos_periodo",
+        "receita_atribuida_periodo",
+        "primeiros_clientes_periodo",
+        "cac_periodo",
+        "status_cac_periodo",
+    ]
+
+    def summary(start, end="2026-11-24"):
+        rows = reader.query(PERIOD[1], fields, start, end, [], {})["rows"]
+        assert len(rows) == 1
+        *numbers, status = rows[0]
+        return [None if n is None else Decimal(str(n)) for n in numbers] + [status]
+
+    assert summary("2026-11-01") == [
+        2,
+        100,
+        None,
+        None,
+        "Histórico de compras incompleto",
+    ]
+    assert summary("2026-11-06") == [2, 100, 2, 50, "Dados parciais"]
+    assert summary("2026-11-06", "2026-11-25") == [
+        2,
+        100,
+        None,
+        None,
+        "Histórico de compras incompleto",
+    ]
+    revision = begin(store)
+    batch(
+        store,
+        revision,
+        "BI_Meta_Resultados",
+        [spend(**dict(base, chave="outro", anuncio_id="3"))],
+    )
+    finish(store, revision)
+    assert summary("2026-11-06") == [
+        2,
+        100,
+        None,
+        None,
+        "Histórico de compras incompleto",
+    ]

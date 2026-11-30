@@ -441,7 +441,7 @@ class Reader(Store):
                           WHEN a.receita IS NULL OR m.investimento_original IS NULL OR m.moeda<>'BRL' THEN 'Sem dados suficientes'
                           WHEN a.parciais>0 THEN 'Dados parciais' END AS status_roas_periodo,
                         CASE WHEN a.primeiros=0 THEN 'Sem primeira compra atribuída'
-                          WHEN a.primeiros IS NULL THEN 'Primeira compra ainda não confirmada'
+                          WHEN a.primeiros IS NULL THEN 'Histórico de compras incompleto'
                           WHEN m.investimento_original IS NULL OR m.moeda<>'BRL' THEN 'Sem dados suficientes'
                           WHEN a.parciais>0 THEN 'Dados parciais' END AS status_cac_periodo
                       FROM farma.ds_veiculacao_meta_v4(%s,%s,%s) m
