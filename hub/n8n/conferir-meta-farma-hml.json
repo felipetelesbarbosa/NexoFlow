@@ -1,0 +1,64 @@
+{
+  "name": "FarmaLíder · Conferir leitura Meta Ads · Homologação",
+  "active": false,
+  "nodes": [
+    {
+      "name": "Conferir agora",
+      "id": "manual",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Conferir leitura Meta Ads",
+      "id": "consulta",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "url": "http://farma-fontes-hml:8000/v1/farma/meta/conferir",
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 960000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "VINCULAR_META_HML",
+          "name": "FarmaLíder meta HML"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Conferir agora": {
+      "main": [
+        [
+          {
+            "node": "Conferir leitura Meta Ads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "America/Belem",
+    "executionOrder": "v1",
+    "executionTimeout": 1020,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  },
+  "pinData": {}
+}

@@ -1,0 +1,67 @@
+{
+  "name": "FarmaLíder · Conferir histórico do Analytics · Homologação",
+  "active": false,
+  "nodes": [
+    {
+      "name": "Conferir agora",
+      "id": "manual",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Conferir histórico do Analytics",
+      "id": "consulta",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "url": "http://farma-fontes-hml:8000/v1/farma/analytics/conferir",
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 960000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { inicio: $now.setZone('America/Belem').minus({ days: 1 }).toISODate(), fim: $now.setZone('America/Belem').minus({ days: 1 }).toISODate() } }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "VINCULAR_ANALYTICS_HML",
+          "name": "FarmaLíder analytics HML"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Conferir agora": {
+      "main": [
+        [
+          {
+            "node": "Conferir histórico do Analytics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "America/Belem",
+    "executionOrder": "v1",
+    "executionTimeout": 1020,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  },
+  "pinData": {}
+}
