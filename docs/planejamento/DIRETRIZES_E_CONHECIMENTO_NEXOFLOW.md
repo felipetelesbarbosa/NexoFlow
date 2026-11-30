@@ -103,6 +103,25 @@ Referência operacional: [Analytics e histórico automático 1.5.31](../ANALYTIC
 
 Não confundir essas frações. O Analytics diário não retoma automaticamente janelas anuais antigas fora do recorte recente. A revisão automática interrompida retoma o mesmo snapshot; fatos coletados depois desse corte ficam para a próxima execução. Não assumir revisão manual WRITING. Pendência histórica impede checkpoint de sucesso e deve aparecer como resultado parcial, preservando as demais etapas confirmadas. Espera preventiva é acumulada; exibição humana converte segundos em minutos/horas, mantendo métricas numéricas em segundos.
 
+### Cadência alvo do Noturno em nuvem — FarmaLíder (30/11/2026)
+
+Prioridade máxima definida por Felipe: concluir o Noturno comercial em produção no Hub, independente do Windows. A frequência acordada para Anúncios também é **horária**.
+
+| Rotina | Cadência alvo |
+| --- | --- |
+| Coleta de transferências da Weni | 5 minutos |
+| Conciliação de pedidos e criação idempotente de contatos | 30 minutos |
+| Weni — sincronização incremental de clientes | 1 hora |
+| Weni Insights — atendimentos e CSAT | 1 hora |
+| Analytics — vendas, pedidos e clientes | 1 hora |
+| Anúncios — Meta Ads, atribuição, ROAS e CAC | 1 hora |
+| Recompra | 1 vez ao dia, após as fontes essenciais confirmadas |
+| Noturno integrado | Diariamente às 00h10, `America/Belem` |
+
+O Noturno mantém a ordem check-up → Weni → Analytics e Anúncios → Recompra → Analytics final/publicação. Consolidar a execução diária com as rotinas incrementais por meio de checkpoints compartilhados e travas por segmento/fonte; não executar a mesma etapa simultaneamente nem repetir cargas já confirmadas. A atualização horária é incremental, não uma recarga de todo o histórico. Uma falha deve preservar o último snapshot confirmado e registrar pendência da fonte; aplicar as regras vigentes de retomada, consentimento, responsabilidade única de escrita, janela de atribuição e prova de primeira compra no CAC. No Brasil, os horários do projeto usam Belém.
+
+Esta é a cadência alvo da migração, não confirmação de que todos os workflows já estejam implementados ou publicados. Manter o coletor e as agendas existentes de produção e preservar os recibos da Recompra (checkpoint v199) até a validação operacional e a transferência segura das responsabilidades comerciais. Homologar de forma isolada e ativar cada novo fluxo após os testes, verificando a primeira execução, o agendamento e a reversão. Não duplicar o processamento comercial no Windows e no Hub.
+
 ## 7. Sheets, continuações e publicador
 
 [Publicador histórico](../PUBLICADOR%20HISTORICO%20SQLITE%20SHEETS.md), [continuações](../CONTINUACOES.md) e [três papéis](../planilhas_separadas.md) são os contratos especializados. Cada segmento tem Dashboard, Operação e Histórico próprios, organizados nas subpastas da marca. Conferir IDs, pasta, permissões, origens e manifesto; ID/nome isolado não autoriza sobrescrever marcador. Visões OAuth e conta de serviço têm autoridades diferentes.
