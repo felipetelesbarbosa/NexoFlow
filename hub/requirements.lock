@@ -22,3 +22,6 @@ httpx==0.28.1
 requests==2.34.2
 charset-normalizer==3.4.7
 urllib3==2.8.0
+
+# Diretório oficial em fluxo, sem materializar a resposta de todos os cadastros.
+ijson==3.4.0.post0

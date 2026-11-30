@@ -24,3 +24,9 @@ FROM execucoes ORDER BY rowid DESC LIMIT 10;
 ```
 
 `iniciado` e `finalizado` incluem o fuso de Belém. O corte UTC é fixado antes da leitura e gravado no recibo. Se a leitura falhar antes de retornar o resultado, as contagens ficam nulas. `recorte_confirmado = 1` identifica o recorte processado até o checkpoint da agenda, inclusive quando a cobertura da origem ficou parcial. Uma interrupção abrupta deixa o recibo em execução até a próxima aquisição da trava, quando passa a interrompido. O marcador de recorte pendente permanece disponível para retomada. Os recibos começam na instalação desta versão.
+
+## Candidata para leitura integral do cadastro
+
+O cliente de conciliação passa a receber a resposta de `clientes/FARMA` como uma sequência JSON de cadastros. A sessão mantém o mesmo proxy privado, TLS verificado, host, porta e rota GET autorizados. O leitor limita a resposta a 256 MiB e seis minutos, sem criar arquivo de dados pessoais. A normalização de identidade percorre todas as linhas, preservando conflitos e lacunas. Resposta HTTP diferente de 200, formato incorreto, interrupção de leitura ou limite excedido mantém o recorte pendente. O Retry-After existente continua durável.
+
+A mudança precisa ser conferida com a resposta integral real em homologação antes de uma promoção. O histórico paginado de pedidos é independente desta alteração.
