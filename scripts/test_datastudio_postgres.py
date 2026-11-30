@@ -17,6 +17,11 @@ def main():
     parser.add_argument(
         "--image", help="Imagem já compilada para o smoke HTTP em rede privada"
     )
+    parser.add_argument(
+        "--piloto-financeiro-hub",
+        action="store_true",
+        help="Executar somente a integração Linux do piloto financeiro isolado",
+    )
     args = parser.parse_args()
     name = "nf-bi-publisher-test-" + uuid4().hex[:12]
     password = secrets.token_hex(24)
@@ -45,7 +50,16 @@ def main():
     try:
         for _ in range(40):
             ready = subprocess.run(
-                ["docker", "exec", name, "pg_isready", "-U", "postgres"],
+                [
+                    "docker",
+                    "exec",
+                    name,
+                    "pg_isready",
+                    "-h",
+                    "127.0.0.1",
+                    "-U",
+                    "postgres",
+                ],
                 capture_output=True,
             )
             if ready.returncode == 0:
@@ -71,8 +85,13 @@ def main():
         if args.image:
             environment["NEXOFLOW_DATASTUDIO_TEST_IMAGE"] = args.image
         environment["PYTHONPATH"] = os.pathsep.join(["app", "."])
+        suite = (
+            "tests/datastudio/test_linux_financial_pilot.py"
+            if args.piloto_financeiro_hub
+            else "tests/datastudio"
+        )
         return subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "tests/datastudio"], env=environment
+            [sys.executable, "-m", "pytest", "-q", suite], env=environment
         ).returncode
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
