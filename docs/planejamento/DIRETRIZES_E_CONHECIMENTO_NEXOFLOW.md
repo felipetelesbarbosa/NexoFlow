@@ -123,6 +123,15 @@ A [Base Weni CLI, IA Manager, agentes e Flows](../WENI%20CLI%20AGENTES%20E%20FLU
 
 `POST /api/v2/flow_starts.json` é uma operação de início documentada, não uma autorização para qualquer agente usá-la. Antes de futura implementação, mapear evento → agente → regra → tool → parâmetros/identidade/segmento → fluxo autorizado → destinatários elegíveis → idempotência → confirmação/erro → auditoria/retorno ao humano. Validar versão CLI, permissões, consentimento e política do canal; linguagem natural não concede privilégios no backend. Não criar/publicar agentes, disparar fluxos ou modificar IA Manager nesta consolidação.
 
+### Credencial compartilhada do Weni Flows (decisão de 29/11/2026)
+
+Felipe autorizou reutilizar a mesma credencial de API do Weni Flows para leitura e gravação no mesmo projeto/ambiente. Não exigir tokens diferentes apenas porque uma rotina usa `GET` e outra usa `POST`, `PUT` ou `DELETE`. Respeitar os métodos disponíveis em cada endpoint e as permissões efetivamente concedidas pela Weni. O compartilhamento não transforma uma rotina de leitura em rotina de escrita nem autoriza novas alterações ou exclusões automáticas.
+
+- Manter os segredos fora de Git, logs, documentação, prompts, arquivos públicos e configurações distribuídas. Referenciar a credencial privada existente, sem duplicar seu valor nem solicitar rotação por causa desta decisão.
+- Preservar o isolamento entre projetos/segmentos/ambientes, a verificação da organização de destino e a autorização de cada operação. A autenticação interna do n8n, os tokens de outras APIs e o OAuth do Insights são independentes do token Flows.
+- Na conciliação FARMA, ajustar a exigência de credenciais Weni distintas no candidato de produção, sem alterar o contrato de homologação/laboratório, o responsável único pelas escritas (Hub ou Windows), as travas, a idempotência, a validação de identidade, o consentimento e a janela de 24 horas. O coletor permanece somente leitura; a conciliação grava apenas nas rotas previstas pelo fluxo aprovado.
+- Validar a mudança em testes sintéticos e conferir o destino/estado antes de ativar a automação. Não confundir esta decisão documental com confirmação de uma implantação ou autorização para executar `PUT`/`DELETE` indiscriminadamente. Não exigir emissão de um segundo token Flows para a mesma organização comercial exclusivamente por política local.
+
 ## 9. Mídia e atribuição
 
 [Meta nativo](../META%20ADS%20NATIVO.md), [rastreamento](../RASTREAMENTO_META.md) e [Google Ads](../GOOGLE%20ADS.md) distinguem coleta oficial e metadados de origem. O cliente Python nativo usa consultas GET com a permissão `ads_read` e exige a lista explícita de contas permitidas no JSON privado. O Setup 1.5.42 retira o servidor Meta Ads MCP local e os instaladores de Codex CLI. Google `gclid`, `gbraid` e `wbraid` não comprovam coleta autenticada de investimento ou campanhas.
