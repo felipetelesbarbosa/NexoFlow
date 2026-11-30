@@ -2,7 +2,10 @@
 
 import fcntl
 import secrets
-from datetime import date, datetime, timedelta
+import sqlite3
+from contextlib import closing
+from datetime import UTC, date, datetime, timedelta
+from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException
 
@@ -11,6 +14,112 @@ from pedido_utils import BUSINESS_TIMEZONE
 
 from .real_read_transport import ProbePending, private_token, require_scope
 from .transfer_reconciliation import STATE, run
+
+
+def scheduled_window(today, progress, pending):
+    if pending.exists():
+        start, end = map(date.fromisoformat, pending.read_text().split())
+    else:
+        yesterday = today - timedelta(days=1)
+        latest = (
+            date.fromisoformat(progress.read_text().strip())
+            if progress.exists()
+            else yesterday
+        )
+        start = min(latest, yesterday)
+        end = min(today, start + timedelta(days=1))
+        temporary = pending.with_suffix(".tmp")
+        temporary.write_text(f"{start} {end}", encoding="ascii")
+        temporary.replace(pending)
+    return HistoryQuery("FARMA", start.isoformat(), end.isoformat())
+
+
+def run_scheduled(query, progress, pending, execution_id, started):
+    receipt = str(uuid4())
+    cutoff = datetime.now(UTC)
+    with closing(sqlite3.connect(STATE / "recibos-conciliacao.sqlite3")) as db:
+        with db:
+            db.execute("""CREATE TABLE IF NOT EXISTS execucoes(
+                recibo TEXT PRIMARY KEY, execucao_n8n TEXT, iniciado TEXT NOT NULL,
+                inicio TEXT NOT NULL, fim TEXT NOT NULL, estado TEXT NOT NULL,
+                corte TEXT, finalizado TEXT, etapa TEXT, motivo TEXT, http_origem INTEGER,
+                pedidos_validos INTEGER, contatos_criados INTEGER,
+                recorte_confirmado INTEGER NOT NULL DEFAULT 0)""")
+            # A trava da agenda está adquirida. Não há outra execução ativa.
+            db.execute(
+                "UPDATE execucoes SET estado='interrompida' WHERE estado='em_execucao'"
+            )
+            db.execute(
+                """INSERT INTO execucoes(recibo,execucao_n8n,iniciado,inicio,fim,corte,estado)
+                   VALUES(?,?,?,?,?,?,'em_execucao')""",
+                (
+                    receipt,
+                    execution_id,
+                    started.isoformat(),
+                    query.start,
+                    query.end,
+                    cutoff.isoformat(),
+                ),
+            )
+
+        result = {}
+        failure = None
+        keep_window = True
+        try:
+            result = run(query, production=True, cutoff=cutoff)
+            creation = result["criacao"]
+            if any(
+                creation.get(key)
+                for key in (
+                    "Criação recusada",
+                    "Criação sem confirmação",
+                    "Criação anterior em conferência",
+                    "Pedido precisa de reconfirmação",
+                )
+            ):
+                raise ProbePending("CRIACOES_PENDENTES_DE_CONFERENCIA")
+            keep_window = bool(creation.get("Aguardando próxima execução"))
+            state = (
+                "parcial"
+                if keep_window or result["pendencia_na_origem"]
+                else "concluido"
+            )
+        except ProbePending as exc:
+            state = "erro"
+            failure = exc
+        except Exception:
+            state = "erro"
+            failure = ProbePending("FALHA_NA_LEITURA_OU_CONCILIACAO")
+
+        with db:
+            db.execute(
+                """UPDATE execucoes SET estado=?, finalizado=?, etapa=?, motivo=?,
+                   http_origem=?, pedidos_validos=?, contatos_criados=?, recorte_confirmado=?
+                   WHERE recibo=?""",
+                (
+                    state,
+                    datetime.now(BUSINESS_TIMEZONE).isoformat(),
+                    failure.etapa if failure else None,
+                    str(failure) if failure else None,
+                    failure.http if failure else None,
+                    result.get("pedidos_validos"),
+                    result["criacao"].get("Contato criado", 0) if result else None,
+                    int(not keep_window and failure is None),
+                    receipt,
+                ),
+            )
+            if not keep_window and failure is None:
+                temp = progress.with_suffix(".tmp")
+                temp.write_text(query.end, encoding="ascii")
+                temp.replace(progress)
+        if failure:
+            # Conservar o contrato HTTP existente e fornecer o recibo no cabeçalho.
+            raise HTTPException(
+                503, str(failure), headers={"X-NexoFlow-Recibo": receipt}
+            )
+        if not keep_window:
+            pending.unlink()
+        return result | {"estado": state, "recibo": receipt}
 
 
 def create_app():
@@ -25,60 +134,34 @@ def create_app():
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.post("/v1/farma/conciliacao")
-    def trigger(authorization: str = Header(default="")):
+    def trigger(
+        authorization: str = Header(default=""),
+        x_n8n_execution_id: str = Header(default=""),
+    ):
         if not secrets.compare_digest(
             authorization.encode(), ("Bearer " + token).encode()
         ):
             raise HTTPException(401, "AUTENTICACAO_INVALIDA")
+        if x_n8n_execution_id and not (
+            x_n8n_execution_id.isascii()
+            and x_n8n_execution_id.isdecimal()
+            and len(x_n8n_execution_id) <= 20
+        ):
+            raise HTTPException(400, "EXECUCAO_N8N_INVALIDA")
         with (STATE / "agenda-conciliacao.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {"estado": "em_andamento"}
-            today = datetime.now(BUSINESS_TIMEZONE).date()
+            started = datetime.now(BUSINESS_TIMEZONE)
             progress = STATE / "conciliacao-dia-confirmado"
             pending = STATE / "conciliacao-recorte-pendente"
             try:
-                if pending.exists():
-                    start, end = map(date.fromisoformat, pending.read_text().split())
-                else:
-                    latest = (
-                        date.fromisoformat(progress.read_text().strip())
-                        if progress.exists()
-                        else today - timedelta(days=1)
-                    )
-                    start = min(latest, today - timedelta(days=1))
-                    end = min(today, start + timedelta(days=1))
-                    temporary = pending.with_suffix(".tmp")
-                    temporary.write_text(f"{start} {end}", encoding="ascii")
-                    temporary.replace(pending)
-                result = run(
-                    HistoryQuery("FARMA", start.isoformat(), end.isoformat()),
-                    production=True,
+                query = scheduled_window(started.date(), progress, pending)
+                return run_scheduled(
+                    query, progress, pending, x_n8n_execution_id or None, started
                 )
-            except ProbePending as exc:
-                raise HTTPException(503, str(exc)) from None
-            except Exception:
-                raise HTTPException(503, "FALHA_NA_LEITURA_OU_CONCILIACAO") from None
-            creation = result["criacao"]
-            if creation.get("Aguardando próxima execução"):
-                return result | {"estado": "parcial"}
-            if any(
-                key in creation
-                for key in (
-                    "Criação recusada",
-                    "Criação sem confirmação",
-                    "Criação anterior em conferência",
-                    "Pedido precisa de reconfirmação",
-                )
-            ):
-                raise HTTPException(503, "CRIACOES_PENDENTES_DE_CONFERENCIA")
-            temp = progress.with_suffix(".tmp")
-            temp.write_text(end.isoformat(), encoding="ascii")
-            temp.replace(progress)
-            pending.unlink()
-            return result | {
-                "estado": "parcial" if result["pendencia_na_origem"] else "concluido"
-            }
+            except (OSError, sqlite3.Error, ValueError):
+                raise HTTPException(503, "ESTADO_DA_CONCILIACAO_INDISPONIVEL") from None
 
     return app

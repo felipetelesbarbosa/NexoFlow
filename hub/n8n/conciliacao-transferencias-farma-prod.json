@@ -47,6 +47,12 @@
         "url": "http://weni-conciliacao-prod:8000/v1/farma/conciliacao",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {"name": "X-N8N-Execution-Id", "value": "={{ $execution.id }}"}
+          ]
+        },
         "options": {
           "timeout": 1750000
         }

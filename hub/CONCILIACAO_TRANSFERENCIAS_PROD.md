@@ -9,3 +9,18 @@ As simulações aprovadas liberam a instalação. O primeiro disparo pode termin
 5. Confira horários em Belém, o resultado do primeiro disparo, o avanço da agenda, a ausência de duplicidades e os alertas. Mantenha o webhook anterior até confirmar a rota nova. Nas duas rotas, compare UUID e horário do mesmo ticket antes de retirar o emissor antigo. Preserve o consumidor compartilhado dos recibos.
 6. Se houver HTTP 429 na FarmaLíder, o coletor de conciliação registra o `Retry-After` e respeita a pausa mesmo após reiniciar. Se houver timeout ou uma página falhar, a execução devolve erro e conserva o último recorte registrado. O próximo disparo relê o intervalo, refazendo a sequência histórico, diretório, Weni. O snapshot financeiro fica em memória e a publicação READY é independente. Respostas incertas de criação exigem releitura do destino. As contagens são agregadas.
 7. Para reverter, desative os dois workflows novos, retire o arquivo `owner`, aguarde as execuções e interrompa apenas os serviços novos. Preserve o volume e os recibos. Antes de devolver a criação ao Windows, confirme o estado das tentativas pendentes por leitura na Weni e só depois restaure a responsabilidade Windows. O webhook anterior pode continuar recebendo durante todo o procedimento.
+
+## Conferência de um disparo da agenda
+
+O nó HTTP encaminha o ID de execução do próprio n8n no cabeçalho opcional `X-N8N-Execution-Id`. Ao atualizar um workflow existente, aplique o cabeçalho ao nó atual e preserve seu ID, sua credencial, seu tratador de erros e a agenda única. Após a autenticação e a aquisição da trava, o serviço gera um UUID de recibo e grava o recorte e o horário no arquivo `recibos-conciliacao.sqlite3` do volume privado. O corpo da resposta bem-sucedida e o cabeçalho `X-NexoFlow-Recibo` em falhas de execução permitem localizar a tentativa. Requisições sem o cabeçalho do n8n continuam aceitas.
+
+Abra o arquivo existente em leitura (`sqlite3 -readonly`) e consulte os recibos recentes com:
+
+```sql
+SELECT execucao_n8n, recibo, inicio, fim, iniciado, corte, finalizado,
+       estado, etapa, motivo, http_origem, pedidos_validos, contatos_criados,
+       recorte_confirmado
+FROM execucoes ORDER BY rowid DESC LIMIT 10;
+```
+
+`iniciado` e `finalizado` incluem o fuso de Belém. O corte UTC é fixado antes da leitura e gravado no recibo. Se a leitura falhar antes de retornar o resultado, as contagens ficam nulas. `recorte_confirmado = 1` identifica o recorte processado até o checkpoint da agenda, inclusive quando a cobertura da origem ficou parcial. Uma interrupção abrupta deixa o recibo em execução até a próxima aquisição da trava, quando passa a interrompido. O marcador de recorte pendente permanece disponível para retomada. Os recibos começam na instalação desta versão.

@@ -406,6 +406,24 @@ def laboratory(*, production=False):
         client.close()
 
 
+@contextmanager
+def reconciliation_stage(stage):
+    """Propaga apenas a etapa e diagnósticos internos, nunca o texto do fornecedor."""
+    try:
+        yield
+    except ProbePending as exc:
+        if exc.etapa is None:
+            exc.etapa = stage
+        raise
+    except Exception as exc:
+        failure = ProbePending("FALHA_NA_LEITURA_OU_CONCILIACAO")
+        failure.etapa = stage
+        status = getattr(exc, "status_code", None)
+        if type(status) is int and 400 <= status <= 599:
+            failure.http = status
+        raise failure from None
+
+
 def farm_cooldown(header=None):
     path = STATE / "farmalider-retomar-em"
     now = datetime.now(UTC)
@@ -418,14 +436,14 @@ def farm_cooldown(header=None):
         raise ProbePending("FARMALIDER_RETRY_AFTER")
 
 
-def run(query, lab_customer=None, *, production=False):
+def run(query, lab_customer=None, *, production=False, cutoff=None):
     if production:
         require_scope(production=True)
         if lab_customer or private_token("HUB_FARMA_CREATION_OWNER_FILE") != "hub":
             raise ProbePending("EXCLUSIVIDADE_DE_CRIACAO_NAO_CONFIRMADA")
     else:
         require_scope()
-    cutoff = datetime.now(UTC)
+    cutoff = cutoff if cutoff is not None else datetime.now(UTC)
     start = query.start_at.astimezone(UTC) - WINDOW
     end = min(query.end_at.astimezone(UTC), cutoff)
     with (STATE / "conciliacao.lock").open("a") as lock:
@@ -443,13 +461,20 @@ def run(query, lab_customer=None, *, production=False):
             {"production": True, "cooldown": farm_cooldown} if production else {}
         )
         with farmalider_client_from_worker(**farm_options) as farm:
-            records, raw = collect_history(farm, query, cutoff, max_pages=100)
-            owners, incomplete = directory_rows(farm.get_clientes_segmento("FARMA"))
-            with weni_client_from_worker(
-                transferencias=True, **({"production": True} if production else {})
-            ) as weni:
-                contacts_by_ticket = read_ticket_contacts(weni, transfers, start)
-                contacts = read_contacts(weni)
+            with reconciliation_stage("farmalider_historico"):
+                records, raw = collect_history(farm, query, cutoff, max_pages=100)
+            with reconciliation_stage("farmalider_cadastros"):
+                owners, incomplete = directory_rows(farm.get_clientes_segmento("FARMA"))
+            with (
+                reconciliation_stage("weni_organizacao"),
+                weni_client_from_worker(
+                    transferencias=True, **({"production": True} if production else {})
+                ) as weni,
+            ):
+                with reconciliation_stage("weni_tickets"):
+                    contacts_by_ticket = read_ticket_contacts(weni, transfers, start)
+                with reconciliation_stage("weni_contatos"):
+                    contacts = read_contacts(weni)
             orders = [
                 (
                     record["id"],
@@ -498,7 +523,10 @@ def run(query, lab_customer=None, *, production=False):
                     else ([lab_customer] if lab_customer in planned else [])
                 )
                 if selected:
-                    with laboratory(production=production) as target:
+                    with (
+                        reconciliation_stage("weni_destino"),
+                        laboratory(production=production) as target,
+                    ):
                         target_contacts = list(read_contacts(target).values())
                         for owner in selected:
                             if (
@@ -510,7 +538,8 @@ def run(query, lab_customer=None, *, production=False):
                                     "EXCLUSIVIDADE_DE_CRIACAO_NAO_CONFIRMADA"
                                 )
                             order, person = planned[owner]
-                            confirmed = farm.get_pedido(order)
+                            with reconciliation_stage("farmalider_reconfirmacao"):
+                                confirmed = farm.get_pedido(order)
                             check = (
                                 normalize_order(confirmed, "FARMA", cutoff.isoformat())
                                 if (

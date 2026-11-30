@@ -329,7 +329,7 @@ def test_production_service_retries_same_window_and_accepts_empty_run(
 
     calls = []
 
-    def run(query, *, production):
+    def run(query, *, production, cutoff):
         assert production
         calls.append((query.start, query.end))
         if len(calls) == 1:
@@ -345,11 +345,23 @@ def test_production_service_retries_same_window_and_accepts_empty_run(
     client = TestClient(transfer_service.create_app())
     url = "/v1/farma/conciliacao"
     assert client.post(url).status_code == 401
-    assert client.post(url, headers=headers).status_code == 503
+    failed = client.post(url, headers=headers | {"X-N8N-Execution-Id": "101"})
+    assert failed.status_code == 503
+    fail_id = failed.headers["X-NexoFlow-Recibo"]
     assert not list(tmp_path.glob("*confirmado"))
     now[0] += timedelta(days=1)
-    assert client.post(url, headers=headers).json()["estado"] == "concluido"
+    accepted = client.post(url, headers=headers | {"X-N8N-Execution-Id": "102"}).json()
+    assert accepted["estado"] == "concluido"
     assert calls[0] == calls[1]
+    with sqlite3.connect(tmp_path / "recibos-conciliacao.sqlite3") as db:
+        rows = db.execute(
+            "SELECT execucao_n8n, recibo, estado, motivo, pedidos_validos, inicio, fim "
+            "FROM execucoes ORDER BY iniciado"
+        ).fetchall()
+    assert rows == [
+        ("101", fail_id, "erro", "FARMALIDER_RETRY_AFTER", None, *calls[0]),
+        ("102", accepted["recibo"], "concluido", None, 0, *calls[1]),
+    ]
 
 
 @pytest.mark.parametrize("shared", [True, False])
@@ -394,3 +406,84 @@ def test_shared_weni_credential_preserves_lab_and_destination_checks(monkeypatch
     with pytest.raises(ProbePending, match="PROJETO_WENI_DESTINO_NAO_CONFIRMADO"):
         with job.laboratory(production=True):
             pytest.fail("O projeto incorreto deve ser recusado.")
+
+
+def test_scheduled_receipt_reports_private_source_failure_and_uncertain_creation(
+    tmp_path, monkeypatch
+):
+    from contextlib import closing
+
+    from fastapi import HTTPException
+    from nexoflow_hub import transfer_service
+    from nexoflow_hub.transfer_reconciliation import reconciliation_stage
+
+    class WeniResponseError(RuntimeError):
+        status_code = 502
+
+    def failed_read(query, *, production, cutoff):
+        with (
+            reconciliation_stage("weni_organizacao"),
+            reconciliation_stage("weni_tickets"),
+        ):
+            raise WeniResponseError("conteúdo privado de teste")
+
+    monkeypatch.setattr(transfer_service, "STATE", tmp_path)
+    monkeypatch.setattr(transfer_service, "run", failed_read)
+    progress = tmp_path / "conciliacao-dia-confirmado"
+    pending = tmp_path / "conciliacao-recorte-pendente"
+    query = transfer_service.scheduled_window(NOW.date(), progress, pending)
+    with pytest.raises(HTTPException) as failure:
+        transfer_service.run_scheduled(query, progress, pending, "201", NOW)
+    assert failure.value.status_code == 503
+    assert "privado" not in failure.value.detail
+    assert pending.is_file() and not progress.exists()
+
+    mixed = {
+        "criacao": {"Criação sem confirmação": 1, "Aguardando próxima execução": 2},
+        "corte": NOW.isoformat(),
+        "pendencia_na_origem": True,
+        "pedidos_validos": 3,
+    }
+    monkeypatch.setattr(transfer_service, "run", lambda *_a, **_kw: mixed)
+    with pytest.raises(HTTPException, match="CRIACOES_PENDENTES_DE_CONFERENCIA"):
+        transfer_service.run_scheduled(query, progress, pending, "202", NOW)
+    assert pending.is_file() and not progress.exists()
+
+    with closing(sqlite3.connect(tmp_path / "recibos-conciliacao.sqlite3")) as db:
+        first, second = db.execute(
+            "SELECT motivo, etapa, http_origem, pedidos_validos FROM execucoes ORDER BY execucao_n8n"
+        ).fetchall()
+        assert not any("conteúdo privado" in line for line in db.iterdump())
+    assert first == ("FALHA_NA_LEITURA_OU_CONCILIACAO", "weni_tickets", 502, None)
+    assert second == ("CRIACOES_PENDENTES_DE_CONFERENCIA", None, None, 3)
+
+
+def test_restarted_schedule_retains_receipt_and_checkpoint(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from nexoflow_hub import transfer_service
+
+    def interrupt(query, *, production, cutoff):
+        raise SystemExit()
+
+    monkeypatch.setattr(transfer_service, "STATE", tmp_path)
+    monkeypatch.setattr(transfer_service, "run", interrupt)
+    pending = tmp_path / "conciliacao-recorte-pendente"
+    progress = tmp_path / "conciliacao-dia-confirmado"
+    query = transfer_service.scheduled_window(NOW.date(), progress, pending)
+    with pytest.raises(SystemExit):
+        transfer_service.run_scheduled(query, progress, pending, None, NOW)
+    assert pending.is_file() and not progress.exists()
+
+    result = {"criacao": {"Aguardando próxima execução": 1}, "pendencia_na_origem": False}
+    monkeypatch.setattr(transfer_service, "run", lambda *_a, **_kw: result)
+    assert transfer_service.run_scheduled(query, progress, pending, "302", NOW)["estado"] == "parcial"
+    assert pending.exists() and not progress.exists()
+
+    result.update(criacao={}, pendencia_na_origem=True)
+    assert transfer_service.run_scheduled(query, progress, pending, "303", NOW)["estado"] == "parcial"
+    assert progress.read_text() == query.end and not pending.exists()
+    with closing(sqlite3.connect(tmp_path / "recibos-conciliacao.sqlite3")) as db:
+        assert db.execute(
+            "SELECT estado, recorte_confirmado FROM execucoes ORDER BY rowid"
+        ).fetchall() == [("interrompida", 0), ("parcial", 0), ("parcial", 1)]

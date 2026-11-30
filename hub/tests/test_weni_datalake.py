@@ -109,6 +109,23 @@ def test_pagination_same_route_and_invalid_next():
     assert len(calls) == 1
 
 
+def test_page_limit_and_repeated_cursor_have_distinct_results():
+    def upstream(request):
+        page = int(request.url.params.get("cursor", "0"))
+        return httpx.Response(200, json={"results": [], "next": f"?cursor={page + 1}"})
+
+    with httpx.Client(transport=httpx.MockTransport(upstream)) as client:
+        with pytest.raises(DataError, match="LIMITE_DE_PAGINAS_DA_JANELA"):
+            list(pages(client, "test", NOW, NOW))
+
+    def same_page(request):
+        return httpx.Response(200, json={"results": [], "next": "?cursor=igual"})
+
+    with httpx.Client(transport=httpx.MockTransport(same_page)) as client:
+        with pytest.raises(DataError, match="PAGINACAO_INCOMPLETA"):
+            list(pages(client, "test", NOW, NOW))
+
+
 def test_explicit_foreign_project_does_not_block_valid_ticket():
     db = sqlite3.connect(":memory:")
     initialize(db)
@@ -263,6 +280,123 @@ def test_retries_restore_coverage_for_two_windows_from_existing_volume():
     result = collect(db, lambda start, end: [[]], None, lambda: later, PROJECT)
     assert result["janelas_para_reconferir"] == 0
     assert result["confirmado_hub_ate"] == iso(later)
+
+
+def test_sweep_respects_queued_retry_after_restart_and_keeps_scanning(tmp_path):
+    path = tmp_path / "collector.sqlite3"
+    oldest = NOW - timedelta(days=30)
+    failed = (oldest - timedelta(seconds=1), oldest + timedelta(hours=3))
+    attempts = []
+    now = NOW
+
+    def read(start, end):
+        attempts.append((start, end))
+        if (start, end) == failed and now < NOW + timedelta(minutes=15):
+            raise httpx.ReadTimeout("falha de leitura simulada")
+        return [[]]
+
+    def tick():
+        with sqlite3.connect(path) as db:
+            initialize(db)
+            return collect(db, read, None, lambda: now, PROJECT)
+
+    assert tick()["janelas_para_reconferir"] == 1
+    with sqlite3.connect(path) as db:
+        # Volume legado com a lacuna já gravada e o cursor ainda no início dela.
+        db.execute(
+            "UPDATE controle SET valor=? WHERE chave='revisita_longa'", (iso(oldest),)
+        )
+    now += timedelta(minutes=5)
+    tick()
+    now += timedelta(minutes=5)
+    tick()
+    assert attempts.count(failed) == 1
+    assert any(
+        start >= failed[1] - timedelta(seconds=1) and end < NOW - timedelta(days=29)
+        for start, end in attempts
+    )
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT tentar_em FROM revisoes").fetchall() == [
+            (iso(NOW + timedelta(minutes=15)),)
+        ]
+    # O mesmo cenário é possível com o prazo já vencido no primeiro disparo
+    # depois da atualização da imagem. A fila já relê a janela nesse disparo.
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "UPDATE controle SET valor=? WHERE chave='revisita_longa'", (iso(oldest),)
+        )
+    now += timedelta(minutes=5)
+    assert tick()["estado"] == "confirmado"
+    assert attempts.count(failed) == 2
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [httpx.ReadTimeout("volume simulado"), DataError("LIMITE_DE_PAGINAS_DA_JANELA")],
+)
+def test_dense_window_recovers_complete_interval_and_one_receipt(failure):
+    db = sqlite3.connect(":memory:")
+    initialize(db)
+    oldest = NOW - timedelta(days=30)
+    left, right = oldest - timedelta(seconds=1), oldest + timedelta(hours=3)
+    event_at = left + (right - left) / 2
+    now = NOW
+    attempts, deliveries = [], []
+
+    def read(start, end):
+        if left <= start < end <= right:
+            if end - start > timedelta(hours=1):
+                raise failure
+            attempts.append((start, end))
+            if start <= event_at <= end:
+                return [[event(event_at)]]
+        return [[]]
+
+    def send(body):
+        deliveries.append(body["evento_id"])
+        return {"estado": "CONFIRMADO", "recibo": TICKET, "recebido_em": iso(now)}
+
+    for tick in range(18):
+        now = NOW + timedelta(minutes=5 * tick)
+        result = collect(db, read, send, lambda now=now: now, PROJECT)
+        if not result["janelas_para_reconferir"]:
+            break
+        assert result["estado"] == "parcial"
+    assert result["estado"] == "confirmado"
+    coverage = left
+    for start, end in sorted(attempts):
+        if start <= coverage:
+            coverage = max(coverage, end)
+    assert coverage >= right
+    assert deliveries == [TICKET]
+
+
+def test_rate_limited_historical_retry_keeps_entire_window_and_cooldown():
+    db = sqlite3.connect(":memory:")
+    initialize(db)
+    left, right = NOW - timedelta(days=3), NOW - timedelta(days=3) + timedelta(hours=3)
+    db.execute("INSERT INTO revisoes VALUES(?,?,?)", (iso(left), iso(right), iso(NOW)))
+
+    def read(start, end):
+        if (start, end) == (left, right):
+            request = httpx.Request("GET", "https://example.invalid")
+            httpx.Response(
+                429, request=request, headers={"Retry-After": "1200"}
+            ).raise_for_status()
+        return [[]]
+
+    first = collect(db, read, None, lambda: NOW, PROJECT)
+    assert first["weni_retomar_em"] == iso(NOW + timedelta(minutes=20))
+    assert db.execute("SELECT inicio,fim FROM revisoes").fetchall() == [
+        (iso(left), iso(right))
+    ]
+
+    def no_read(start, end):
+        pytest.fail("A Weni solicitou espera")
+
+    later = collect(db, no_read, None, lambda: NOW + timedelta(minutes=15), PROJECT)
+    assert later["janelas_para_reconferir"] == 1
+    assert later["estado"] == "parcial"
 
 
 def test_late_event_restart_and_lost_receipt(tmp_path):
