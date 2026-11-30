@@ -1880,3 +1880,63 @@ def test_recompra_cli_and_parent_receipt_share_windows_hub_guard(store, monkeypa
     assert run_recompra.main(argv) == 1 and applied.call_count == 3
     with pytest.raises(StorageError, match="EM_USO"):
         noturno_coord.CommercialRun("hub", partial(transition, store)).acquire()
+
+
+def test_linux_cli_uses_hub_reservation_and_cannot_delegate_windows_proof(store, monkeypatch):
+    import sys
+    from functools import partial
+    from unittest.mock import Mock
+
+    import noturno_coord
+    import run_recompra
+    from ds_backend.client import Client
+    from integrations.datastudio.commercial_lock import transition
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("A entrada do Hub é exclusiva do Linux.")
+    api = TestClient(create_app(store, "x" * 40))
+
+    def call(route, data):
+        response = api.post(route, json=data, headers={"Authorization": "Bearer " + "x" * 40})
+        if response.status_code == 409:
+            raise StorageError(response.json()["error"])
+        response.raise_for_status()
+        return response.json()
+
+    monkeypatch.setenv("NEXOFLOW_EXECUTOR", "hub")
+    monkeypatch.setattr(run_recompra, "configured", lambda: True)
+    monkeypatch.setattr("recompra.read_review", lambda path: {"structure": {"segment": "FARMA"}})
+    monkeypatch.setattr("recompra.ensure_review_current", lambda *args: None)
+    monkeypatch.setattr(Client, "from_settings", lambda *a: Mock(call=call))
+    monkeypatch.setattr("project_paths.load_private_settings", lambda: None)
+    applied = Mock(return_value=0)
+    monkeypatch.setattr(run_recompra, "_execute", applied)
+    arguments = ["--perfil", "FARMA", "--apply", "--require-review", "sintetico.json"]
+    windows = noturno_coord.CommercialRun("windows", partial(transition, store))
+    windows.acquire()
+    assert run_recompra.main(arguments) == 1
+    assert applied.call_count == 0
+    windows.release()
+
+    def parent():
+        proof = noturno_coord.noturno_windows.get()
+        assert proof
+        monkeypatch.setattr(noturno_coord, "read_parent_proof", lambda: proof)
+        delegated = [*arguments, "--reserva-do-noturno"]
+        with monkeypatch.context() as wrong_executor:
+            wrong_executor.setenv("NEXOFLOW_EXECUTOR", "windows")
+            assert run_recompra.main(delegated) == 1
+        assert applied.call_count == 0
+        assert run_recompra.main(delegated) == 0
+        assert applied.call_count == 1
+        with pytest.raises(StorageError, match="EM_USO"):
+            noturno_coord.CommercialRun("windows", partial(transition, store)).acquire()
+        return 0
+
+    assert noturno_coord.run_commercial(parent, {"fluxo_completo": True}) == 0
+    # A segunda chamada sem delegação adquire uma nova reserva de origem Hub.
+    assert run_recompra.main(arguments) == 0
+    assert applied.call_count == 2
+    windows = noturno_coord.CommercialRun("windows", partial(transition, store))
+    windows.acquire()
+    windows.release()

@@ -279,11 +279,11 @@ def execute(root: Path = ROOT, *, runner=run_step, full: bool = False, reservas_
                 summary["contatos_reservados"] = len(reservas.contatos)
                 print(f"Reservas FARMA ativas: {len(reservas.contatos)} contatos; exclusões adiadas.", flush=True)
             if segment() == "FARMA" and runner is run_step:
-                from noturno_coord import run_windows
+                from noturno_coord import run_commercial
 
                 if not postgres:
                     raise RuntimeError("NOTURNO_FARMA_REQUER_COORDENACAO_POSTGRES")
-                code = run_windows(run_flow, summary)
+                code = run_commercial(run_flow, summary)
             else:
                 code = run_flow()
     except KeyboardInterrupt:
