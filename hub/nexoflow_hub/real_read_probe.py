@@ -148,8 +148,8 @@ def meta_from_worker():
 
 
 @contextmanager
-def weni_client_from_worker(*, planning=False, transferencias=False):
-    require_scope()
+def weni_client_from_worker(*, planning=False, transferencias=False, production=False):
+    require_scope(production=production)
     from weni_client import WeniClient
 
     client = WeniClient(

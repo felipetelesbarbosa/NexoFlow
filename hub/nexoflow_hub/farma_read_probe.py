@@ -96,15 +96,24 @@ def inspect_sources(client, start, end, *, limit=10, directory=False):
 
 
 @contextmanager
-def farmalider_client_from_worker():
+def farmalider_client_from_worker(*, production=False, cooldown=None):
     """Reutiliza cliente Windows, fixando a rota externa sem fallback corporativo."""
-    require_scope()
+    require_scope(production=production)
     token = private_token("HUB_FARMALIDER_TOKEN_FILE")
     from farmalider_client import FarmaliderClient
 
+    class SourceSession(ReadOnlySession):
+        def send(self, request, **kwargs):
+            if cooldown:
+                cooldown()
+            response = super().send(request, **kwargs)
+            if cooldown and response.status_code == 429:
+                cooldown(response.headers.get("Retry-After", ""))
+            return response
+
     class FarmaliderExternal(FarmaliderClient):
         def _new_session(self):
-            session = ReadOnlySession(
+            session = SourceSession(
                 host="api.farmalider.net.br",
                 port=3200,
                 path_allowed=lambda p: (
@@ -139,5 +148,9 @@ def run_from_worker(start, end, *, directory=None):
             client,
             start,
             end,
-            directory=(os.environ.get("HUB_FARMALIDER_DIRECTORY_PROBE") == "true" if directory is None else directory),
+            directory=(
+                os.environ.get("HUB_FARMALIDER_DIRECTORY_PROBE") == "true"
+                if directory is None
+                else directory
+            ),
         )

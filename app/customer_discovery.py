@@ -234,6 +234,16 @@ class CreationSession:
         self.contacts = ContactIndex(weni.list_contacts(after=None))
 
     def apply(self, plan):
+        from project_paths import load_private_settings
+
+        if segment() == "FARMA" and getattr(
+            load_private_settings(), "FARMA_CRIACAO_CONTATOS_NO_HUB", False
+        ) is True:
+            raise CreationError(
+                "A criação de contatos FARMA está sob responsabilidade do Hub.",
+                code="CRIACAO_FARMA_DELEGADA_AO_HUB",
+                stage="conferir_responsavel",
+            )
         audit_creation(plan)
         data = plan.guards[GUARD]
         directory = directory_for(self.farm)

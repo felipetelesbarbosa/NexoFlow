@@ -1,0 +1,96 @@
+{
+  "name": "FarmaLíder · Conciliar pedidos · Produção",
+  "active": false,
+  "nodes": [
+    {
+      "name": "A cada 30 minutos",
+      "id": "minuto",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Conferir agora",
+      "id": "manual",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        150
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Consultar Datalake e confirmar no Hub",
+      "id": "coleta",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        270,
+        60
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://weni-conciliacao-prod:8000/v1/farma/conciliacao",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 1750000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Conciliação FarmaLíder Produção",
+          "id": "VINCULAR_CONCILIACAO_PROD"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Conferir agora": {
+      "main": [
+        [
+          {
+            "node": "Consultar Datalake e confirmar no Hub",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A cada 30 minutos": {
+      "main": [
+        [
+          {
+            "node": "Consultar Datalake e confirmar no Hub",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "America/Belem",
+    "executionOrder": "v1",
+    "executionTimeout": 1800,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "pinData": {}
+}
