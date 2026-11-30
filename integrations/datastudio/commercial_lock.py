@@ -11,11 +11,11 @@ def transition(store, *, origem, tentativa, acao):
     if (
         store.segment != "FARMA"
         or origem not in ("windows", "hub")
-        or acao not in ("adquirir", "liberar")
+        or acao not in ("adquirir", "liberar", "conferir")
     ):
         raise StorageError("DS_TRAVA_PARAMETROS_INVALIDOS")
     attempt = identifier(tentativa)
-    receipt = str(uuid5(UUID(attempt), acao))
+    receipt = str(uuid5(UUID(attempt), "adquirir" if acao == "conferir" else acao))
     with store.connect() as conn:
         store.lock_state(conn, STATE)
         row = conn.execute(
@@ -31,11 +31,13 @@ def transition(store, *, origem, tentativa, acao):
         if previous:
             if (
                 not owner
-                or held != (acao == "adquirir")
+                or held != (acao != "liberar")
                 or version != previous["recibo"].get("version")
             ):
                 raise StorageError("DS_TRAVA_TENTATIVA_ENCERRADA")
             return previous["recibo"]
+        if acao == "conferir":
+            raise StorageError("DS_TRAVA_DONO_DIVERGENTE")
         if acao == "adquirir" and held:
             raise StorageError("DS_TRAVA_NOTURNO_EM_USO")
         if acao == "liberar" and not (held and owner):

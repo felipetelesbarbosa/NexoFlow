@@ -46,7 +46,14 @@ def pending_publications():
 def run_step(
     arguments: list[str], *, root: Path, log: Path, full_sync: bool = False
 ) -> int:
+    from noturno_coord import noturno_windows
+
     env = dict(os.environ)
+    proof = None
+    if arguments[:1] == ["app/run_recompra.py"] and "--apply" in arguments:
+        proof = noturno_windows.get()
+        if proof is not None:
+            arguments = [*arguments, "--reserva-do-noturno"]
     # O modo escolhido prevalece sobre variáveis de cargas anteriores;
     # o Analytics final continua incremental mesmo na sequência completa.
     for name in ("FORCE_FULL_SYNC", "FULL_SYNC_QUARTER"):
@@ -60,13 +67,18 @@ def run_step(
             [sys.executable, *arguments],
             cwd=root,
             env=env,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if proof is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             encoding="utf-8",
             errors="replace",
         ) as process:
+            if proof is not None:
+                if process.stdin is None:
+                    raise RuntimeError("Pipe da reserva indisponível.")
+                with process.stdin as pipe:
+                    pipe.write(str(proof) + "\n")
             if process.stdout is None:
                 raise RuntimeError("Saída do processo indisponível.")
             for line in process.stdout:

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 import run_noturno as nightly
 from recompra_lock import execution_file_lock
@@ -264,6 +265,43 @@ class NoturnoTests(unittest.TestCase):
             self.assertIn(
                 "Execução sintética concluída", log.read_text(encoding="utf-8")
             )
+
+    def test_private_pipe_only_reaches_the_current_recompra_apply(self):
+        from noturno_coord import noturno_windows, parent_attempt
+
+        with tempfile.TemporaryDirectory(prefix="noturno teste ") as temp:
+            root = Path(temp)
+            directory = root / "app"
+            directory.mkdir()
+            script = directory / "run_recompra.py"
+            script.write_text(
+                "import os, sys\n"
+                "from noturno_coord import parent_attempt, read_parent_proof\n"
+                "if '--reserva-do-noturno' in sys.argv:\n"
+                "    proof = read_parent_proof()\n"
+                "    assert all(str(proof) not in value for value in os.environ.values())\n"
+                "    assert str(proof) not in sys.argv\n"
+                "    print(parent_attempt(proof))\n"
+                "else:\n"
+                "    assert sys.stdin.read() == ''\n"
+                "    print('sem delegação')\n",
+                encoding="utf-8",
+            )
+            other = directory / "outra_etapa.py"
+            other.write_bytes(script.read_bytes())
+            log = root / "saida.log"
+            proof = uuid4()
+            with patch.dict(os.environ, PYTHONPATH=str(nightly.ROOT / "app")):
+                self.assertEqual(nightly.run_step(["app/run_recompra.py", "--apply"], root=root, log=log), 0)
+                token = noturno_windows.set(proof)
+                try:
+                    for args in (["app/run_recompra.py", "--dry-run"], ["app/outra_etapa.py", "--apply"],
+                                 ["app/run_recompra.py", "--apply", "--cleanup-cancelled"]):
+                        self.assertEqual(nightly.run_step(args, root=root, log=log), 0)
+                finally:
+                    noturno_windows.reset(token)
+            self.assertEqual(log.read_text(encoding="utf-8").splitlines(),
+                             ["sem delegação"] * 3 + [parent_attempt(proof)])
 
     def test_runner_error_is_reported_without_retrying_application(self):
         with tempfile.TemporaryDirectory() as temp:
