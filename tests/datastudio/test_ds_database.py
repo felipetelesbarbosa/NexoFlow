@@ -1812,3 +1812,71 @@ def test_windows_and_hub_cannot_hold_the_same_commercial_run(store):
     other.release()
     with pytest.raises(StorageError, match="ESTADO_NAO_AUTORIZADO"):
         store.state_get("noturno_comercial_farma")
+
+
+def test_recompra_cli_and_parent_receipt_share_windows_hub_guard(store, monkeypatch):
+    from functools import partial
+    from unittest.mock import Mock
+    from uuid import UUID
+
+    import noturno_coord
+    import run_recompra
+    from ds_backend.client import Client
+    from integrations.datastudio.commercial_lock import transition
+
+    api = TestClient(create_app(store, "x" * 40))
+    def call(route, data):
+        response = api.post(route, json=data, headers={"Authorization": "Bearer " + "x" * 40})
+        if response.status_code == 409:
+            raise StorageError(response.json()["error"])
+        response.raise_for_status()
+        return response.json()
+
+    monkeypatch.setattr("run_recompra.configured", lambda: True)
+    monkeypatch.setattr("recompra.read_review", lambda path: {"structure": {"segment": "FARMA"}})
+    monkeypatch.setattr("recompra.ensure_review_current", lambda *args: None)
+    monkeypatch.setattr(Client, "from_settings", lambda *a: Mock(call=call))
+    monkeypatch.setattr("project_paths.load_private_settings", lambda: None)
+    hub = noturno_coord.CommercialRun("hub", partial(transition, store))
+    applied = Mock(return_value=0)
+    monkeypatch.setattr(run_recompra, "_execute", applied)
+    argv = ["--perfil", "FARMA", "--apply", "--require-review", "sintetico.json"]
+
+    # A entrada comercial real fica bloqueada antes de abrir uma revisão ou aplicar na Weni.
+    hub.acquire()
+    assert run_recompra.main(argv) == 1 and applied.call_count == 0
+    hub.release()
+
+    def race_inside_apply(*args, **kwargs):
+        with pytest.raises(StorageError, match="EM_USO"):
+            noturno_coord.CommercialRun("hub", partial(transition, store)).acquire()
+        return 3
+
+    applied.side_effect = race_inside_apply
+    assert run_recompra.main(argv) == 3 and applied.call_count == 1
+
+    inherited = [*argv, "--reserva-do-noturno"]
+    def child():
+        proof = noturno_coord.noturno_windows.get()
+        assert proof
+        # A tentativa pública da auditoria não prova que este comando é o filho.
+        monkeypatch.setattr(noturno_coord, "read_parent_proof", lambda: UUID(noturno_coord.parent_attempt(proof)))
+        assert run_recompra.main(inherited) == 1
+        assert run_recompra.main(argv) == 1
+        monkeypatch.setattr(noturno_coord, "read_parent_proof", lambda: proof)
+        assert run_recompra.main(inherited) == 3 and applied.call_count == 2
+        # O filho não libera a reserva do pai.
+        race_inside_apply()
+        return 0
+
+    assert noturno_coord.run_windows(child, {"fluxo_completo": True}) == 0
+    # Reuso do comprovante de um processo pai já encerrado falha sem mutação.
+    assert run_recompra.main(inherited) == 1 and applied.call_count == 2
+    with monkeypatch.context() as local:
+        local.setattr("run_recompra.configured", lambda: False)
+        assert run_recompra.main(argv) == 1 and applied.call_count == 2
+    applied.side_effect = None
+    applied.return_value = 1
+    assert run_recompra.main(argv) == 1 and applied.call_count == 3
+    with pytest.raises(StorageError, match="EM_USO"):
+        noturno_coord.CommercialRun("hub", partial(transition, store)).acquire()
