@@ -24,3 +24,30 @@ FROM execucoes ORDER BY rowid DESC LIMIT 10;
 ```
 
 `iniciado` e `finalizado` incluem o fuso de Belém. O corte UTC é fixado antes da leitura e gravado no recibo. Se a leitura falhar antes de retornar o resultado, as contagens ficam nulas. `recorte_confirmado = 1` identifica o recorte processado até o checkpoint da agenda, inclusive quando a cobertura da origem ficou parcial. Uma interrupção abrupta deixa o recibo em execução até a próxima aquisição da trava, quando passa a interrompido. O marcador de recorte pendente permanece disponível para retomada. Os recibos começam na instalação desta versão.
+
+## Fila incremental de leitura do histórico FARMA (30/11/2026)
+
+O fornecedor informou migração SQL Server → PostgreSQL. Os ensaios privados
+confirmaram timeouts intermitentes e HTTP 500 em páginas específicas, inclusive
+com limite 1. Não houve alteração de rotas no Swagger. O candidato adiciona
+`HUB_FARMA_HISTORY_QUEUE_ENABLED=true` somente na conciliação autorizada.
+A mesma agenda do n8n de 30 minutos chama a fila antes da conciliação existente.
+O SQLite privado `historico-fila.sqlite3` guarda janelas horárias fechadas,
+páginas, registros normalizados, contagens e recibos. Novas janelas entram
+mesmo se as antigas falharem; páginas posteriores continuam quando o total da
+origem é conhecido. HTTP 5xx com limite >1 gera nova coleta com limite 1 sem
+misturar gerações; discrepâncias de total/IDs exigem nova geração. Falhas usam
+espera de 30 min a 6h, orçamento de 8 chamadas/120s e o Retry-After existente.
+Somente a mensagem oficial de ausência na primeira página permite aceitar
+404 como vazio; demais 404 são pendências.
+
+As janelas são observações, não um snapshot atômico da API. Nenhuma READY,
+publicação financeira, contato ou admissão é gerada pela fila. A conciliação
+legada continua exigindo a leitura integral do recorte e suas travas. Se a
+leitura histórica falhar mas houver recibo da fila, a resposta/recibo fica
+`parcial` com recorte não confirmado; falhas de criação incerta permanecem 503.
+O arquivo de progresso anterior permanece. A reconciliação e o Noturno
+comercial deverão consumir recortes integralmente revalidados no mesmo corte;
+esta entrega não libera a agenda Windows, Recompra nem Anúncios. Reversão:
+retirar a variável e voltar a imagem anterior do serviço de conciliação,
+preservando volume, SQLite, recibos e workflow. Não destruir os dados.
