@@ -19,6 +19,7 @@ from order_history_store import HistoryStore, collect
 from pedido_utils import BUSINESS_TIMEZONE
 
 from .farma_read_probe import farmalider_client_from_worker
+from .meta_ready import check_media_ready, reference
 from .real_read_probe import ACCOUNT, meta_client_from_worker
 from .real_read_transport import ProbePending, private_token, require_scope
 
@@ -105,7 +106,7 @@ def observed_decimal(metrics, key):
     return parsed
 
 
-def meta_observation(client, first, last):
+def meta_observation(client, first, last, *, ready=None):
     account = client.account_details(ACCOUNT)
     if str(account.get("account_id")) != ACCOUNT or account.get("currency") != "BRL":
         raise ProbePending("CONTA_META_DIVERGENTE")
@@ -118,7 +119,8 @@ def meta_observation(client, first, last):
         raise ProbePending("ATRIBUICAO_META_NAO_CONFIRMADA")
     seen = set()
     spends, conversations = [], []
-    for row in read_complete_rows(payload):
+    rows = read_complete_rows(payload)
+    for row in rows:
         day = date.fromisoformat(row["date_start"])
         grain = (row.get("ad_id"), day)
         if (
@@ -133,6 +135,8 @@ def meta_observation(client, first, last):
         metrics = observed_media_metrics(row)
         spends.append(observed_decimal(metrics, "investimento_original"))
         conversations.append(observed_decimal(metrics, "conversas_iniciadas_meta"))
+    if ready is not None:
+        return check_media_ready(client, first, last, account, payload, rows, ready)
     return {
         "escopo": "conta_meta_sem_classificacao_por_segmento",
         "linhas_observadas": len(seen),
@@ -194,14 +198,18 @@ def create_app():
         return checked("analytics", body.inicio, body.fim, now)
 
     @app.post("/v1/farma/meta/conferir")
-    def check_meta(authorization: str = Header(default="")):
+    def check_meta(body: Period | None = None, authorization: str = Header(default="")):
         auth("meta", authorization)
         now = datetime.now(BUSINESS_TIMEZONE)
+        if body is not None:
+            if not 0 <= (body.fim - body.inicio).days <= 30 or body.fim > now.date():
+                raise HTTPException(422, "RECORTE_INVALIDO")
+            return checked("meta-ready", body.inicio, body.fim, now)
         return checked("meta", now.date() - timedelta(days=7), now.date(), now)
 
     def checked(name, first, last, now):
         try:
-            with exclusive(name):
+            with exclusive("meta" if name == "meta-ready" else name):
                 if name == "analytics":
                     query = HistoryQuery("FARMA", first.isoformat(), last.isoformat())
                     with farmalider_client_from_worker() as source:
@@ -228,8 +236,9 @@ def create_app():
                         )
                     )
                 else:
+                    ready = reference(first, last) if name == "meta-ready" else None
                     with meta_client_from_worker() as source:
-                        result = meta_observation(source, first, last)
+                        result = meta_observation(source, first, last, ready=ready)
                         metrics = source.metrics_snapshot()
                     count = metrics["GET"]
                     telemetry = {
@@ -245,7 +254,7 @@ def create_app():
                         ),
                         "erros_rede": metrics["network_errors"],
                     }
-                    complete = True
+                    complete = ready is None or result["paridade_com_ready"] == "confirmada"
                 report = result | {
                     "ambiente": "homologacao",
                     "inicio": first.isoformat(),
