@@ -141,6 +141,8 @@ def main():
                     "exec",
                     cid("postgres-hml"),
                     "pg_isready",
+                    "-h",
+                    "127.0.0.1",
                     "-U",
                     "hub_hml",
                     "-d",

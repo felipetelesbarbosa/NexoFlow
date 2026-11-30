@@ -70,6 +70,8 @@ def analytics(query, source, base, now):
             raise
         counts = Counter()
         revenue = 0
+        products = 0
+        freight = 0
         for (raw,) in db.execute(
             """SELECT o.record FROM history_seen s JOIN history_orders o
                ON o.segment='FARMA' AND o.id=s.id WHERE s.window_key=?""",
@@ -79,6 +81,8 @@ def analytics(query, source, base, now):
             counts[order["state"]] += 1
             if order["state"] == "valido":
                 revenue += order["revenue_cents"]
+                products += order["products_cents"]
+                freight += order["freight_cents"]
         count_issues = db.execute(
             """SELECT count(*) FROM history_issues i JOIN history_seen s ON s.id=i.id
                WHERE i.segment='FARMA' AND s.window_key=?""",
@@ -90,6 +94,8 @@ def analytics(query, source, base, now):
         "proxima_pagina": page["next_page"],
         "pendencias_financeiras": count_issues,
         "contagens": dict(counts),
+        "receita_produtos_centavos": products,
+        "frete_centavos": freight,
         "receita_valida_centavos": revenue,
         "publicado": False,
     }

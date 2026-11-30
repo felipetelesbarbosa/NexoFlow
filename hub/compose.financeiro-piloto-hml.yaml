@@ -1,0 +1,26 @@
+services:
+  financeiro-piloto:
+    image: ${FARMA_PILOTO_IMAGE:?imagem Hub HML conferida}
+    entrypoint: [python, -m, nexoflow_hub.financial_pilot]
+    command: [--help]
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: 'no'
+    mem_limit: 512m
+    cpus: 1
+    environment:
+      HUB_AMBIENTE: homologacao
+      HUB_ESCRITA_REAL: 'false'
+      NEXOFLOW_PERFIL: FARMA
+    networks: [piloto]
+    secrets: [financeiro_piloto_dsn]
+    volumes:
+      - fontes:/var/lib/nexoflow-fontes-farma:ro
+volumes:
+  fontes: {external: true, name: '${FARMA_PILOTO_FONTES_VOLUME:?volume Analytics PR29}'}
+networks:
+  piloto: {external: true, name: '${FARMA_PILOTO_REDE:?rede privada do PostgreSQL isolado}'}
+secrets:
+  financeiro_piloto_dsn: {file: '${FARMA_PILOTO_DSN_FILE:?credencial do publicador do banco isolado}'}

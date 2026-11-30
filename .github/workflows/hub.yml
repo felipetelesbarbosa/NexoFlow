@@ -25,6 +25,8 @@ jobs:
         run: |
           ruff check hub app/business_identity.py app/business_recompra.py app/publication_receipt.py
           pyright --project hub/pyrightconfig.json --pythonpath "$(which python)"
+      - name: Conferir piloto financeiro Linux com PostgreSQL isolado
+        run: python scripts/test_datastudio_postgres.py --piloto-financeiro-hub
       - name: Auditar dependências
         run: pip-audit -r hub/requirements.lock -r hub/central-requirements.lock
       - name: Build, PostgreSQL real, API, worker e reinício sem integrações comerciais

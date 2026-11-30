@@ -1,0 +1,155 @@
+"""Publicador Linux com as rotinas oficiais e um PostgreSQL descartável."""
+
+import sqlite3
+from contextlib import closing
+from decimal import Decimal
+
+import pytest
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+
+from ds_backend.contract import StorageError
+from hub.nexoflow_hub.financial_pilot import MARKER, PilotStore, publish_snapshot
+from hub.nexoflow_hub.history import SyntheticHistorySource
+from integrations.datastudio.admin import grants
+from order_history import HistoryQuery
+from order_history_store import HistoryStore, collect
+from tests.datastudio.test_ds_database import DSN, store  # noqa: F401
+
+QUERY = HistoryQuery("FARMA", "2026-11-27", "2026-11-27", 2)
+
+
+@pytest.fixture
+def snapshot(tmp_path):
+    path = tmp_path / "analytics.sqlite3"
+    with closing(sqlite3.connect(path)) as db:
+        collect(
+            SyntheticHistorySource(3),
+            HistoryStore(db, "FARMA"),
+            QUERY,
+            now=QUERY.end_at,
+        )
+    return path
+
+
+@pytest.mark.parametrize(
+    "damage,reason",
+    [
+        ("UPDATE history_windows SET status='incompleta'", "JANELA_INCOMPLETA"),
+        ("DELETE FROM history_orders WHERE id='1'", "MEMBROS_DA_JANELA"),
+        (
+            "INSERT INTO history_issues VALUES('FARMA','2','EMISSAO_INVALIDA')",
+            "JANELA_FINANCEIRA_PENDENTE",
+        ),
+    ],
+)
+def test_partial_snapshot_cannot_open_a_revision(snapshot, damage, reason):
+    with closing(sqlite3.connect(snapshot)) as db, db:
+        db.execute(damage)
+    with pytest.raises(StorageError, match=reason):
+        publish_snapshot(QUERY, snapshot, None)
+
+
+@pytest.fixture
+def pilot(store):  # noqa: F811
+    # O fixture store só opera na instância descartável indicada pela suíte.
+    with store.connect() as conn:
+        grants(conn, "FARMA")
+        conn.execute(
+            sql.SQL("COMMENT ON DATABASE nexoflow_datastudio_homologacao IS {}").format(
+                sql.Literal(MARKER)
+            )
+        )
+    try:
+        yield PilotStore(
+            make_conninfo(store.dsn, options="-c role=nf_ds_farma_publish")
+        )
+    finally:
+        with store.connect() as conn:
+            conn.execute("COMMENT ON DATABASE nexoflow_datastudio_homologacao IS NULL")
+
+
+@pytest.mark.skipif(not DSN, reason="PostgreSQL descartável obrigatório")
+@pytest.mark.parametrize("count", [0, 2])
+def test_zero_sales_distinguishes_no_orders_from_cancellations(pilot, tmp_path, count):
+    class Cancellations(SyntheticHistorySource):
+        def get_pedidos_history(self, query, page):
+            result = super().get_pedidos_history(query, page)
+            for order in result["pedidos"]:
+                order["itens"] = []
+            return result
+
+    path = tmp_path / "sem-venda.sqlite3"
+    with closing(sqlite3.connect(path)) as db:
+        collect(
+            Cancellations(count), HistoryStore(db, "FARMA"), QUERY, now=QUERY.end_at
+        )
+    result = publish_snapshot(QUERY, path, pilot)
+    assert result["totais_do_recorte"] == dict(
+        pedidos=count,
+        validos=0,
+        cancelados=count,
+        produtos_centavos=0,
+        frete_centavos=0,
+        faturamento_centavos=0,
+    )
+
+
+@pytest.mark.skipif(not DSN, reason="PostgreSQL descartável obrigatório")
+def test_publisher_role_real_postgres_replay(snapshot, store, pilot, monkeypatch):  # noqa: F811
+    with pilot.connect() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (MARKER,))
+        with pytest.raises(StorageError, match="EM_ANDAMENTO"):
+            publish_snapshot(QUERY, snapshot, pilot)
+
+    for method in ("batch", "seal", "finish"):
+        with monkeypatch.context() as scoped:
+            original = getattr(pilot, method)
+
+            def lose_response(*args, _original=original, **kwargs):
+                _original(*args, **kwargs)
+                raise TimeoutError
+
+            scoped.setattr(pilot, method, lose_response)
+            with pytest.raises(TimeoutError):
+                publish_snapshot(QUERY, snapshot, pilot)
+    first = publish_snapshot(QUERY, snapshot, pilot)
+    again = publish_snapshot(QUERY, snapshot, pilot)
+    assert first["recibo"] == again["recibo"]
+    assert first["recibo"]["state"] == "READY" and first["recibo"]["version"] > 0
+    assert first["lotes"] == 5
+    totals = next(r for r in first["conferencia"] if r["recorte"] == "TOTAL")
+    assert totals["validos"] == 3
+    assert Decimal(totals["faturamento_centavos"]) == 24000
+    # Um recorte alterado não pode passar pelo recibo da fonte anterior.
+    with closing(sqlite3.connect(snapshot)) as db, db:
+        db.execute(
+            "UPDATE history_orders SET record=json_set(record,'$.items[0].name','Alterado') WHERE id='1'"
+        )
+    with pytest.raises(StorageError, match="RECIBO_DIVERGENTE"):
+        publish_snapshot(QUERY, snapshot, pilot)
+    other = HistoryQuery("FARMA", "2026-11-28", "2026-11-28", 2)
+    empty = snapshot.with_name("sem-vendas.sqlite3")
+    with closing(sqlite3.connect(empty)) as db:
+        collect(
+            SyntheticHistorySource(0),
+            HistoryStore(db, "FARMA"),
+            other,
+            now=other.end_at,
+        )
+    with pytest.raises(StorageError, match="REVISAO_AUSENTE"):
+        publish_snapshot(other, empty, pilot)
+    with store.connect() as conn:
+        assert (
+            conn.execute("SELECT count(*) AS n FROM controle.nf_lotes").fetchone()["n"]
+            == 5
+        )
+        assert (
+            conn.execute("SELECT count(*) AS n FROM controle.nf_execucoes").fetchone()[
+                "n"
+            ]
+            == 1
+        )
+        conn.execute("COMMENT ON DATABASE nexoflow_datastudio_homologacao IS NULL")
+    with pytest.raises(StorageError, match="INSTANCIA_PILOTO_OBRIGATORIA"):
+        publish_snapshot(QUERY, snapshot, pilot)
