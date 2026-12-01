@@ -20,6 +20,8 @@ export const motivosNoturno = {
   RESERVA_FARMA: "Reserva FARMA: retirada do grupo Opt-Out LGPD adiada para a próxima carga.",
   COBERTURA_PARCIAL: "Anúncios: cobertura incompleta; verificar na próxima carga.",
   RESPOSTA_INCERTA: "Publicação sem confirmação: conferir a revisão e o recibo antes de repetir.",
+  PUBLICACAO_NAO_CONFIRMADA: "PostgreSQL não confirmou a publicação READY: preservar a revisão e retomar sob conferência.",
+  RECIBO_PUBLICACAO_DIVERGENTE: "Recibo, manifesto ou revisão ativa divergente: conferir o PostgreSQL antes de continuar.",
   FONTE_ESSENCIAL_INCOMPLETA: "Fonte essencial incompleta: conferir a cobertura antes de publicar.",
 } as const;
 export const fontesNoturno = {

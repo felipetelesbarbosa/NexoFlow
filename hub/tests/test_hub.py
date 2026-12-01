@@ -819,3 +819,19 @@ def test_frozen_replay_postgres_fencing_resume_central(store, settings, monkeypa
     assert evidence["modo"]=="referencia_congelada"
     assert evidence["retomada"] and evidence["paridade"]
     assert evidence["contagens"]["identicos"]==6
+
+
+@pytest.mark.parametrize(
+    "reason", ["PUBLICACAO_NAO_CONFIRMADA", "RECIBO_PUBLICACAO_DIVERGENTE"]
+)
+def test_central_distinguishes_publication_review_reasons(store, settings, reason):
+    from nexoflow_hub.central import read_summary
+
+    created = store.create("FARMA", "teste", uuid4().hex, "normal", noturno=True)
+    claimed = store.claim()
+    assert claimed is not None and claimed["id"] == created["id"]
+    store.finish(claimed, "revisao_necessaria", error=reason)
+    summary = read_summary(settings.dsn, "FARMA")
+    entry = next(x for x in summary["tarefas"] if x["id"] == created["id"])
+    assert reason in entry["motivos"]
+    assert read_summary(settings.dsn, "PET")["tarefas"] == []

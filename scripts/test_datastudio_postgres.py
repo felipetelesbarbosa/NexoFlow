@@ -91,6 +91,7 @@ def main():
                 "tests/datastudio/test_meta_ready_export.py",
                 "tests/datastudio/test_meta_destination_period.py",
                 "tests/datastudio/test_ds_database.py",
+                "tests/datastudio/test_publication_recheck.py",
             ]
             if args.piloto_financeiro_hub
             else ["tests/datastudio"]

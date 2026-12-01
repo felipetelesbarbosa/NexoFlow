@@ -95,11 +95,15 @@ class PostgresStore(GoogleSheetsStore):
         revision=None,
         evidence=None,
         readonly=False,
+        publication_status_reader=None,
     ):
         # Não chamar GoogleSheetsStore.__init__: credenciais Google são dispensáveis.
         self.client = client
         self._owns_analytics_revision = purpose == "analytics" and revision is None and not readonly
         self._finalization_started = False
+        # Exclusivo de um executor com acesso direto autorizado ao publicador.
+        self._publication_status_reader = publication_status_reader
+        self.final_receipt_source = None
         self.readonly = readonly
         self.revision = (
             None
@@ -610,28 +614,62 @@ class PostgresStore(GoogleSheetsStore):
         return True
 
     def _read_final_receipt(self, manifest):
+        # O Hub pode conferir direto no PostgreSQL, sem depender da API HTTP.
+        # O Windows mantém a consulta autenticada já existente.
+        reader = self._publication_status_reader
+        direct = reader is not None
+        source = "postgresql" if direct else "api"
         for attempt in range(3):
             if attempt:
                 time.sleep(5)
-            logging.info("%s: consultando o recibo final da revisão %s (%d/3).",
-                         POSTGRES_LABEL, self.revision, attempt + 1)
+            logging.info(
+                "%s: consultando o recibo final da revisão %s via %s (%d/3).",
+                POSTGRES_LABEL, self.revision, source, attempt + 1,
+            )
             try:
-                status = self.client.call(f"/v1/revisoes/{self.revision}")
+                status = (
+                    reader(self.revision) if reader is not None
+                    else self.client.call(f"/v1/revisoes/{self.revision}")
+                )
             except StorageError as exc:
-                if str(exc) in UNCERTAIN_RESPONSE_ERRORS and attempt < 2:
+                retryable = str(exc) in UNCERTAIN_RESPONSE_ERRORS or (
+                    direct and str(exc) == "DS_CONFERENCIA_POSTGRES_INDISPONIVEL"
+                )
+                if retryable and attempt < 2:
                     continue
                 raise
-            if status.get("revision") != self.revision or status.get("sealed_manifest") != manifest:
+            if (
+                not isinstance(status, dict)
+                or status.get("revision") != self.revision
+                or status.get("sealed_manifest") != manifest
+            ):
                 raise StorageError("DS_RECIBO_DIVERGENTE")
             receipt = status.get("receipt")
             if status.get("state") == "READY":
                 version = status.get("version")
-                if type(version) is not int or not ready_receipt_matches(
-                    receipt, revision=self.revision, manifest_hash=digest(manifest), version=version
+                if (
+                    type(version) is not int
+                    or not ready_receipt_matches(
+                        receipt, revision=self.revision, manifest_hash=digest(manifest),
+                        version=version,
+                    )
+                    or (
+                        direct and (
+                            type(status.get("active_version")) is not int
+                            or status["active_version"] != version
+                            or status.get("active_revision") != self.revision
+                        )
+                    )
                 ):
                     raise StorageError("DS_RECIBO_DIVERGENTE")
-                logging.info("%s: publicação confirmada pelo recibo final da versão %d.", POSTGRES_LABEL, version)
+                self.final_receipt_source = source
+                logging.info(
+                    "%s: publicação confirmada pelo recibo final da versão %d via %s.",
+                    POSTGRES_LABEL, version, source,
+                )
                 return receipt
+            # WRITING é uma revisão selada ainda não confirmada; jamais republique
+            # automaticamente nem avance à Recompra sem a prova do commit.
             if status.get("state") != "WRITING" or receipt is not None:
                 break
         raise StorageError("DS_REVISAO_NAO_CONFIRMADA")
@@ -662,6 +700,8 @@ class PostgresStore(GoogleSheetsStore):
             result, revision=self.revision, manifest_hash=digest(manifest)
         ):
             raise StorageError("DS_RECIBO_DIVERGENTE")
+        if self.final_receipt_source is None:
+            self.final_receipt_source = "resposta_publicacao"
         logging.info("%s: revisão %s confirmada (READY).", POSTGRES_LABEL, self.revision)
         self._finished = True
         return result

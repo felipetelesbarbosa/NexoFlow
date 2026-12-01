@@ -83,3 +83,25 @@ Repita de 06 a 24/11, compare com o diagnóstico da READY de referência e teste
 2. No piloto financeiro, prepare um PostgreSQL novo com a marca de homologação de janelas, rede isolada e credencial dedicada. Use fontes somente leitura. Confira no resultado do CLI a base, a revisão de ensaio e a contagem de lotes. Para ensaiar os recortes 26–27/11 e 27–28/11, use a seção “Ampliar o ensaio com janelas completas”. O fechamento compara as contagens e os centavos dentro da transação. Verifique uma falha de conferência preservando a READY de base, a revisão pendente e seus lotes. Retome com o mesmo conjunto de entradas. Reversão operacional desse piloto consiste em parar somente seu executor e conservar banco e volume dedicados.
 3. No publicador HML, teste a trava e os recibos com Windows e executor Linux contra a mesma autoridade. Use o guia [Operação Windows, VPS e Looker](../docs/OPERACAO_WINDOWS_VPS.md) e o ensaio `hub/tests/run_noturno_adapters_hml.py` com bancos descartáveis. Confirme a chamada pelo Noturno e a Recompra avulsa. O Linux usa `NEXOFLOW_EXECUTOR=hub` na mesma CLI compartilhada. Um reinício com aplicação incerta exige conferir o executor anterior, seu recibo e os efeitos no destino. Reverta a imagem do executor somente com a trava liberada após essa conferência.
 4. Com a trava comprovada, rode o Incremental manual com os destinos de homologação aprovados. Confira Update Weni, Analytics, publicação PostgreSQL, Recompra e Analytics final, com retomada depois de interrupção e de resposta perdida. Consulte os contratos autenticados do Hub e da Central e registre as etapas, o recibo e as pendências em cada caso. Mantenha o executor comercial Windows ativo até o aceite operacional de ponta a ponta.
+
+
+### Confirmação da publicação após resposta perdida
+
+No executor Hub com acesso autorizado ao PostgreSQL, a perda da resposta
+HTTP de `confirmar` aciona a consulta direta da revisão, em uma transação
+somente leitura e com snapshot consistente. A consulta confronta o UUID da
+revisão, o manifesto selado, a versão e o UUID do ponteiro ativo com o recibo
+READY. A confirmação não repete a escrita. O Windows mantém a consulta
+autenticada da API quando não possui um leitor direto autorizado.
+
+No ensaio sintético com dois bancos descartáveis, `resposta_incerta` simula
+a perda da resposta HTTP após o commit e deve concluir ao recuperar o recibo
+diretamente no PostgreSQL. O cenário `publicacao_conferencia_indisponivel`
+simula a perda simultânea da resposta e da leitura local; deve manter
+`RESPOSTA_INCERTA`, a reserva comercial e os dois checkpoints anteriores,
+sem executar Recompra. Se o banco responder com revisão não confirmada ou
+recibo/manifesto/ponteiro divergente, a publicação permanece bloqueada com
+código específico; nenhuma nova escrita é disparada pela consulta.
+
+Este ensaio não libera a agenda Windows nem a cadeia comercial real. Não
+reexecute a execução histórica de 26/11 apenas para alterar o seu resultado.
