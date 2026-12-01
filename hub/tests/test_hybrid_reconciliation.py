@@ -317,7 +317,10 @@ def test_history_recovers_ticket_that_did_not_match_latest(tmp_path):
 
 
 def test_prod_queue_is_read_only_and_repeat_preserves_decision(tmp_path):
-    from nexoflow_hub.hybrid_reconciliation import import_collected_tickets, save_receipt
+    from nexoflow_hub.hybrid_reconciliation import (
+        import_collected_tickets,
+        save_receipt,
+    )
     from nexoflow_hub.real_read_transport import ProbePending
 
     source, target = tmp_path / "coleta.sqlite3", tmp_path / "conferencia.sqlite3"
