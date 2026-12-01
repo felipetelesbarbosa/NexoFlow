@@ -366,6 +366,7 @@ def test_prod_incremental_keeps_pending_receipt_and_retries_after_upstream_failu
 
     from nexoflow_hub import hybrid_service
     from nexoflow_hub.hybrid_reconciliation import save_receipt
+    from nexoflow_hub.real_read_transport import ProbePending
 
     monkeypatch.setitem(modules, "secrets_config", synthetic_settings)
     from farmalider_client import FarmaliderError
@@ -385,7 +386,7 @@ def test_prod_incremental_keeps_pending_receipt_and_retries_after_upstream_failu
 
         def iter_clientes_segmento(self, segment):
             if self.failure_mode == "cadastro":
-                raise TimeoutError("cadastro-privado")
+                raise ProbePending("CADASTRO_OFICIAL_SEM_RESPOSTA")
             yield from super().iter_clientes_segmento(segment)
 
         def read_latest_for_hybrid(self, cpf):
@@ -396,6 +397,8 @@ def test_prod_incremental_keeps_pending_receipt_and_retries_after_upstream_failu
         def metrics_snapshot(self):
             if self.failure_mode == "consulta":
                 return {"total_requests": 6, "server_errors": 6}
+            if self.failure_mode == "cadastro":
+                return {"total_requests": 1, "network_errors": 1}
             return super().metrics_snapshot()
 
     farm = IntermittentSource()
@@ -420,13 +423,15 @@ def test_prod_incremental_keeps_pending_receipt_and_retries_after_upstream_failu
         failed = api.post(base + "/incremental", headers={**authorized, "X-N8N-Execution-Id": "1864"})
         assert failed.status_code == 200
         partial = failed.json()
-        expected = "FARMALIDER_CONSULTA_INDISPONIVEL" if upstream == "consulta" else "FONTE_INCREMENTAL_SEM_RESPOSTA"
+        expected = "FARMALIDER_CONSULTA_INDISPONIVEL" if upstream == "consulta" else "CADASTRO_OFICIAL_SEM_RESPOSTA"
         assert partial["pendencias"] == {expected: 1}
         assert partial["estado"] == "parcial" and partial["ambiente"] == "producao"
         assert partial["publicado"] is False and partial["execucao_n8n"] == "1864"
         assert CPF not in failed.text and "cadastro-privado" not in failed.text
         if upstream == "consulta":
             assert partial["consultas_api"] == {"farmalider_http": 6, "farmalider_5xx": 6}
+        else:
+            assert partial["consultas_api"] == {"farmalider_http": 1}
         with closing(connect(tmp_path / "conciliacao.sqlite3")) as db:
             assert db.execute("SELECT motivo,pedido FROM tickets").fetchall() == [("AGUARDANDO", None)]
 

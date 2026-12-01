@@ -266,8 +266,13 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
             except ProbePending as exc:
                 reason = str(exc) if str(exc) in {
                     "CADASTRO_OFICIAL_INDISPONIVEL",
+                    "CADASTRO_OFICIAL_SEM_RESPOSTA",
+                    "CADASTRO_OFICIAL_LEITURA_INTERROMPIDA",
+                    "CADASTRO_OFICIAL_INCOMPLETO",
+                    "FORMATO_DO_CADASTRO_OFICIAL",
                     "COLETA_PRODUCAO_NAO_CONFIRMADA",
                     "FARMALIDER_RETRY_AFTER",
+                    "LIMITE_DE_BYTES_DO_CADASTRO",
                     "LIMITE_DE_TEMPO_DO_CADASTRO",
                 } else "FONTE_INCREMENTAL_NAO_CONFIRMADA"
                 status = 429 if reason == "FARMALIDER_RETRY_AFTER" else exc.http
