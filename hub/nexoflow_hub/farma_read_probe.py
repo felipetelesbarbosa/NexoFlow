@@ -192,8 +192,8 @@ def farmalider_client_from_worker(*, production=False, cooldown=None, hybrid=Fal
                 yield from _directory_items(response, monotonic() + 360)
 
         def read_latest_for_hybrid(self, cpf):
-            if not hybrid or production:
-                raise ProbePending("ESCOPO_FARMA_HML_OBRIGATORIO")
+            if not hybrid:
+                raise ProbePending("CONSULTA_FORA_ESCOPO_LEITURA")
             # O endpoint bruto evita o cache global de últimos pedidos e a
             # auditoria nominal do CLI Windows. A identidade é conferida pelo chamador.
             return self._request_json(

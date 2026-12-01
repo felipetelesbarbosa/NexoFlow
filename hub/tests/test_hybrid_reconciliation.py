@@ -314,3 +314,43 @@ def test_history_recovers_ticket_that_did_not_match_latest(tmp_path):
             "1",
             "HISTORICO_COMPATIVEL",
         )
+
+
+def test_prod_queue_is_read_only_and_repeat_preserves_decision(tmp_path):
+    from nexoflow_hub.hybrid_reconciliation import import_collected_tickets, save_receipt
+    from nexoflow_hub.real_read_transport import ProbePending
+
+    source, target = tmp_path / "coleta.sqlite3", tmp_path / "conferencia.sqlite3"
+    with closing(connect(source)) as db, db:
+        db.execute("INSERT INTO tickets(id,contato,abertura,encerramento) VALUES('a','b','c','d')")
+        save_receipt(db, "coleta", NOW, {"estado": "parcial"}, ambiente="producao")
+    with pytest.raises(ProbePending):
+        import_collected_tickets(target, source)
+    with closing(connect(source)) as db, db:
+        save_receipt(db, "coleta", NOW, {"estado": "conferido", "paginacao_completa": True}, ambiente="producao")
+    import_collected_tickets(target, source)
+    with closing(connect(target)) as db, db:
+        db.execute("UPDATE tickets SET motivo='CONCILIADO'")
+    import_collected_tickets(target, source)
+    with closing(connect(target)) as db:
+        assert db.execute("SELECT motivo FROM tickets").fetchall() == [("CONCILIADO",)]
+    with closing(connect(source)) as db, db:
+        assert db.execute("SELECT motivo FROM tickets").fetchall() == [("AGUARDANDO",)]
+        save_receipt(db, "coleta", NOW, {}, ambiente="homologacao")
+    with pytest.raises(ProbePending):
+        import_collected_tickets(target, source)
+
+
+def test_prod_history_retries_same_generation_with_prod_receipt(tmp_path):
+    path, spool = tmp_path / "prod.sqlite3", tmp_path / "geracao.sqlite3"
+    query = HistoryQuery("FARMA", "2026-11-27", "2026-11-27", 1)
+    farm = Source()
+    farm.failure = TimeoutError()
+    args = {"ambiente": "producao"}
+    partial = reconcile_history(path, spool, farm, query, NOW, execution_id="1", **args)
+    assert partial["ambiente"] == "producao" and partial["estado"] == "parcial"
+    farm.failure = None
+    confirmed = reconcile_history(path, spool, farm, query, NOW, execution_id="2", **args)
+    assert confirmed["ambiente"] == "producao" and confirmed["estado"] == "conferido"
+    assert reconcile_history(path, spool, farm, query, NOW, execution_id="3", **args) == confirmed
+    assert reconcile_incremental(path, farm, farm, NOW, **args)["ambiente"] == "producao"

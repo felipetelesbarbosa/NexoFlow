@@ -124,6 +124,29 @@ def collect_chats(path, source, start, cutoff, *, execution_id=None, ambiente="h
         )
 
 
+def import_collected_tickets(path, collector):
+    """Importa somente a fila confirmada do coletor de produção em uma leitura consistente."""
+    uri = collector.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as source, closing(connect(path)) as target:
+        source.execute("BEGIN")
+        invalid = source.execute(
+            """SELECT 1 FROM recibos WHERE etapa <> 'coleta'
+               OR json_extract(resumo,'$.ambiente') IS NOT 'producao' LIMIT 1"""
+        ).fetchone()
+        confirmed = source.execute(
+            """SELECT 1 FROM recibos WHERE json_extract(resumo,'$.estado')='conferido'
+               AND json_extract(resumo,'$.paginacao_completa')=1 LIMIT 1"""
+        ).fetchone()
+        if invalid or not confirmed:
+            raise ProbePending("COLETA_PRODUCAO_NAO_CONFIRMADA")
+        with target:
+            target.executemany(
+                """INSERT INTO tickets(id,contato,abertura,encerramento) VALUES(?,?,?,?)
+                   ON CONFLICT(id) DO NOTHING""",
+                source.execute("SELECT id,contato,abertura,encerramento FROM tickets"),
+            )
+
+
 def directory(customers):
     owners, conflicts = {}, set()
     entries = []
@@ -213,7 +236,7 @@ def read_order(farm, owner, cpf, cutoff):
     return record, "VALIDADO"
 
 
-def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=None):
+def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=None, ambiente="homologacao"):
     with closing(connect(path)) as db:
         rows = db.execute(
             """SELECT id,contato,abertura,encerramento FROM tickets
@@ -233,7 +256,7 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=N
                         "casos_ambiguos": 0,
                         "encaminhados_historico": 0,
                     },
-                    execution_id=execution_id,
+                    execution_id=execution_id, ambiente=ambiente,
                 )
         index, owners, conflicts = directory(farm.iter_clientes_segmento("FARMA"))
         contacts, latest = {}, {}
@@ -327,7 +350,7 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=N
                     },
                     "pendencias": dict(Counter(delayed.values())),
                 },
-                execution_id=execution_id,
+                execution_id=execution_id, ambiente=ambiente,
             )
 
 
@@ -374,7 +397,7 @@ def review_pending_tickets(db, staged, query):
     return verified
 
 
-def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execution_id=None):
+def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execution_id=None, ambiente="homologacao"):
     with closing(connect(path)) as db, closing(sqlite3.connect(spool)) as staging:
         staged = HistoryStore(staging, "FARMA")
         canonical = HistoryStore(db, "FARMA")
@@ -432,7 +455,7 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execut
         }
         if not complete:
             with db:
-                return save_receipt(db, "historico", cutoff, report, execution_id=execution_id)
+                return save_receipt(db, "historico", cutoff, report, execution_id=execution_id, ambiente=ambiente)
         recovered, changes = 0, Counter()
         try:
             with db:
@@ -506,7 +529,7 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execut
                     observacoes_antigas=changes["observacao_antiga"],
                     tickets_reconferidos=review_pending_tickets(db, staged, query),
                 )
-                receipt = save_receipt(db, "historico", cutoff, report, execution_id=execution_id)
+                receipt = save_receipt(db, "historico", cutoff, report, execution_id=execution_id, ambiente=ambiente)
                 db.execute(
                     "INSERT INTO historico_confirmado VALUES(?,?)",
                     (spool.name, json.dumps(receipt)),
@@ -517,4 +540,4 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execut
                 estado="parcial", paginacao_completa=False, pendencias={str(exc): 1}
             )
             with db:
-                return save_receipt(db, "historico", cutoff, report, execution_id=execution_id)
+                return save_receipt(db, "historico", cutoff, report, execution_id=execution_id, ambiente=ambiente)

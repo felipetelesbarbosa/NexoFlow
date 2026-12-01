@@ -5,6 +5,7 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from secrets import compare_digest
 from uuid import UUID
@@ -21,6 +22,7 @@ from .farma_read_probe import farmalider_client_from_worker
 from .hybrid_contract import HybridSummary, RoundSummary
 from .hybrid_reconciliation import (
     collect_chats,
+    import_collected_tickets,
     connect,
     reconcile_history,
     reconcile_incremental,
@@ -48,8 +50,8 @@ class HistoryWindow(BaseModel):
     geracao: UUID
 
 
-def farm_cooldown(header=None):
-    path = STATE / "farma-retomar.json"
+def farm_cooldown(header=None, *, directory=None):
+    path = (directory or STATE) / "farma-retomar.json"
     now = datetime.now(BUSINESS_TIMEZONE)
     if header is not None:
         receipt({"retomar": retry_after(header, now).isoformat()}, path)
@@ -169,19 +171,30 @@ def create_collection_prod_app():
     return _create_app("producao", COLLECTION_PROD_STATE, COLLECTION_PROD_STATE / "resumo.json")
 
 
-def _create_app(ambiente, state_dir, report_path):
+def create_reconciliation_prod_app():
+    require_scope(production=True)
+    return _create_app("producao", STATE, REPORT, collector=COLLECTION_PROD_STATE / "conciliacao.sqlite3")
+
+
+def _create_app(ambiente, state_dir, report_path, *, collector=None):
     token = private_token("HUB_HIBRIDO_TRIGGER_FILE")
     if len(token) < 32:
         raise ProbePending("CREDENCIAL_INTERNA_INVALIDA")
     path = state_dir / "conciliacao.sqlite3"
     with closing(connect(path)) as db:
-        if ambiente == "producao" and db.execute(
+        if db.execute(
+            "SELECT 1 FROM recibos WHERE json_extract(resumo,'$.ambiente') IS NOT ? LIMIT 1",
+            (ambiente,),
+        ).fetchone():
+            raise ProbePending("VOLUME_FORA_ESCOPO_COLETA_PROD" if ambiente == "producao" else "VOLUME_FORA_ESCOPO")
+        if ambiente == "producao" and collector is None and db.execute(
             """SELECT 1 FROM recibos WHERE etapa <> 'coleta'
                OR json_extract(resumo,'$.ambiente') IS NOT 'producao' LIMIT 1"""
         ).fetchone():
             raise ProbePending("VOLUME_FORA_ESCOPO_COLETA_PROD")
     app = FastAPI(
-        title=("FarmaLíder · Coleta de atendimentos · Produção" if ambiente == "producao"
+        title=("FarmaLíder · Conferência de pedidos · Produção" if collector is not None
+               else "FarmaLíder · Coleta de atendimentos · Produção" if ambiente == "producao"
                else "FarmaLíder · Conciliação híbrida · Homologação"),
         docs_url=None,
         redoc_url=None,
@@ -218,22 +231,26 @@ def _create_app(ambiente, state_dir, report_path):
             except Exception:
                 raise HTTPException(503, "CONFERENCIA_NAO_CONFIRMADA") from None
 
-    @app.post("/v1/farma/hibrido/coleta", response_model=RoundSummary)
     def read_chats(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
         return run(
             "coleta", authorization, x_n8n_execution_id,
             lambda now: read_chats_window(path, now, x_n8n_execution_id, ambiente=ambiente),
         )
 
+    production = ambiente == "producao"
+    cooldown = partial(farm_cooldown, directory=state_dir)
+
     def incremental(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
         def read(now):
+            if collector is not None:
+                import_collected_tickets(path, collector)
             with (
-                weni_client_from_worker() as weni,
+                weni_client_from_worker(production=production) as weni,
                 farmalider_client_from_worker(
-                    hybrid=True, cooldown=farm_cooldown
+                    hybrid=True, production=production, cooldown=cooldown
                 ) as farm,
             ):
-                return reconcile_incremental(path, weni, farm, now, execution_id=x_n8n_execution_id)
+                return reconcile_incremental(path, weni, farm, now, execution_id=x_n8n_execution_id, ambiente=ambiente)
 
         return run("incremental", authorization, x_n8n_execution_id, read)
 
@@ -246,8 +263,8 @@ def _create_app(ambiente, state_dir, report_path):
         def read(now):
             query = HistoryQuery("FARMA", body.inicio.isoformat(), body.fim.isoformat())
             spool = state_dir / f"historico-{query.key}-{body.geracao}.sqlite3"
-            with farmalider_client_from_worker(cooldown=farm_cooldown) as farm:
-                return reconcile_history(path, spool, farm, query, now, execution_id=x_n8n_execution_id)
+            with farmalider_client_from_worker(production=production, cooldown=cooldown) as farm:
+                return reconcile_history(path, spool, farm, query, now, execution_id=x_n8n_execution_id, ambiente=ambiente)
 
         return run("historico", authorization, x_n8n_execution_id, read)
 
@@ -271,7 +288,9 @@ def _create_app(ambiente, state_dir, report_path):
         authenticate(authorization)
         return app.openapi()
 
-    if ambiente == "homologacao":
+    if collector is None:
+        app.post("/v1/farma/hibrido/coleta", response_model=RoundSummary)(read_chats)
+    if ambiente == "homologacao" or collector is not None:
         app.post("/v1/farma/hibrido/incremental", response_model=RoundSummary)(incremental)
         app.post("/v1/farma/hibrido/historico", response_model=RoundSummary)(history)
 
