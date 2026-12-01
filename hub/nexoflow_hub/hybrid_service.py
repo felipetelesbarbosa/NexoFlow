@@ -10,8 +10,10 @@ from pathlib import Path
 from secrets import compare_digest
 from uuid import UUID
 
+import requests
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, ConfigDict
+from urllib3.exceptions import HTTPError as StreamHTTPError
 
 from order_history import HistoryQuery
 from pedido_utils import BUSINESS_TIMEZONE
@@ -242,15 +244,51 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
 
     def incremental(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
         def read(now):
-            if collector is not None:
-                import_collected_tickets(path, collector)
-            with (
-                weni_client_from_worker(production=production) as weni,
-                farmalider_client_from_worker(
-                    hybrid=True, production=production, cooldown=cooldown
-                ) as farm,
-            ):
-                return reconcile_incremental(path, weni, farm, now, execution_id=x_n8n_execution_id, ambiente=ambiente)
+            from farmalider_client import FarmaliderError
+            from weni_client import WeniError
+
+            farm = None
+            status = None
+            try:
+                if collector is not None:
+                    import_collected_tickets(path, collector)
+                with (
+                    weni_client_from_worker(production=production) as weni,
+                    farmalider_client_from_worker(
+                        hybrid=True, production=production, cooldown=cooldown
+                    ) as farm,
+                ):
+                    return reconcile_incremental(
+                        path, weni, farm, now, execution_id=x_n8n_execution_id, ambiente=ambiente,
+                    )
+            except WeniError as exc:
+                reason, status = "WENI_FLOWS_INDISPONIVEL", exc.status_code
+            except ProbePending as exc:
+                reason = str(exc) if str(exc) in {
+                    "CADASTRO_OFICIAL_INDISPONIVEL",
+                    "COLETA_PRODUCAO_NAO_CONFIRMADA",
+                    "FARMALIDER_RETRY_AFTER",
+                    "LIMITE_DE_TEMPO_DO_CADASTRO",
+                } else "FONTE_INCREMENTAL_NAO_CONFIRMADA"
+                status = 429 if reason == "FARMALIDER_RETRY_AFTER" else exc.http
+            except FarmaliderError:
+                reason = "FARMALIDER_CONSULTA_INDISPONIVEL"
+            except (requests.RequestException, StreamHTTPError, TimeoutError):
+                reason = "FONTE_INCREMENTAL_SEM_RESPOSTA"
+
+            metrics = farm.metrics_snapshot() if farm is not None else {}
+            telemetry = {"farmalider_http": int(metrics.get("total_requests", 0))}
+            if errors := int(metrics.get("server_errors", 0)):
+                telemetry["farmalider_5xx"] = errors
+            # Uma falha de origem deixa o lote disponível para nova leitura.
+            # Só os agregados operacionais entram no recibo.
+            with closing(connect(path)) as db, db:
+                return save_receipt(
+                    db, "incremental", now,
+                    {"estado": "parcial", "pedidos_conciliados": 0, "encaminhados_historico": 0,
+                     "consultas_api": telemetry, "pendencias": {reason: 1}, "http_origem": status},
+                    execution_id=x_n8n_execution_id, ambiente=ambiente,
+                )
 
         return run("incremental", authorization, x_n8n_execution_id, read)
 

@@ -352,8 +352,88 @@ def test_prod_history_retries_same_generation_with_prod_receipt(tmp_path):
     args = {"ambiente": "producao"}
     partial = reconcile_history(path, spool, farm, query, NOW, execution_id="1", **args)
     assert partial["ambiente"] == "producao" and partial["estado"] == "parcial"
+    assert partial["pendencias"] == {"HISTORICO_ORIGEM_INDISPONIVEL": 1}
     farm.failure = None
     confirmed = reconcile_history(path, spool, farm, query, NOW, execution_id="2", **args)
     assert confirmed["ambiente"] == "producao" and confirmed["estado"] == "conferido"
     assert reconcile_history(path, spool, farm, query, NOW, execution_id="3", **args) == confirmed
     assert reconcile_incremental(path, farm, farm, NOW, **args)["ambiente"] == "producao"
+
+
+@pytest.mark.parametrize("upstream", ["consulta", "cadastro"])
+def test_prod_incremental_keeps_pending_receipt_and_retries_after_upstream_failure(tmp_path, monkeypatch, upstream):
+    from sys import modules
+
+    from nexoflow_hub import hybrid_service
+    from nexoflow_hub.hybrid_reconciliation import save_receipt
+
+    monkeypatch.setitem(modules, "secrets_config", synthetic_settings)
+    from farmalider_client import FarmaliderError
+
+    collector = tmp_path / "coletor"
+    collector.mkdir()
+    collection_db = collector / "conciliacao.sqlite3"
+    with closing(connect(collection_db)) as db, db:
+        db.execute(
+            "INSERT INTO tickets(id,contato,abertura,encerramento) VALUES(?,?,?,?)",
+            ("sala", UID, "2026-11-27T03:00:00+00:00", "2026-11-27T17:00:00+00:00"),
+        )
+        save_receipt(db, "coleta", NOW, {"estado": "conferido", "paginacao_completa": True}, ambiente="producao")
+
+    class IntermittentSource(Source):
+        failure_mode = upstream
+
+        def iter_clientes_segmento(self, segment):
+            if self.failure_mode == "cadastro":
+                raise TimeoutError("cadastro-privado")
+            yield from super().iter_clientes_segmento(segment)
+
+        def read_latest_for_hybrid(self, cpf):
+            if self.failure_mode == "consulta":
+                raise FarmaliderError(f"HTTP 500 para {cpf}")
+            return super().read_latest_for_hybrid(cpf)
+
+        def metrics_snapshot(self):
+            if self.failure_mode == "consulta":
+                return {"total_requests": 6, "server_errors": 6}
+            return super().metrics_snapshot()
+
+    farm = IntermittentSource()
+
+    @contextmanager
+    def source(**kwargs):
+        assert kwargs["production"] is True
+        yield farm
+
+    token = "fixture" * 6
+    monkeypatch.setattr(hybrid_service, "STATE", tmp_path)
+    monkeypatch.setattr(hybrid_service, "REPORT", tmp_path / "resumo.json")
+    monkeypatch.setattr(hybrid_service, "COLLECTION_PROD_STATE", collector)
+    monkeypatch.setattr(hybrid_service, "require_scope", lambda **_: None)
+    monkeypatch.setattr(hybrid_service, "private_token", lambda _: token)
+    monkeypatch.setattr(hybrid_service, "farmalider_client_from_worker", source)
+    monkeypatch.setattr(hybrid_service, "weni_client_from_worker", source)
+
+    base = "/v1/farma/hibrido"
+    authorized = {"Authorization": "Bearer " + token}
+    with TestClient(hybrid_service.create_reconciliation_prod_app()) as api:
+        failed = api.post(base + "/incremental", headers={**authorized, "X-N8N-Execution-Id": "1864"})
+        assert failed.status_code == 200
+        partial = failed.json()
+        expected = "FARMALIDER_CONSULTA_INDISPONIVEL" if upstream == "consulta" else "FONTE_INCREMENTAL_SEM_RESPOSTA"
+        assert partial["pendencias"] == {expected: 1}
+        assert partial["estado"] == "parcial" and partial["ambiente"] == "producao"
+        assert partial["publicado"] is False and partial["execucao_n8n"] == "1864"
+        assert CPF not in failed.text and "cadastro-privado" not in failed.text
+        if upstream == "consulta":
+            assert partial["consultas_api"] == {"farmalider_http": 6, "farmalider_5xx": 6}
+        with closing(connect(tmp_path / "conciliacao.sqlite3")) as db:
+            assert db.execute("SELECT motivo,pedido FROM tickets").fetchall() == [("AGUARDANDO", None)]
+
+        farm.failure_mode = None
+        result = api.post(base + "/incremental", headers={**authorized, "X-N8N-Execution-Id": "1865"})
+        assert result.status_code == 200
+        assert result.json()["estado"] == "conferido" and result.json()["pedidos_conciliados"] == 1
+        assert api.get(base + "/recibos/1864", headers=authorized).json() == [partial]
+        with closing(connect(collection_db)) as db:
+            assert db.execute("SELECT motivo,pedido FROM tickets").fetchall() == [("AGUARDANDO", None)]

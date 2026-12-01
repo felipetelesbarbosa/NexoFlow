@@ -251,6 +251,7 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=N
                     "incremental",
                     cutoff,
                     {
+                        "estado": "conferido",
                         "pedidos_conciliados": 0,
                         "consultas_api": {},
                         "casos_ambiguos": 0,
@@ -335,6 +336,7 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=N
                 "incremental",
                 cutoff,
                 {
+                    "estado": "conferido",
                     "pedidos_conciliados": len(confirmed),
                     "casos_ambiguos": sum(
                         reason == "AMBIGUO" for reason in delayed.values()
@@ -411,6 +413,7 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execut
             return previous
         # A página confirmada pertence à data civil; a observação oficial
         # da resposta valida emissões do pedido.
+        failure = None
         try:
             result = collect(
                 farm,
@@ -422,6 +425,7 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execut
                 use_page_receipt_time=True,
             )
         except HistoryError as exc:
+            failure = "HISTORICO_ORIGEM_NAO_CONFIRMADO"
             if str(exc) in {
                 "TOTAL_INSTAVEL_RECONCILIAR",
                 "PAGINA_REPETIDA_RECONCILIAR",
@@ -429,6 +433,7 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execut
                 staged.begin(query, restart=True)
             result = dict(staged.state(query), pages_this_run=0)
         except Exception:
+            failure = "HISTORICO_ORIGEM_INDISPONIVEL"
             result = dict(staged.state(query), pages_this_run=0)
         complete = (
             result["status"] == "extraida"
@@ -440,20 +445,24 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execut
         cursor = result["next_page"]
         if type(cursor) is not int:
             raise ProbePending("CHECKPOINT_INVALIDO")
+        metrics = farm.metrics_snapshot()
+        telemetry = {"farmalider_http": int(metrics["total_requests"])}
+        if errors := int(metrics.get("server_errors", 0)):
+            telemetry["farmalider_5xx"] = errors
         report = {
             "paginacao_completa": complete,
             "inicio": query.start,
             "fim": query.end,
             "proxima_pagina": cursor,
             "paginas_confirmadas": cursor - 1,
-            "consultas_api": {
-                "farmalider_http": farm.metrics_snapshot()["total_requests"]
-            },
+            "consultas_api": telemetry,
             "pedidos_recuperados": None,
             "pedidos_atualizados": None,
             "estado": "parcial",
         }
         if not complete:
+            if failure:
+                report["pendencias"] = {failure: 1}
             with db:
                 return save_receipt(db, "historico", cutoff, report, execution_id=execution_id, ambiente=ambiente)
         recovered, changes = 0, Counter()
