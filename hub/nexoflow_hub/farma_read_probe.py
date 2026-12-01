@@ -139,7 +139,7 @@ def _directory_items(response, deadline):
 
 
 @contextmanager
-def farmalider_client_from_worker(*, production=False, cooldown=None, hybrid=False):
+def farmalider_client_from_worker(*, production=False, cooldown=None, hybrid=False, deadline=None):
     """Reutiliza cliente Windows, fixando a rota externa sem fallback corporativo."""
     require_scope(production=production)
     token = private_token("HUB_FARMALIDER_TOKEN_FILE")
@@ -172,6 +172,8 @@ def farmalider_client_from_worker(*, production=False, cooldown=None, hybrid=Fal
                 proxy_expected="http://farma-fontes-egress:3128",
                 stream_path=PREFIX + "clientes/FARMA",
             )
+            if deadline is not None:
+                session.deadline = min(session.deadline, deadline)
             session.headers.update({"Accept": "application/json"})
             return session
 
@@ -197,7 +199,10 @@ def farmalider_client_from_worker(*, production=False, cooldown=None, hybrid=Fal
                         error = ProbePending("CADASTRO_OFICIAL_INDISPONIVEL")
                         error.http = status
                         raise error
-                    yield from _directory_items(response, monotonic() + 360)
+                    body_deadline = monotonic() + 360
+                    if deadline is not None:
+                        body_deadline = min(body_deadline, deadline)
+                    yield from _directory_items(response, body_deadline)
             except (requests.RequestException, StreamHTTPError, TimeoutError):
                 network_error = True
                 reason = (

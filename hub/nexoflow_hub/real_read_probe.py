@@ -154,7 +154,7 @@ def meta_from_worker():
 
 
 @contextmanager
-def weni_client_from_worker(*, planning=False, transferencias=False, production=False):
+def weni_client_from_worker(*, planning=False, transferencias=False, production=False, deadline=None):
     require_scope(production=production)
     from weni_client import WeniClient
 
@@ -190,6 +190,8 @@ def weni_client_from_worker(*, planning=False, transferencias=False, production=
             proxy_var="HUB_SOURCE_PROXY_URL",
             proxy_expected="http://farma-fontes-egress:3128",
         )
+        if deadline is not None:
+            session.deadline = min(session.deadline, deadline)
         session.headers.update(original.headers)
         client.session = session
         # Verifica a organização antes de admitir qualquer dado comercial.

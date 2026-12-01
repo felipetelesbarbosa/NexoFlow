@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from secrets import compare_digest
+from time import monotonic
 from uuid import UUID
 
 import requests
@@ -43,6 +44,7 @@ STATE = Path("/var/lib/nexoflow-hibrido")
 REPORT = Path("/var/lib/nexoflow-hibrido-resumo/resumo.json")
 COLLECTION_PROD_STATE = Path("/var/lib/nexoflow-farma-chats-prod")
 HOST = "chats-engine.weni.ai"
+INCREMENTAL_BUDGET_SECONDS = 12 * 60
 
 
 class HistoryWindow(BaseModel):
@@ -56,7 +58,12 @@ def farm_cooldown(header=None, *, directory=None):
     path = (directory or STATE) / "farma-retomar.json"
     now = datetime.now(BUSINESS_TIMEZONE)
     if header is not None:
-        receipt({"retomar": retry_after(header, now).isoformat()}, path)
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            retomar = retry_after(header, now)
+            if path.is_file():
+                retomar = max(retomar, datetime.fromisoformat(json.loads(path.read_text())["retomar"]))
+            receipt({"retomar": retomar.isoformat()}, path)
         raise ProbePending("FARMALIDER_RETRY_AFTER")
     if (
         path.is_file()
@@ -249,17 +256,19 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
 
             farm = None
             status = None
+            deadline = monotonic() + INCREMENTAL_BUDGET_SECONDS
             try:
                 if collector is not None:
                     import_collected_tickets(path, collector)
                 with (
-                    weni_client_from_worker(production=production) as weni,
+                    weni_client_from_worker(production=production, deadline=deadline) as weni,
                     farmalider_client_from_worker(
-                        hybrid=True, production=production, cooldown=cooldown
+                        hybrid=True, production=production, cooldown=cooldown, deadline=deadline,
                     ) as farm,
                 ):
                     return reconcile_incremental(
                         path, weni, farm, now, execution_id=x_n8n_execution_id, ambiente=ambiente,
+                        deadline=deadline,
                     )
             except WeniError as exc:
                 reason, status = "WENI_FLOWS_INDISPONIVEL", exc.status_code
@@ -274,6 +283,7 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
                     "FARMALIDER_RETRY_AFTER",
                     "LIMITE_DE_BYTES_DO_CADASTRO",
                     "LIMITE_DE_TEMPO_DO_CADASTRO",
+                    "LIMITE_AMOSTRA_EXCEDIDO",
                 } else "FONTE_INCREMENTAL_NAO_CONFIRMADA"
                 status = 429 if reason == "FARMALIDER_RETRY_AFTER" else exc.http
             except FarmaliderError:

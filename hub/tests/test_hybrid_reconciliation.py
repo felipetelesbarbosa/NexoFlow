@@ -105,12 +105,19 @@ def test_contact_urn_and_phone_require_exclusive_same_name():
 
 
 def test_retry_after_survives_a_new_historical_round(tmp_path, monkeypatch):
+    import json
+
     from nexoflow_hub import hybrid_service
     from nexoflow_hub.real_read_transport import ProbePending
 
     monkeypatch.setattr(hybrid_service, "STATE", tmp_path)
     with pytest.raises(ProbePending, match="FARMALIDER_RETRY_AFTER"):
         hybrid_service.farm_cooldown("120")
+    state = tmp_path / "farma-retomar.json"
+    first = json.loads(state.read_text())["retomar"]
+    with pytest.raises(ProbePending, match="FARMALIDER_RETRY_AFTER"):
+        hybrid_service.farm_cooldown("5")
+    assert json.loads(state.read_text())["retomar"] == first
     with pytest.raises(ProbePending, match="FARMALIDER_RETRY_AFTER"):
         hybrid_service.farm_cooldown()
 
@@ -429,7 +436,8 @@ def test_prod_incremental_keeps_pending_receipt_and_retries_after_upstream_failu
         assert partial["publicado"] is False and partial["execucao_n8n"] == "1864"
         assert CPF not in failed.text and "cadastro-privado" not in failed.text
         if upstream == "consulta":
-            assert partial["consultas_api"] == {"farmalider_http": 6, "farmalider_5xx": 6}
+            assert partial["consultas_api"]["farmalider_http"] == 6
+            assert partial["consultas_api"]["farmalider_5xx"] == 6
         else:
             assert partial["consultas_api"] == {"farmalider_http": 1}
         with closing(connect(tmp_path / "conciliacao.sqlite3")) as db:
@@ -442,3 +450,53 @@ def test_prod_incremental_keeps_pending_receipt_and_retries_after_upstream_failu
         assert api.get(base + "/recibos/1864", headers=authorized).json() == [partial]
         with closing(connect(collection_db)) as db:
             assert db.execute("SELECT motivo,pedido FROM tickets").fetchall() == [("AGUARDANDO", None)]
+
+
+def test_incremental_continua_com_outros_tickets_e_retoma_os_pendentes(tmp_path, monkeypatch):
+    from sys import modules
+
+    monkeypatch.setitem(modules, "secrets_config", synthetic_settings)
+    from weni_client import WeniError
+
+    pending_contact = str(UUID(int=101))
+
+    class IntermittentSource(Source):
+        failing = True
+
+        def get_contact(self, *, uuid):
+            if uuid == pending_contact:
+                if self.failing:
+                    raise WeniError("detalhe privado", status_code=500)
+                return None
+            return super().get_contact(uuid=uuid)
+
+    farm = IntermittentSource()
+    path = tmp_path / "releituras.sqlite3"
+    with closing(connect(path)) as db, db:
+        db.executemany(
+            "INSERT INTO tickets(id,contato,abertura,encerramento) VALUES(?,?,?,?)",
+            [
+                (ticket, uid, "2026-11-27T03:00:00+00:00", "2026-11-27T17:00:00+00:00")
+                for ticket, uid in (("a", pending_contact), ("b", UID))
+            ],
+        )
+    cutoff = NOW - timedelta(minutes=30)
+    exhausted = reconcile_incremental(path, farm, farm, cutoff, deadline=0)
+    assert exhausted["estado"] == "parcial" and exhausted["pendencias"]["TICKETS_NAO_PROCESSADOS"] == 2
+
+    first = reconcile_incremental(path, farm, farm, NOW, limit=1)
+    assert first["estado"] == "parcial" and first["pendencias"] == {"WENI_CONTATO_INDISPONIVEL": 1}
+    later = NOW + timedelta(minutes=30)
+    second = reconcile_incremental(path, farm, farm, later, limit=1)
+    assert second["estado"] == "parcial" and second["pedidos_conciliados"] == 1
+    assert second["pendencias"] == {"TICKETS_AGUARDANDO_RELEITURA": 1}
+
+    farm.failing = False
+    resumed = reconcile_incremental(path, farm, farm, later + timedelta(minutes=30), limit=1)
+    assert resumed["estado"] == "conferido" and resumed["encaminhados_historico"] == 1
+    assert resumed["pedidos_conciliados"] == 0
+    with closing(connect(path)) as db:
+        assert db.execute("SELECT id,pedido,motivo FROM tickets ORDER BY id").fetchall() == [
+            ("a", None, "CONTATO_NAO_CONFIRMADO"), ("b", "1", "CONCILIADO"),
+        ]
+        assert db.execute("SELECT count(*) FROM incremental_releituras").fetchone() == (0,)
