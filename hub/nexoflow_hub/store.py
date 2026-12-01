@@ -16,7 +16,7 @@ from .config import Settings
 from .contracts import NOTURNO_SCENARIOS, SCENARIOS
 from .contracts import LostLease as LostLease
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 class Conflict(Exception):
@@ -307,6 +307,8 @@ class Store:
             "REDE_SIMULADA",
             "AUTENTICACAO_SIMULADA",
             "RESPOSTA_INCERTA",
+            "PUBLICACAO_NAO_CONFIRMADA",
+            "RECIBO_PUBLICACAO_DIVERGENTE",
             "NOTURNO_COMERCIAL_EM_USO",
             "FONTE_ESSENCIAL_INCOMPLETA",
             "FALHA_INTERNA",

@@ -51,6 +51,7 @@ def run_noturno(store, task, *, interrupt_after=None):
         "reserva_isolada",
         "reserva_anuncios_incompletos",
         "recompra_resposta_perdida",
+        "publicacao_conferencia_indisponivel",
     }:
         raise RuntimeError("DESTINO_SINTETICO_OBRIGATORIO")
     if adapter is None:
@@ -111,13 +112,15 @@ def _run_stages(store, task, adapter, interrupt_after):
             if adapter:
                 try:
                     receipt = adapter.publish(
-                        stage, saved[2], uncertain=scenario == "resposta_incerta"
+                        stage, saved[2], uncertain=scenario in {
+                            "resposta_incerta", "publicacao_conferencia_indisponivel",
+                        },
                     )
                 except PublicationUncertain as exc:
                     store.finish(
                         task,
                         "revisao_necessaria",
-                        error="RESPOSTA_INCERTA",
+                        error=exc.error_code,
                         result={
                             "sintetico": True,
                             "externas_gravacoes": 0,
@@ -133,6 +136,8 @@ def _run_stages(store, task, adapter, interrupt_after):
                 store.finish(task, "revisao_necessaria", error="RESPOSTA_INCERTA")
                 return
             result = {"recibo" if adapter else "recibo_simulado": receipt}
+            if adapter:
+                result["confirmacao"] = adapter.last_publication_confirmation
         elif stage == "recompra":
             # As etapas são confirmadas em ordem. Uma publicação incerta
             # termina o ensaio antes de aplicar a regra da Recompra.

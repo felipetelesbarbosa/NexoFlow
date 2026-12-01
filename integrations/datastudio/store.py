@@ -411,6 +411,21 @@ class Store:
         with self.connect() as conn:
             return self.status(conn, revision)
 
+    def inspect_publication(self, revision):
+        """Confere revisão, recibo e ponteiro ativo no mesmo snapshot, sem escrever."""
+        with self.connect(readonly=True) as conn:
+            status = self.status(conn, revision)
+            active = conn.execute(
+                "SELECT versao,execucao FROM controle.nf_publicacoes WHERE segmento=%s",
+                (self.segment,),
+            ).fetchone()
+            if active is None:
+                raise StorageError("DS_RECIBO_DIVERGENTE")
+            return status | {
+                "active_version": active["versao"],
+                "active_revision": str(active["execucao"]),
+            }
+
     def finish(self, revision, manifest, *, complete, verify_candidate=None):
         if complete is not True or not isinstance(manifest, dict):
             raise StorageError("DS_EXTRACAO_INCOMPLETA")

@@ -25,6 +25,7 @@ SCENARIOS = frozenset(get_args(Scenario))
 
 NoturnoScenario = Literal[
     "normal", "dados_incompletos", "rede_temporaria", "resposta_incerta",
+    "publicacao_conferencia_indisponivel",
     "fonte_essencial_incompleta",
     "leitura_real_amostral",
     "planejamento_real",

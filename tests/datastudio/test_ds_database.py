@@ -1940,3 +1940,70 @@ def test_linux_cli_uses_hub_reservation_and_cannot_delegate_windows_proof(store,
     windows = noturno_coord.CommercialRun("windows", partial(transition, store))
     windows.acquire()
     windows.release()
+
+
+def test_hub_reads_committed_publication_directly_after_lost_http_response(store, monkeypatch):
+    import requests
+
+    from ds_backend.adapter import PostgresStore
+    from ds_backend.client import Client
+
+    token = "synthetic-only-direct-receipt-token-12345"
+    web = TestClient(create_app(store, token))
+    requests_seen = []
+    direct_reads = []
+
+    class Session:
+        headers = {}
+
+        def request(self, method, url, **kwargs):
+            path = url.removeprefix("https://publisher.example.invalid")
+            requests_seen.append(path)
+            response = web.request(
+                method, path, json=kwargs.get("json"), headers=self.headers
+            )
+            if path == "/v1/confirmar":
+                assert response.status_code == 200
+                raise requests.Timeout("synthetic: response lost after commit")
+            if path.startswith("/v1/revisoes/"):
+                pytest.fail("O Hub deve conferir o PostgreSQL sem outra chamada HTTP.")
+            return response
+
+        def close(self):
+            web.close()
+
+    config = dict(
+        endpoint="https://publisher.example.invalid",
+        api_token=token,
+        access_client_id="synthetic.access",
+        access_client_secret="synthetic-secret",
+        environment="homologacao",
+        segment="FARMA",
+        protocol="nexoflow_datastudio_1",
+    )
+
+    def read_publication(revision):
+        direct_reads.append(revision)
+        return store.inspect_publication(revision)
+
+    client = Client(config, session=Session())
+    adapter = PostgresStore(
+        client, purpose="teste", publication_status_reader=read_publication
+    )
+    try:
+        lot = client.send(
+            adapter.revision, "Controle",
+            [row("Controle", chave="synthetic-receipt", valor="1")],
+        )
+        adapter._receipts[lot["id"]] = lot["hash"]
+        monkeypatch.setattr("ds_backend.adapter.time.sleep", lambda _: None)
+        receipt = adapter.finish(complete=True)
+        status = store.inspect_publication(adapter.revision)
+        assert receipt == status["receipt"]
+        assert status["active_revision"] == adapter.revision
+        assert status["active_version"] == receipt["version"]
+        assert adapter.final_receipt_source == "postgresql"
+        assert direct_reads == [adapter.revision]
+        assert requests_seen.count("/v1/confirmar") == 1
+    finally:
+        client.close()

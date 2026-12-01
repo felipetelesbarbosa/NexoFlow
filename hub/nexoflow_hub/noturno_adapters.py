@@ -35,6 +35,13 @@ def check_destination(conn):
 class PublicationUncertain(Exception):
     def __init__(self, evidence):
         self.evidence = evidence
+        cause = evidence.get("consulta_postgresql")
+        if cause == "DS_RECIBO_DIVERGENTE":
+            self.error_code = "RECIBO_PUBLICACAO_DIVERGENTE"
+        elif cause in {"DS_REVISAO_NAO_CONFIRMADA", "DS_REVISAO_AUSENTE"}:
+            self.error_code = "PUBLICACAO_NAO_CONFIRMADA"
+        else:
+            self.error_code = "RESPOSTA_INCERTA"
 
 
 class Adapters:
@@ -362,6 +369,7 @@ class Adapters:
                 manifest_hash=digest(status["sealed_manifest"]),
             ):
                 raise RuntimeError("RECIBO_TESTE_DIVERGENTE")
+            self.last_publication_confirmation = "postgresql"
             return receipt
         token = "synthetic-only-test-destination-" * 2
         api = TestClient(create_app(self.pub, token))
@@ -404,7 +412,26 @@ class Adapters:
             ),
             session=trans,
         )
-        adapter = PostgresStore(client, purpose="teste", revision=revision)
+        direct_reads = 0
+
+        def read_committed_revision(expected_revision):
+            nonlocal direct_reads
+            self.fence()
+            direct_reads += 1
+            if uncertain and self.scenario == "publicacao_conferencia_indisponivel":
+                raise StorageError("DS_CONFERENCIA_POSTGRES_INDISPONIVEL")
+            try:
+                return self.pub.inspect_publication(expected_revision)
+            except psycopg.Error:
+                # Não incluir DSN, SQL ou dados no recibo de atenção.
+                raise StorageError(
+                    "DS_CONFERENCIA_POSTGRES_INDISPONIVEL"
+                ) from None
+
+        adapter = PostgresStore(
+            client, purpose="teste", revision=revision,
+            publication_status_reader=read_committed_revision,
+        )
         row = {col: "" for col in REGISTRY["Controle"]["columns"]}
         row.update(
             chave=revision, valor=json.dumps(detail, sort_keys=True, ensure_ascii=False)
@@ -444,16 +471,21 @@ class Adapters:
             adapter._receipts[receipt["id"]] = receipt["hash"]
         try:
             receipt = adapter.finish(complete=True)
-        except StorageError:
-            if uncertain and trans.lost and trans.attempts == 3:
+        except StorageError as exc:
+            if uncertain and trans.lost and direct_reads:
                 raise PublicationUncertain(
                     {
                         "revisao": revision,
-                        "consultas_recibo": trans.attempts,
+                        "consultas_recibo_api": trans.attempts,
+                        "consultas_recibo_postgresql": direct_reads,
+                        "consulta_postgresql": (
+                            str(exc) if str(exc).startswith("DS_") else "DS_FALHA_INTERNA"
+                        ),
                         "recibo": None,
                     }
                 ) from None
             raise
         finally:
             client.close()
+        self.last_publication_confirmation = adapter.final_receipt_source
         return receipt

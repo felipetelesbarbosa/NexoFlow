@@ -57,6 +57,7 @@ for scenario in [
     "reserva_anuncios_incompletos",
     "recompra_resposta_perdida",
     "resposta_incerta",
+    "publicacao_conferencia_indisponivel",
 ]:
     t = s.create("FARMA", "teste", "paridade4-" + scenario, scenario, noturno=True)
     print("CASE", scenario, t["id"], flush=True)
@@ -75,9 +76,19 @@ for scenario in [
             reserva_isolada="parcial",
             reserva_anuncios_incompletos="parcial",
             recompra_resposta_perdida="concluida",
-            resposta_incerta="revisao_necessaria",
+            resposta_incerta="concluida",
+            publicacao_conferencia_indisponivel="revisao_necessaria",
         )[scenario]
     )
+    if scenario == "resposta_incerta":
+        publication = d["resultado"]["etapas"]["publicacao"]
+        assert publication["recibo"]["state"] == "READY"
+        assert publication["confirmacao"] == "postgresql"
+    elif scenario == "publicacao_conferencia_indisponivel":
+        assert d["erro"] == "RESPOSTA_INCERTA"
+        assert d["resultado"]["publicacao"]["consultas_recibo_postgresql"] == 3
+        assert d["resultado"]["publicacao"]["recibo"] is None
+        assert list(s.checkpoints(d)) == [1, 2]
     from nexoflow_hub.central import read_summary
 
     current = next(
