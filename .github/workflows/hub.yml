@@ -64,4 +64,4 @@ jobs:
           python-version: '3.14'
       - run: python -m pip --disable-pip-version-check install -r requirements.txt -r dependencias/requirements-webhook.txt
       - name: Regressões de Anúncios, Recompra e Incremental
-        run: python -m unittest tests.test_meta_ads_native tests.test_meta_ads_attribution tests.test_noturno tests.test_noturno_recompra_integration tests.test_recompra_rollover
+        run: python -m unittest tests.test_delivery_tickets tests.test_meta_ads_native tests.test_meta_ads_attribution tests.test_noturno tests.test_noturno_recompra_integration tests.test_recompra_rollover

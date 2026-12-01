@@ -7,6 +7,9 @@ type Rodada = {
   ambiente: Ambiente;
   estado?: string;
   corte_belem: string;
+  execucao_n8n?: string;
+  paginas_lidas?: number;
+  http_origem?: number;
   pedidos_conciliados?: number;
   pedidos_recuperados?: number;
   pedidos_atualizados?: number;
@@ -16,6 +19,7 @@ type Rodada = {
   paginas_confirmadas?: number;
   paginacao_completa?: boolean;
   consultas_api: Record<string, number>;
+  pendencias?: Record<string, number>;
 };
 type Resumo = {
   rodadas: Partial<Record<"coleta" | "incremental" | "historico", Rodada>>;
@@ -26,6 +30,17 @@ const nomes = { coleta: "Coleta de atendimentos", incremental: "Incremental", hi
 const numero = new Intl.NumberFormat("pt-BR");
 const horario = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Belem", dateStyle: "short", timeStyle: "short" });
 const consultas = { chats_http: "Chamadas HTTP Weni Chats", contatos: "Contatos Weni", clientes_por_cpf: "Último pedido por CPF", cadastro: "Diretório FARMA", farmalider_http: "Chamadas HTTP FarmaLíder" };
+const motivosColeta: Record<string, string> = {
+  WENI_CHATS_CONFIGURACAO: "Configuração do Weni Chats inválida",
+  WENI_CHATS_TRANSPORTE: "Acesso de leitura ao Weni Chats indisponível",
+  WENI_CHATS_REDE: "Falha de rede no Weni Chats",
+  WENI_CHATS_HTTP: "Falha na resposta do Weni Chats",
+  WENI_CHATS_DADOS_INVALIDOS: "Resposta do Weni Chats inválida",
+  WENI_CHATS_PAGINACAO_INVALIDA: "Cursor ou filtros de paginação inválidos",
+  WENI_CHATS_PAGINACAO_DESTINO_DIVERGENTE: "Destino de paginação divergente",
+  WENI_CHATS_PAGINACAO_REPETIDA: "Cursor de paginação repetido",
+  WENI_CHATS_LIMITE_PAGINAS: "Limite de leitura atingido",
+};
 
 export function ConciliacaoFarma({ ambiente }: { ambiente: Ambiente }) {
   const [dados, setDados] = useState<Resumo | null>(null);
@@ -57,12 +72,17 @@ export function ConciliacaoFarma({ ambiente }: { ambiente: Ambiente }) {
           {rodada.pedidos_atualizados != null && <><dt>Pedidos atualizados</dt><dd>{numero.format(rodada.pedidos_atualizados)}</dd></>}
           {rodada.tickets_reconferidos != null && <><dt>Atendimentos reconferidos no histórico</dt><dd>{numero.format(rodada.tickets_reconferidos)}</dd></>}
           {rodada.casos_ambiguos != null && <><dt>Casos ambíguos</dt><dd>{numero.format(rodada.casos_ambiguos)}</dd></>}
-          {rodada.paginacao_completa != null && <><dt>Cobertura do recorte</dt><dd>{rodada.paginacao_completa ? "Páginas confirmadas" : "Dados parciais"}</dd>
-            <dt>Checkpoint de paginação</dt><dd>{rodada.paginas_confirmadas} páginas confirmadas{!rodada.paginacao_completa && ` · Retomar na página ${rodada.proxima_pagina}`}</dd></>}
+          {rodada.paginacao_completa != null && <><dt>Cobertura do recorte</dt><dd>{rodada.paginacao_completa ? "Páginas confirmadas" : "Dados parciais"}</dd></>}
+          {rodada.paginas_confirmadas != null && <><dt>Checkpoint do histórico</dt><dd>{rodada.paginas_confirmadas} páginas confirmadas{!rodada.paginacao_completa && ` · Retomar na página ${rodada.proxima_pagina}`}</dd></>}
+          {rodada.paginas_lidas != null && <><dt>Páginas lidas no Chats</dt><dd>{numero.format(rodada.paginas_lidas)}</dd></>}
+          {rodada.paginas_lidas != null && rodada.estado === "parcial" && <>
+            <dt>Pendência da coleta</dt><dd>{Object.keys(rodada.pendencias ?? {}).map((motivo) => motivosColeta[motivo] ?? "Coleta não confirmada").join(", ")}{rodada.http_origem != null && ` (HTTP ${rodada.http_origem})`}</dd>
+          </>}
           {Object.entries(rodada.consultas_api).map(([origem, total]) => <div key={origem}>
             <dt>{consultas[origem as keyof typeof consultas] ?? "Consultas"}</dt><dd>{numero.format(total)}</dd>
           </div>)}
           <dt>Recibo da etapa</dt><dd><code>{rodada.recibo}</code></dd>
+          {rodada.execucao_n8n && <><dt>Execução no n8n</dt><dd><code>{rodada.execucao_n8n}</code></dd></>}
         </dl>
       </details>)}
       {dados.publicacao && <p>Recibo comercial {dados.publicacao.state} · Revisão {dados.publicacao.version} · <code>{dados.publicacao.revision}</code></p>}

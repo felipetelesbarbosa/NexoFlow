@@ -14,7 +14,11 @@ class RoundSummary(BaseModel):
     ambiente: str
     origem: str
     publicado: bool
+    execucao_n8n: str | None = None
     estado: str | None = None
+    janela_inicio_belem: datetime | None = None
+    paginas_lidas: int | None = None
+    http_origem: int | None = None
     salas_lidas: int | None = None
     tickets_novos: int | None = None
     rejeitados: int | None = None

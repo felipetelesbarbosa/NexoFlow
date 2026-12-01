@@ -14,15 +14,17 @@ from pydantic import BaseModel, ConfigDict
 
 from order_history import HistoryQuery
 from pedido_utils import BUSINESS_TIMEZONE
-from weni_chats_client import WeniChatsClient
+from weni_chats_client import WeniChatsClient, WeniChatsError
 
 from .cloud_source_checks import receipt
 from .farma_read_probe import farmalider_client_from_worker
 from .hybrid_contract import HybridSummary, RoundSummary
 from .hybrid_reconciliation import (
     collect_chats,
+    connect,
     reconcile_history,
     reconcile_incremental,
+    save_receipt,
 )
 from .real_read_probe import weni_client_from_worker
 from .real_read_transport import (
@@ -83,11 +85,17 @@ def export_summary(path):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("PRAGMA query_only=ON")
         rows = db.execute(
-            """SELECT r.etapa, r.resumo FROM recibos r JOIN (
+            """SELECT r.etapa, r.resumo, (
+               SELECT n.execucao FROM recibos_n8n n WHERE n.recibo=r.id
+               ORDER BY n.rowid DESC LIMIT 1
+               ) FROM recibos r JOIN (
                SELECT max(rowid) AS ultima FROM recibos GROUP BY etapa
                ) u ON u.ultima=r.rowid"""
         )
-        rounds = {key: json.loads(value) for key, value in rows}
+        rounds = {
+            key: dict(json.loads(value), execucao_n8n=execution_id)
+            for key, value, execution_id in rows
+        }
         pending = db.execute(
             """SELECT count(*) FROM (
                 SELECT json_extract(resumo,'$.inicio'), json_extract(resumo,'$.fim'),
@@ -103,12 +111,60 @@ def export_summary(path):
     receipt(summary.model_dump(mode="json", exclude_none=True), REPORT)
 
 
+def read_chats_window(path, now, execution_id):
+    with closing(connect(path)) as db:
+        latest = db.execute(
+            """SELECT corte FROM recibos WHERE etapa='coleta'
+               AND json_extract(resumo,'$.estado') IS NOT 'parcial'
+               ORDER BY rowid DESC LIMIT 1"""
+        ).fetchone()
+        bootstrap = db.execute(
+            """SELECT json_extract(resumo,'$.janela_inicio_belem') FROM recibos
+               WHERE etapa='coleta' AND json_extract(resumo,'$.estado')='parcial'
+               ORDER BY rowid LIMIT 1"""
+        ).fetchone() if not latest else None
+    if latest:
+        first = datetime.fromisoformat(latest[0]) - timedelta(days=1)
+    elif bootstrap and bootstrap[0]:
+        first = datetime.fromisoformat(bootstrap[0])
+    else:
+        first = now - timedelta(days=2)
+    cutoff = min(now, first + timedelta(days=2))
+    source = None
+    status = None
+    try:
+        with chats_client() as source:
+            return collect_chats(path, source, first, cutoff, execution_id=execution_id)
+    except WeniChatsError as exc:
+        reason, status = exc.code, exc.status
+    except ProbePending:
+        reason = "WENI_CHATS_TRANSPORTE"
+    except (TypeError, ValueError):
+        reason = "WENI_CHATS_DADOS_INVALIDOS"
+    with closing(connect(path)) as db, db:
+        return save_receipt(
+            db, "coleta", cutoff,
+            {
+                "estado": "parcial",
+                "paginacao_completa": False,
+                "janela_inicio_belem": first.astimezone(BUSINESS_TIMEZONE).isoformat(),
+                "paginas_lidas": getattr(source, "pages_read", 0),
+                "consultas_api": {"chats_http": getattr(source, "requests_made", 0)},
+                "pendencias": {reason: 1},
+                "http_origem": status,
+            },
+            execution_id=execution_id,
+        )
+
+
 def create_app():
     require_scope()
     token = private_token("HUB_HIBRIDO_TRIGGER_FILE")
     if len(token) < 32:
         raise ProbePending("CREDENCIAL_INTERNA_INVALIDA")
     path = STATE / "conciliacao.sqlite3"
+    with closing(connect(path)):
+        pass
     app = FastAPI(
         title="FarmaLíder · Conciliação híbrida · Homologação",
         docs_url=None,
@@ -120,8 +176,13 @@ def create_app():
         if not compare_digest(value.encode(), ("Bearer " + token).encode()):
             raise HTTPException(401, "AUTENTICACAO_INVALIDA")
 
-    def run(phase, authorization, job):
+    def validate_execution_id(value):
+        if value and not (value.isascii() and value.isdecimal() and len(value) <= 20):
+            raise HTTPException(400, "EXECUCAO_N8N_INVALIDA")
+
+    def run(phase, authorization, execution_id, job):
         authenticate(authorization)
+        validate_execution_id(execution_id)
         with (STATE / (phase + ".lock")).open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -135,32 +196,19 @@ def create_app():
                 with (STATE / "resumo.lock").open("a") as export_lock:
                     fcntl.flock(export_lock, fcntl.LOCK_EX)
                     export_summary(path)
-                return result
+                return dict(result, execucao_n8n=execution_id or None)
             except Exception:
                 raise HTTPException(503, "CONFERENCIA_NAO_CONFIRMADA") from None
 
     @app.post("/v1/farma/hibrido/coleta", response_model=RoundSummary)
-    def read_chats(authorization: str = Header(default="")):
-        def read(now):
-            from .hybrid_reconciliation import connect
-
-            with closing(connect(path)) as db:
-                latest = db.execute(
-                    "SELECT corte FROM recibos WHERE etapa='coleta' ORDER BY rowid DESC LIMIT 1"
-                ).fetchone()
-            first = (
-                datetime.fromisoformat(latest[0]) - timedelta(days=1)
-                if latest
-                else now - timedelta(days=2)
-            )
-            cutoff = min(now, first + timedelta(days=2))
-            with chats_client() as source:
-                return collect_chats(path, source, first, cutoff)
-
-        return run("coleta", authorization, read)
+    def read_chats(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
+        return run(
+            "coleta", authorization, x_n8n_execution_id,
+            lambda now: read_chats_window(path, now, x_n8n_execution_id),
+        )
 
     @app.post("/v1/farma/hibrido/incremental", response_model=RoundSummary)
-    def incremental(authorization: str = Header(default="")):
+    def incremental(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
         def read(now):
             with (
                 weni_client_from_worker() as weni,
@@ -168,12 +216,12 @@ def create_app():
                     hybrid=True, cooldown=farm_cooldown
                 ) as farm,
             ):
-                return reconcile_incremental(path, weni, farm, now)
+                return reconcile_incremental(path, weni, farm, now, execution_id=x_n8n_execution_id)
 
-        return run("incremental", authorization, read)
+        return run("incremental", authorization, x_n8n_execution_id, read)
 
     @app.post("/v1/farma/hibrido/historico", response_model=RoundSummary)
-    def history(body: HistoryWindow, authorization: str = Header(default="")):
+    def history(body: HistoryWindow, authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
         authenticate(authorization)
         today = datetime.now(BUSINESS_TIMEZONE).date()
         if not 0 <= (body.fim - body.inicio).days <= 30 or body.fim >= today:
@@ -183,9 +231,24 @@ def create_app():
             query = HistoryQuery("FARMA", body.inicio.isoformat(), body.fim.isoformat())
             spool = STATE / f"historico-{query.key}-{body.geracao}.sqlite3"
             with farmalider_client_from_worker(cooldown=farm_cooldown) as farm:
-                return reconcile_history(path, spool, farm, query, now)
+                return reconcile_history(path, spool, farm, query, now, execution_id=x_n8n_execution_id)
 
-        return run("historico", authorization, read)
+        return run("historico", authorization, x_n8n_execution_id, read)
+
+    @app.get("/v1/farma/hibrido/recibos/{execucao_n8n}", response_model=list[RoundSummary])
+    def receipts_for_execution(execucao_n8n: str, authorization: str = Header(default="")):
+        authenticate(authorization)
+        validate_execution_id(execucao_n8n)
+        try:
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                rows = db.execute(
+                    """SELECT r.resumo FROM recibos_n8n n JOIN recibos r ON r.id=n.recibo
+                       WHERE n.execucao=? ORDER BY r.rowid""",
+                    (execucao_n8n,),
+                ).fetchall()
+        except sqlite3.Error:
+            raise HTTPException(503, "CONFERENCIA_NAO_CONFIRMADA") from None
+        return [dict(json.loads(value), execucao_n8n=execucao_n8n) for (value,) in rows]
 
     @app.get("/v1/farma/hibrido/openapi.json", include_in_schema=False)
     def schema(authorization: str = Header(default="")):

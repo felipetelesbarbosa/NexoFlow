@@ -1,9 +1,10 @@
-from contextlib import closing
-from datetime import datetime
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta
 from uuid import UUID
 
 import pytest
 import synthetic_settings
+from fastapi.testclient import TestClient
 from nexoflow_hub.history import SyntheticHistorySource
 from nexoflow_hub.hybrid_reconciliation import (
     collect_chats,
@@ -15,6 +16,7 @@ from nexoflow_hub.hybrid_reconciliation import (
 )
 
 from order_history import HistoryQuery
+from weni_chats_client import WeniChatsError
 
 NOW = datetime.fromisoformat("2026-11-29T14:00:00-03:00")
 START = datetime.fromisoformat("2026-11-27T00:00:00-03:00")
@@ -113,6 +115,85 @@ def test_retry_after_survives_a_new_historical_round(tmp_path, monkeypatch):
         hybrid_service.farm_cooldown()
 
 
+def test_chats_failure_reports_partial_and_keeps_checkpoint(tmp_path, monkeypatch):
+    from sys import modules
+
+    from nexoflow_hub import hybrid_service
+
+    monkeypatch.setitem(modules, "secrets_config", synthetic_settings)
+    monkeypatch.setattr(hybrid_service, "STATE", tmp_path)
+    summary = tmp_path / "resumo.json"
+    monkeypatch.setattr(hybrid_service, "REPORT", summary)
+    monkeypatch.setattr(hybrid_service, "require_scope", lambda: None)
+    token = "fixture" * 6
+    monkeypatch.setattr(hybrid_service, "private_token", lambda _: token)
+
+    class Clock(datetime):
+        at = NOW
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.at.astimezone(tz)
+
+    class Chats:
+        pages_read = 1
+        requests_made = 2
+        failure = True
+
+        def list_closed_rooms(self, **kwargs):
+            if self.failure:
+                raise WeniChatsError("cursor-e-contato-privados", code="WENI_CHATS_PAGINACAO_INVALIDA")
+            return []
+
+    source = Chats()
+
+    @contextmanager
+    def open_chats():
+        yield source
+
+    monkeypatch.setattr(hybrid_service, "datetime", Clock)
+    monkeypatch.setattr(hybrid_service, "chats_client", open_chats)
+    collection = "/v1/farma/hibrido/coleta"
+    lookup = "/v1/farma/hibrido/recibos/"
+    authorized = {"Authorization": "Bearer " + token}
+
+    def trigger(api, execution):
+        return api.post(collection, headers={**authorized, "X-N8N-Execution-Id": execution})
+
+    with TestClient(hybrid_service.create_app()) as api:
+        invalid = trigger(api, "conteudo-privado")
+        assert invalid.status_code == 400 and "conteudo-privado" not in invalid.text
+        result = trigger(api, "249")
+        assert result.status_code == 200
+        partial = result.json()
+        assert partial["estado"] == "parcial" and not partial["paginacao_completa"]
+        assert partial["execucao_n8n"] == "249" and partial["paginas_lidas"] == 1
+        assert partial["pendencias"] == {"WENI_CHATS_PAGINACAO_INVALIDA": 1}
+        assert "cursor-e-contato-privados" not in result.text + summary.read_text()
+        assert api.get(lookup + "249").status_code == 401
+
+        # Após dias sem confirmação, recomeça pelo primeiro recorte, sem avançar pelo erro.
+        Clock.at = NOW + timedelta(days=4)
+        source.failure = False
+        recovered = trigger(api, "250").json()
+        assert recovered["estado"] == "conferido" and recovered["paginacao_completa"]
+        assert recovered["janela_inicio_belem"] == partial["janela_inicio_belem"]
+        assert recovered["corte_belem"] == partial["corte_belem"]
+
+        source.failure = True
+        latest_partial = trigger(api, "251").json()
+        Clock.at += timedelta(days=1)
+        retried = trigger(api, "252").json()
+        assert retried["janela_inicio_belem"] == latest_partial["janela_inicio_belem"]
+        assert retried["corte_belem"] == latest_partial["corte_belem"]
+        assert api.get(lookup + "249", headers=authorized).json() == [partial]
+        assert api.get(lookup + "250", headers=authorized).json() == [recovered]
+
+    with closing(connect(tmp_path / "conciliacao.sqlite3")) as db:
+        assert db.execute("SELECT count(*) FROM tickets").fetchone()[0] == 0
+        assert "cursor-e-contato-privados" not in "\n".join(db.iterdump())
+
+
 @pytest.mark.parametrize("overlap", [False, True])
 def test_chats_and_incremental_do_not_duplicate(tmp_path, monkeypatch, overlap):
     from sys import modules
@@ -166,10 +247,10 @@ def test_paging_restart_and_update(tmp_path, error):
     with closing(connect(path)) as db:
         assert db.execute("SELECT count(*) FROM history_orders").fetchone()[0] == 0
     resumed = Source()
-    complete = reconcile_history(path, spool, resumed, query, NOW)
+    complete = reconcile_history(path, spool, resumed, query, NOW, execution_id="501")
     assert resumed.calls == [2]
     assert complete["pedidos_recuperados"] == 2 and complete["paginacao_completa"]
-    assert reconcile_history(path, spool, Source(), query, NOW) == complete
+    assert reconcile_history(path, spool, Source(), query, NOW, execution_id="502") == complete
     changed = Source()
     changed.cancel = True
     overlap = HistoryQuery("FARMA", "2026-11-27", "2026-11-28", 1)
@@ -178,6 +259,9 @@ def test_paging_restart_and_update(tmp_path, error):
     )
     assert updated["pedidos_atualizados"] == 2
     with closing(connect(path)) as db:
+        assert db.execute(
+            "SELECT execucao FROM recibos_n8n WHERE recibo=? ORDER BY execucao", (complete["recibo"],)
+        ).fetchall() == [("501",), ("502",)]
         assert (
             db.execute(
                 "SELECT count(*) FROM history_orders WHERE json_extract(record,'$.state')='cancelado'"

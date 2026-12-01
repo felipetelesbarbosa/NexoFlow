@@ -27,6 +27,12 @@
         "method": "POST",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {"name": "X-N8N-Execution-Id", "value": "={{ $execution.id }}"}
+          ]
+        },
         "options": {
           "timeout": 960000
         },

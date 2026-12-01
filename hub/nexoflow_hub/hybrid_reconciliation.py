@@ -24,6 +24,10 @@ CREATE INDEX IF NOT EXISTS tickets_dono ON tickets(dono);
 CREATE UNIQUE INDEX IF NOT EXISTS tickets_pedido ON tickets(pedido) WHERE pedido IS NOT NULL;
 CREATE TABLE IF NOT EXISTS recibos (
     id TEXT PRIMARY KEY, etapa TEXT NOT NULL, corte TEXT NOT NULL, resumo TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS recibos_n8n (
+    execucao TEXT NOT NULL, recibo TEXT NOT NULL REFERENCES recibos(id),
+    PRIMARY KEY(execucao, recibo));
+CREATE INDEX IF NOT EXISTS recibos_n8n_recibo ON recibos_n8n(recibo);
 CREATE TABLE IF NOT EXISTS historico_confirmado (
     janela TEXT PRIMARY KEY, resumo TEXT NOT NULL);
 """
@@ -36,7 +40,15 @@ def iso_stamp(value):
     return at.astimezone(UTC).isoformat()
 
 
-def save_receipt(db, phase, cutoff, report):
+def correlate_receipt(db, receipt, execution_id):
+    if execution_id:
+        db.execute(
+            "INSERT OR IGNORE INTO recibos_n8n(execucao,recibo) VALUES(?,?)",
+            (execution_id, receipt),
+        )
+
+
+def save_receipt(db, phase, cutoff, report, *, execution_id=None):
     result = {
         **report,
         "recibo": str(uuid4()),
@@ -50,6 +62,7 @@ def save_receipt(db, phase, cutoff, report):
         "INSERT INTO recibos VALUES(?,?,?,?)",
         (result["recibo"], phase, iso_stamp(cutoff.isoformat()), json.dumps(result)),
     )
+    correlate_receipt(db, result["recibo"], execution_id)
     return result
 
 
@@ -59,7 +72,7 @@ def connect(path):
     return db
 
 
-def collect_chats(path, source, start, cutoff):
+def collect_chats(path, source, start, cutoff, *, execution_id=None):
     from delivery_tickets import select_tickets
 
     rooms = source.list_closed_rooms(
@@ -97,11 +110,16 @@ def collect_chats(path, source, start, cutoff):
             "coleta",
             cutoff,
             {
+                "estado": "conferido",
+                "paginacao_completa": True,
+                "paginas_lidas": getattr(source, "pages_read", 0),
+                "janela_inicio_belem": start.astimezone(BUSINESS_TIMEZONE).isoformat(),
                 "salas_lidas": observed,
                 "consultas_api": {"chats_http": getattr(source, "requests_made", 0)},
                 "tickets_novos": db.total_changes - before,
                 "rejeitados": sum(rejected.values()),
             },
+            execution_id=execution_id,
         )
 
 
@@ -194,7 +212,7 @@ def read_order(farm, owner, cpf, cutoff):
     return record, "VALIDADO"
 
 
-def reconcile_incremental(path, weni, farm, cutoff, *, limit=100):
+def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=None):
     with closing(connect(path)) as db:
         rows = db.execute(
             """SELECT id,contato,abertura,encerramento FROM tickets
@@ -214,6 +232,7 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100):
                         "casos_ambiguos": 0,
                         "encaminhados_historico": 0,
                     },
+                    execution_id=execution_id,
                 )
         index, owners, conflicts = directory(farm.iter_clientes_segmento("FARMA"))
         contacts, latest = {}, {}
@@ -307,6 +326,7 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100):
                     },
                     "pendencias": dict(Counter(delayed.values())),
                 },
+                execution_id=execution_id,
             )
 
 
@@ -353,7 +373,7 @@ def review_pending_tickets(db, staged, query):
     return verified
 
 
-def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100):
+def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execution_id=None):
     with closing(connect(path)) as db, closing(sqlite3.connect(spool)) as staging:
         staged = HistoryStore(staging, "FARMA")
         canonical = HistoryStore(db, "FARMA")
@@ -361,7 +381,10 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100):
             "SELECT resumo FROM historico_confirmado WHERE janela=?", (str(spool.name),)
         ).fetchone()
         if last_receipt:
-            return json.loads(last_receipt[0])
+            previous = json.loads(last_receipt[0])
+            with db:
+                correlate_receipt(db, previous["recibo"], execution_id)
+            return previous
         # A página confirmada pertence à data civil; a observação oficial
         # da resposta valida emissões do pedido.
         try:
@@ -408,7 +431,7 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100):
         }
         if not complete:
             with db:
-                return save_receipt(db, "historico", cutoff, report)
+                return save_receipt(db, "historico", cutoff, report, execution_id=execution_id)
         recovered, changes = 0, Counter()
         try:
             with db:
@@ -482,7 +505,7 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100):
                     observacoes_antigas=changes["observacao_antiga"],
                     tickets_reconferidos=review_pending_tickets(db, staged, query),
                 )
-                receipt = save_receipt(db, "historico", cutoff, report)
+                receipt = save_receipt(db, "historico", cutoff, report, execution_id=execution_id)
                 db.execute(
                     "INSERT INTO historico_confirmado VALUES(?,?)",
                     (spool.name, json.dumps(receipt)),
@@ -493,4 +516,4 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100):
                 estado="parcial", paginacao_completa=False, pendencias={str(exc): 1}
             )
             with db:
-                return save_receipt(db, "historico", cutoff, report)
+                return save_receipt(db, "historico", cutoff, report, execution_id=execution_id)
