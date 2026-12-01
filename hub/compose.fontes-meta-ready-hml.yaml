@@ -1,0 +1,10 @@
+# Complemento manual para o serviço de fontes HML do PR #29.
+services:
+  farma-fontes-hml:
+    environment:
+      HUB_META_READY_UUID: ${FARMA_META_REFERENCIA_UUID:?revisao FARMA conferida}
+      HUB_META_READY_MANIFEST: ${FARMA_META_REFERENCIA_MANIFESTO:?manifesto da READY conferida}
+      HUB_META_READY_SHA256: ${FARMA_META_REFERENCIA_SHA256:?hash do arquivo exportado}
+    secrets: [meta_ready]
+secrets:
+  meta_ready: {file: '${FARMA_META_REFERENCIA_ARQUIVO:?extrato privado gerado em homologacao}'}

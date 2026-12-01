@@ -122,7 +122,8 @@ def probe_meta(client):
     }
 
 
-def meta_from_worker():
+@contextmanager
+def meta_client_from_worker():
     require_scope()
     from meta_ads_client import MetaAdsClient
     from meta_ads_settings import MetaSettings
@@ -142,9 +143,14 @@ def meta_from_worker():
         with MetaAdsClient(
             MetaSettings(token, version, (ACCOUNT,)), session=session, max_attempts=2
         ) as client:
-            return probe_meta(client)
+            yield client
     finally:
         session.close()
+
+
+def meta_from_worker():
+    with meta_client_from_worker() as client:
+        return probe_meta(client)
 
 
 @contextmanager

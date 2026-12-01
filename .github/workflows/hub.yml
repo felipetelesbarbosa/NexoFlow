@@ -25,6 +25,8 @@ jobs:
         run: |
           ruff check hub app/business_identity.py app/business_recompra.py app/publication_receipt.py
           pyright --project hub/pyrightconfig.json --pythonpath "$(which python)"
+      - name: Conferir piloto financeiro Linux com PostgreSQL isolado
+        run: python scripts/test_datastudio_postgres.py --piloto-financeiro-hub
       - name: Auditar dependências
         run: pip-audit -r hub/requirements.lock -r hub/central-requirements.lock
       - name: Build, PostgreSQL real, API, worker e reinício sem integrações comerciais
@@ -48,3 +50,18 @@ jobs:
       - run: npm test && npm run build
       - run: npx --no-install playwright install --with-deps chromium
       - run: npm run test:browser
+  compatibilidade-windows:
+    name: Contratos da FarmaLíder no Windows
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14'
+      - run: python -m pip --disable-pip-version-check install -r requirements.txt -r dependencias/requirements-webhook.txt
+      - name: Regressões de Anúncios, Recompra e Incremental
+        run: python -m unittest tests.test_meta_ads_native tests.test_meta_ads_attribution tests.test_noturno tests.test_noturno_recompra_integration tests.test_recompra_rollover

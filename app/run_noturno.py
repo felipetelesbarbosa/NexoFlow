@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import reservas_farma
+from ds_backend.contract import StorageError
 from network_session import session_scope
 from recompra import atomic_json, read_review
 from recompra_lock import execution_file_lock
@@ -45,7 +46,14 @@ def pending_publications():
 def run_step(
     arguments: list[str], *, root: Path, log: Path, full_sync: bool = False
 ) -> int:
+    from noturno_coord import noturno_windows
+
     env = dict(os.environ)
+    proof = None
+    if arguments[:1] == ["app/run_recompra.py"] and "--apply" in arguments:
+        proof = noturno_windows.get()
+        if proof is not None:
+            arguments = [*arguments, "--reserva-do-noturno"]
     # O modo escolhido prevalece sobre variáveis de cargas anteriores;
     # o Analytics final continua incremental mesmo na sequência completa.
     for name in ("FORCE_FULL_SYNC", "FULL_SYNC_QUARTER"):
@@ -59,13 +67,18 @@ def run_step(
             [sys.executable, *arguments],
             cwd=root,
             env=env,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if proof is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             encoding="utf-8",
             errors="replace",
         ) as process:
+            if proof is not None:
+                if process.stdin is None:
+                    raise RuntimeError("Pipe da reserva indisponível.")
+                with process.stdin as pipe:
+                    pipe.write(str(proof) + "\n")
             if process.stdout is None:
                 raise RuntimeError("Saída do processo indisponível.")
             for line in process.stdout:
@@ -265,10 +278,22 @@ def execute(root: Path = ROOT, *, runner=run_step, full: bool = False, reservas_
                 summary["reservas_farma_sha256"] = reservas.sha256
                 summary["contatos_reservados"] = len(reservas.contatos)
                 print(f"Reservas FARMA ativas: {len(reservas.contatos)} contatos; exclusões adiadas.", flush=True)
-            code = run_flow()
+            if segment() == "FARMA" and runner is run_step:
+                from noturno_coord import run_commercial
+
+                if not postgres:
+                    raise RuntimeError("NOTURNO_FARMA_REQUER_COORDENACAO_POSTGRES")
+                code = run_commercial(run_flow, summary)
+            else:
+                code = run_flow()
     except KeyboardInterrupt:
         code = 130
         print("[AVISO] Execução interrompida; confira os relatórios antes de retomar.")
+    except StorageError as exc:
+        if str(exc) == "DS_TRAVA_NOTURNO_EM_USO":
+            print("[AVISO] O Noturno já está reservado no PostgreSQL. Confira a execução anterior.", flush=True)
+        else:
+            print("[ERRO] A coordenação do Noturno no PostgreSQL precisa de conferência.", flush=True)
     except (OSError, RuntimeError) as exc:
         print(
             f"[ERRO] Rotina noturna interrompida ({type(exc).__name__}). Consulte os logs da etapa."

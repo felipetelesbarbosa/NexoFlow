@@ -141,6 +141,8 @@ def main():
                     "exec",
                     cid("postgres-hml"),
                     "pg_isready",
+                    "-h",
+                    "127.0.0.1",
                     "-U",
                     "hub_hml",
                     "-d",
@@ -170,25 +172,31 @@ def main():
                 command([*build, "."])
             command([*compose, "up", "-d", "postgres-hml"])
             wait(pg_ready, "postgresql_18_temporario")
-            ip = command(
-                [
-                    *docker,
-                    "inspect",
-                    "-f",
-                    "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
-                    cid("postgres-hml"),
-                ]
-            )
-            if not ip:
-                raise RuntimeError("ENDERECO_INTERNO_AUSENTE")
-            (secret_dir / "test_dsn").write_text(
-                dsn.replace("host=postgres-hml", "host=" + ip)
-            )
-            test_settings = Settings(
-                (secret_dir / "test_dsn").read_text(),
-                {s: (secret_dir / s.lower()).read_text() for s in ("FARMA", "PET")},
-            )
-            store = Store(test_settings)
+            def private_ip(service):
+                return command(
+                    [
+                        *docker,
+                        "inspect",
+                        "-f",
+                        "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                        cid(service),
+                    ]
+                )
+
+            def hub_store_at(address):
+                if not address:
+                    raise RuntimeError("ENDERECO_INTERNO_AUSENTE")
+                return Store(
+                    Settings(
+                        dsn.replace("host=postgres-hml", "host=" + address),
+                        {s: (secret_dir / s.lower()).read_text() for s in ("FARMA", "PET")},
+                    )
+                )
+
+            ip = private_ip("postgres-hml")
+            store = hub_store_at(ip)
+            test_settings = store.settings
+            (secret_dir / "test_dsn").write_text(test_settings.dsn)
             store.migrate()
             if args.pytest:
                 command(
@@ -228,6 +236,10 @@ def main():
                         "hub/tests/test_weni_events.py",
                         "hub/tests/test_weni_datalake.py",
                         "hub/tests/test_transfer_reconciliation.py",
+                        "hub/tests/test_cloud_source_checks.py",
+                        "hub/tests/test_history_queue.py",
+                        "hub/tests/test_meta_ready.py",
+                        "hub/tests/test_meta_commercial_replay.py",
                         "hub/tests/test_history.py",
                         *(["hub/tests/test_central.py"] if args.central else []),
                         "-q",
@@ -325,7 +337,9 @@ def main():
             assert len(store.checkpoints(crashed)) == 2
             command([*compose, "restart", "api", "worker", "postgres-hml"])
             wait(pg_ready, "postgresql_reiniciado")
-            wait(lambda: store.ready(), "schema_persistido")
+            ip = private_ip("postgres-hml")
+            store = hub_store_at(ip)
+            wait(store.ready, "schema_persistido")
             assert completed(first) and completed(crashed)
             assert completed(history_task, "PET")
             assert store.get("PET", history_task["id"])["resultado"]["received"] == 205
@@ -362,17 +376,6 @@ def main():
                         "central-web",
                     ]
                 )
-
-                def private_ip(service):
-                    return command(
-                        [
-                            *docker,
-                            "inspect",
-                            "-f",
-                            "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
-                            cid(service),
-                        ]
-                    )
 
                 central_smoke.verify(
                     web_ip=private_ip("central-web"),

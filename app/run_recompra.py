@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from requests import RequestException
 
+from ds_backend.client import configured
 from ds_backend.runtime import backend_session
 from runtime_profile import segment as active_segment
 from versioning import CURRENT_VERSION
@@ -115,6 +116,7 @@ def build_parser():
         default=FARMALIDER_MAX_WORKERS,
         help="consultas FarmaLíder simultâneas no dry-run; mantém o limitador global da API",
     )
+    parser.add_argument("--reserva-do-noturno", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--review-out", type=Path, default=None)
     parser.add_argument(
         "--require-review", type=Path, help="snapshot que foi revisado antes do apply"
@@ -122,15 +124,19 @@ def build_parser():
     return parser
 
 
-@backend_session("recompra")
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    from recompra_profiles import profile_for, profile_settings
+    from ds_backend.contract import StorageError
+
+    postgres = configured()
+    if args.reserva_do_noturno and not (args.apply and args.perfil == "FARMA"):
+        parser.error("A reserva do Noturno exige --apply no perfil FARMA.")
+    if postgres and args.perfil != active_segment():
+        raise StorageError("DS_PERFIL_DIVERGENTE")
+    from recompra_profiles import profile_for
 
     profile = profile_for(args.perfil)
-    state_path = profile.directory / "recompra_state.json"
-    audit_path = profile.directory / "recompra_audit.jsonl"
     if args.review_out is None:
         args.review_out = profile.directory / (
             "recompra_cancelados_review.json"
@@ -142,25 +148,11 @@ def main(argv=None):
     from recompra import (
         REVIEW_EXPIRED_EXIT_CODE,
         ReviewExpiredError,
-        diagnose_state,
         ensure_review_current,
-        finalize_review,
         now_local,
         read_review,
-        safe_error_frames,
     )
 
-    if args.diagnose_state:
-        try:
-            print(
-                json.dumps(
-                    diagnose_state(state_path, audit_path), ensure_ascii=False, indent=2
-                )
-            )
-            return 0
-        except (RuntimeError, OSError, ValueError) as exc:
-            print("[ERRO] " + str(exc))
-            return 1
     review = None
     if args.apply or args.check_review:
         try:
@@ -186,11 +178,53 @@ def main(argv=None):
                 )
             )
             return 1
-        if args.check_review:
+
+    def execute():
+        return _execute(argv, args=args, review=review)
+
+    if args.apply and args.perfil == "FARMA":
+        if not postgres:
+            print("[ERRO] RECOMPRA_FARMA_REQUER_COORDENACAO_POSTGRES")
+            return 1
+        from noturno_coord import run_commercial_recompra
+
+        try:
+            return run_commercial_recompra(execute, from_noturno=args.reserva_do_noturno)
+        except StorageError as exc:
+            print(f"[ERRO] Coordenação ou publicação da Recompra: {exc}.")
+            return 1
+    return execute()
+
+
+@backend_session("recompra")
+def _execute(argv, *, args, review):
+    from recompra import (
+        REVIEW_EXPIRED_EXIT_CODE,
+        ReviewExpiredError,
+        diagnose_state,
+        ensure_review_current,
+        finalize_review,
+        safe_error_frames,
+    )
+    from recompra_profiles import profile_for, profile_settings
+
+    profile = profile_for(args.perfil)
+    state_path = profile.directory / "recompra_state.json"
+    audit_path = profile.directory / "recompra_audit.jsonl"
+    if args.diagnose_state:
+        try:
             print(
-                "[OK] Integridade e dia da revisão conferidos: " + review["day"] + "."
+                json.dumps(
+                    diagnose_state(state_path, audit_path), ensure_ascii=False, indent=2
+                )
             )
             return 0
+        except (RuntimeError, OSError, ValueError) as exc:
+            print("[ERRO] " + str(exc))
+            return 1
+    if args.check_review:
+        print("[OK] Integridade e dia da revisão conferidos: " + review["day"] + ".")
+        return 0
     from proxy_config import configure_proxy
 
     configure_proxy()
@@ -211,7 +245,6 @@ def main(argv=None):
         load_state,
         make_review,
         now_local,
-        read_review,
         write_review,
     )
     from weni_client import WeniClient

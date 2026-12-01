@@ -307,6 +307,7 @@ class Store:
             "REDE_SIMULADA",
             "AUTENTICACAO_SIMULADA",
             "RESPOSTA_INCERTA",
+            "NOTURNO_COMERCIAL_EM_USO",
             "FONTE_ESSENCIAL_INCOMPLETA",
             "FALHA_INTERNA",
             "TENTATIVAS_ESGOTADAS",

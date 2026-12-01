@@ -351,7 +351,9 @@ def install_period_attribution(conn):
             d.registro->>'data' DESC LIMIT 1
         ) p ON true
       ), por_anuncio AS (
-        SELECT a.*, coalesce(a.evidence->>'cobertura'='conferida'
+        SELECT a.*, coalesce(jsonb_typeof(a.evidence->'pedidos')='array'
+           AND (a.evidence->>'inicio')::date<=inicio AND (a.evidence->>'fim')::date>=fim,false) cobre_intervalo,
+           coalesce(a.evidence->>'cobertura'='conferida'
            AND (a.evidence->>'inicio')::date<=inicio AND (a.evidence->>'fim')::date>=fim,false) completo,
            p.*
         FROM pacotes a CROSS JOIN LATERAL (
@@ -377,7 +379,8 @@ def install_period_attribution(conn):
         CASE WHEN sum(d)>0 OR bool_and(completo) THEN coalesce(sum(vd),0) END,
         CASE WHEN sum(t)>0 OR bool_and(completo) THEN sum(t) END,
         CASE WHEN sum(t)>0 OR bool_and(completo) THEN coalesce(sum(vt),0) END,
-        CASE WHEN sum(novos)>0 OR bool_and(completo AND incertos=0) THEN sum(novos) END,
+        CASE WHEN bool_and(cobre_intervalo AND incertos=0)
+          AND (sum(novos)>0 OR bool_and(completo)) THEN sum(novos) END,
         count(*) FILTER(WHERE NOT completo OR incertos>0)
       FROM por_anuncio a GROUP BY 1,2,3,4,5
     $fn$""")
