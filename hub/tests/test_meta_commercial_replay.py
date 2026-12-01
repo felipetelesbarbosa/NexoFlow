@@ -1,10 +1,13 @@
+import sys
 from datetime import date
 
 import pytest
+import synthetic_settings
 from nexoflow_hub.meta_commercial_replay import replay
 
 
-def test_replay_pins_closed_scope_and_reuses_coverage():
+def test_replay_pins_closed_scope_and_reuses_coverage(monkeypatch):
+    monkeypatch.setitem(sys.modules, "secrets_config", synthetic_settings)
     source = {
         "ambiente": "homologacao",
         "segmento": "FARMA",

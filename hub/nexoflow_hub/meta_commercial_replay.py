@@ -8,18 +8,18 @@ from datetime import date, datetime
 from pathlib import Path
 from uuid import UUID
 
-from farmalider_customers import CustomerDirectory
-from meta_ads_attribution import (
-    BELEM,
-    attach_period_evidence,
-    audit_conversations,
-    parse_conversations,
-)
-
 from .real_read_transport import ProbePending, require_scope
 
 
 def replay(source, first, last):
+    from farmalider_customers import CustomerDirectory
+    from meta_ads_attribution import (
+        BELEM,
+        attach_period_evidence,
+        audit_conversations,
+        parse_conversations,
+    )
+
     cutoff = datetime.fromisoformat(source["corte"])
     revision = str(UUID(source["revisao_ready_hml"]))
     if (
