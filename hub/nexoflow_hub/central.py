@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import __version__, access_management, metricas
 from .api_observability import read_consumption
 from .contracts import noturno_stages
+from .hybrid_contract import HybridSummary, PublicationSummary
 from .infrastructure import read_infrastructure
 
 SEGMENTS = {"FARMA", "PET"}
@@ -128,6 +129,7 @@ class CentralSettings:
     super_admin: str | None = field(default=None, repr=False)
     metrics_dsn: str | None = field(default=None, repr=False)
     metrics_readers_file: Path | None = None
+    hybrid_reports: Path | None = None
 
     def __post_init__(self):
         if not re.fullmatch(
@@ -188,6 +190,7 @@ class CentralSettings:
             if (metrics_file := os.getenv("CENTRAL_METRICAS_DSN_FILE"))
             else None,
             Path(readers) if (readers := os.getenv("CENTRAL_METRICAS_LEITORES_FILE")) else None,
+            Path(value) if (value := os.getenv("CENTRAL_HIBRIDO_DIR")) else None,
         )
 
 
@@ -720,6 +723,39 @@ def create_app(settings: CentralSettings | None = None):
             raise HTTPException(503, "LEITURA_CENTRAL_INDISPONIVEL") from None
         finally:
             slots.release()
+
+    @app.get(
+        "/api/central/v1/conciliacao-farma",
+        tags=["Operação"],
+        summary="Consultar recibos e cobertura da conciliação FarmaLíder",
+        response_model=HybridSummary,
+        responses={**access_errors},
+    )
+    def hybrid_summary(
+        request: Request,
+        ambiente: Environment = "homologacao",
+        identity: Operator = hub_access,
+    ):
+        _, allowed = destination(request, identity, ambiente)
+        if "FARMA" not in allowed:
+            raise HTTPException(403, "SEGMENTO_NAO_AUTORIZADO")
+        if not config.hybrid_reports:
+            return HybridSummary()
+        path = config.hybrid_reports / ambiente
+        try:
+            summary = HybridSummary.model_validate_json((path / "resumo.json").read_bytes())
+            if any(
+                item.ambiente != ambiente or item.origem not in {"hub", "windows"}
+                for item in summary.rodadas.values()
+            ):
+                raise ValueError("AMBIENTE_DIVERGENTE")
+            if (publication := path / "publicacao.json").is_file():
+                summary.publicacao = PublicationSummary.model_validate_json(publication.read_bytes())
+            return summary
+        except FileNotFoundError:
+            return HybridSummary()
+        except (ValueError, OSError):
+            raise HTTPException(503, "CONFERENCIA_INDISPONIVEL") from None
 
     @app.get(
         "/api/central/v1/resumo",

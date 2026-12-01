@@ -87,6 +87,8 @@ class AdsRow(BaseModel):
     roas: Decimal | None
     cac_centavos: int | None
     cobertura_parcial: bool
+    novos_clientes_historicos: int | None = None
+    cac_historico_centavos: int | None = None
 
 
 class AdsReport(BaseModel):
@@ -99,6 +101,7 @@ class AdsReport(BaseModel):
     totais: list[AdsRow]
     anuncios: list[AdsRow]
     anuncios_limitados: bool
+    cac_historico_disponivel: bool = False
 
 
 class AdOrder(BaseModel):
@@ -314,6 +317,42 @@ def _ads_row(row) -> AdsRow:
     )
 
 
+def _attach_historical_cac(db, first, last, totals):
+    # Protege leitores anteriores ao instalador. O resumo financeiro permanece
+    # baseado no pacote legado e na READY fixada pela transação principal.
+    exists = db.execute(
+        """SELECT has_function_privilege(current_user,
+                   to_regprocedure('farma.ds_aquisicao_historica_v1(date,date,boolean)'),
+                   'EXECUTE') AS presente"""
+    ).fetchone()
+    if not exists or not exists["presente"]:
+        return False
+    rows = db.execute(
+        """SELECT a.conta_id, a.moeda, a.fuso, a.politica_atribuicao,
+                  a.primeiros, m.investimento_comprovado
+           FROM farma.ds_aquisicao_historica_v1(%s,%s,true) a
+           JOIN farma.ds_veiculacao_meta_v4(%s,%s,true) m
+           USING (conta_id, moeda, fuso, politica_atribuicao)""",
+        (first, last, first, last),
+    ).fetchall()
+    observed = {
+        (r["conta_id"], r["moeda"], r["fuso"], r["politica_atribuicao"]): r for r in rows
+    }
+    for total in totals:
+        row = observed.get((total.conta, total.moeda, total.fuso, total.atribuicao))
+        if row is None or row["primeiros"] is None:
+            continue
+        total.novos_clientes_historicos = integer(row["primeiros"])
+        if row["moeda"] == "BRL" and row["investimento_comprovado"] is not None and row["primeiros"]:
+            total.cac_historico_centavos = integer(
+                (row["investimento_comprovado"] / row["primeiros"]).quantize(
+                    Decimal(".01"), rounding=ROUND_HALF_UP
+                ),
+                100,
+            )
+    return True
+
+
 def read_ads(
     dsn: str, start: date, end: date, expected: UUID | None = None
 ) -> AdsReport:
@@ -323,9 +362,11 @@ def read_ads(
         if limited:
             raise SourceUnavailable
         ads, ads_limited = _ads_rows(db, start, end, False, 100) if totals else ([], False)
+        historical_cac = _attach_historical_cac(db, start, end, totals) if totals else False
     return AdsReport(
         revisao=revision["revisao"], versao=revision["versao"], inicio=start, fim=end,
         totais=totals, anuncios=ads, anuncios_limitados=ads_limited,
+        cac_historico_disponivel=historical_cac,
     )
 
 

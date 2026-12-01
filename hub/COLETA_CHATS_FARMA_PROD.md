@@ -1,0 +1,10 @@
+# Coleta de atendimentos da FarmaLíder em produção
+
+A execução n8n #1755 validou a paginação em homologação com duas páginas, 102 tickets e o recibo `dae863c5-ba62-41b0-abf0-d07aa6a0e376`. O serviço `farma-chats-prod` usa a mesma leitura HTTPS da Weni. Em produção, o processo grava os tickets e recibos apenas no volume `nexoflow-farma-chats-prod`. O workflow de produção tem disparo manual.
+
+1. Construa a imagem de `hub/Dockerfile` a partir do SHA aprovado e indique a tag imutável ou o digest em `FARMA_CHATS_PROD_IMAGE`. Use o arquivo `hub/compose.coleta-chats-farma-prod.yaml` em um projeto Compose dedicado. Configure `FARMA_CHATS_PROD_N8N_REDE` com a rede privada do n8n e `FARMA_CHATS_PROD_FONTES_REDE` com a rede privada do proxy `farma-fontes-egress` de produção. Confirme no proxy a saída HTTPS para `chats-engine.weni.ai:443` e a rota `GET /v2/external/rooms_metrics/`.
+2. Configure `FARMA_CHATS_PROD_WENI_FILE` com a credencial de leitura do Chats da FarmaLíder e `FARMA_CHATS_PROD_N8N_FILE` com um token interno exclusivo desse coletor, com pelo menos 32 caracteres. Os arquivos privados precisam ser legíveis no contêiner pelo UID `10001`. Inicie apenas o serviço `farma-chats-prod` do Compose dedicado.
+3. Importe `hub/n8n/coleta-chats-farma-prod.json` como um workflow separado. Vincule a credencial HTTP Header Auth de produção com o cabeçalho `Authorization: Bearer <token>` e preserve o cabeçalho `X-N8N-Execution-Id` com `$execution.id`. Execute uma vez pelo disparo manual. A primeira coleta usa uma janela de até dois dias antes do disparo.
+4. Na rede privada, consulte `GET /v1/farma/hibrido/recibos/{execucao_n8n}` no coletor de produção com a mesma credencial. Confirme o ID do n8n, o UUID do recibo, `ambiente=producao`, `estado=conferido` e `paginacao_completa=true`. Registre as contagens de páginas e tickets. Se a leitura terminar parcial, conserve o recibo e a fila para diagnóstico.
+
+Para interromper o piloto, pare `farma-chats-prod` no projeto Compose dedicado e preserve o volume para auditoria e retomada.

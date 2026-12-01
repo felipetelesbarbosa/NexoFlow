@@ -340,3 +340,38 @@ def test_failed_precommit_reconciliation_preserves_ready(
     assert len(series.info()["pending"]) == 1
     assert financial.publish_series([first, second], series)["recibo"]["version"] == 2
     assert not series.info()["pending"]
+
+
+@pytest.mark.skipif(not DSN, reason="PostgreSQL descartável obrigatório")
+def test_hybrid_ready_requires_complete_history_and_preserves_receipt_on_retry(
+    store,  # noqa: F811
+    pilot,
+    tmp_path,
+):
+    from hub.nexoflow_hub.financial_pilot import HYBRID_MARKER, publish_hybrid
+    from hub.nexoflow_hub.hybrid_reconciliation import reconcile_history
+
+    class Source(SyntheticHistorySource):
+        def metrics_snapshot(self):
+            return {"total_requests": 1}
+
+    with store.connect() as db:
+        db.execute(
+            sql.SQL("COMMENT ON DATABASE nexoflow_datastudio_homologacao IS {}").format(
+                sql.Literal(HYBRID_MARKER)
+            )
+        )
+    publisher = PilotStore(pilot.dsn, hybrid=True)
+    query = HistoryQuery("FARMA", "2026-11-27", "2026-11-27", 1)
+    source = Source(2)
+    path, spool = tmp_path / "hibrido.sqlite3", tmp_path / "lote.sqlite3"
+    reconcile_history(path, spool, source, query, query.end_at, max_pages=1)
+    with pytest.raises(StorageError, match="DS_HISTORICO_HIBRIDO_INCOMPLETO"):
+        publish_hybrid(path, publisher)
+    assert not publisher.info()["version"]
+    completion = reconcile_history(path, spool, source, query, query.end_at)
+    assert completion["pedidos_recuperados"] == 2
+    first = publish_hybrid(path, publisher)
+    assert first["totais_do_recorte"]["faturamento_centavos"] == 16000
+    assert first["recibo"] == publish_hybrid(path, publisher)["recibo"]
+    assert not publisher.info()["pending"]

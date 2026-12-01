@@ -136,7 +136,7 @@ def _directory_items(response, deadline):
 
 
 @contextmanager
-def farmalider_client_from_worker(*, production=False, cooldown=None):
+def farmalider_client_from_worker(*, production=False, cooldown=None, hybrid=False):
     """Reutiliza cliente Windows, fixando a rota externa sem fallback corporativo."""
     require_scope(production=production)
     token = private_token("HUB_FARMALIDER_TOKEN_FILE")
@@ -163,6 +163,7 @@ def farmalider_client_from_worker(*, production=False, cooldown=None):
                     p in {PREFIX + "clientes/FARMA", PREFIX + "pedidos/farma"}
                     or re.fullmatch(re.escape(PREFIX) + r"pedido/[0-9]{1,10}", p)
                     is not None
+                    or (hybrid and re.fullmatch(re.escape(PREFIX) + r"cliente/cpf/[0-9]{11}", p) is not None)
                 ),
                 proxy_var="HUB_SOURCE_PROXY_URL",
                 proxy_expected="http://farma-fontes-egress:3128",
@@ -189,6 +190,17 @@ def farmalider_client_from_worker(*, production=False, cooldown=None):
                     error.http = response.status_code
                     raise error
                 yield from _directory_items(response, monotonic() + 360)
+
+        def read_latest_for_hybrid(self, cpf):
+            if not hybrid or production:
+                raise ProbePending("ESCOPO_FARMA_HML_OBRIGATORIO")
+            # O endpoint bruto evita o cache global de últimos pedidos e a
+            # auditoria nominal do CLI Windows. A identidade é conferida pelo chamador.
+            return self._request_json(
+                self._delivery_path(f"cliente/cpf/{cpf}"),
+                allow_not_found=True,
+                allow_customer_list=True,
+            )
 
         def _request_route(self, path):
             return EXTERNAL + path, {}

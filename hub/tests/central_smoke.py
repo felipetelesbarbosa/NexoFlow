@@ -142,6 +142,12 @@ def verify(*, web_ip, api_ip, pg_ip, secret_dir, key, farma_id, pet_id, wait):
             assert "text/html" not in asset.headers.get("content-type", "")
         assert client.get(web + SUMMARY).status_code == 401
         assert client.get(web + INFRASTRUCTURE).status_code == 401
+        hybrid = web + "/api/central/v1/conciliacao-farma"
+        assert client.get(hybrid).status_code == 401
+        response = client.get(hybrid, headers=farma)
+        assert response.status_code == 200, response.status_code
+        assert response.json()["rodadas"] == {}
+        assert client.get(hybrid, headers=pet).status_code == 403
         assert client.get(web + OPENAPI).status_code == 401
         assert client.get(web + ACCOUNT).status_code == 401
         host = "central.nexoflowhub.com.br"

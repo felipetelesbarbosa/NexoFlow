@@ -1,0 +1,10 @@
+services:
+  central-api:
+    environment:
+      CENTRAL_HIBRIDO_DIR: /run/conciliacao
+    volumes:
+      - resumo:/run/conciliacao/homologacao:ro
+volumes:
+  resumo:
+    external: true
+    name: ${FARMA_HIBRIDO_RESUMO_VOLUME:?volume agregado da candidata FARMA HML}
