@@ -1,0 +1,104 @@
+{
+  "name": "FarmaLíder · Conferir Analytics · Produção",
+  "active": false,
+  "nodes": [
+    {
+      "name": "Conferir agora",
+      "id": "manual",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Conferir histórico do Analytics",
+      "id": "consulta",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "url": "http://farma-fontes-prod:8000/v1/farma/analytics/horario",
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 960000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Execution-Id",
+              "value": "={{ $execution.id }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "VINCULAR_ANALYTICS_PROD",
+          "name": "FarmaLíder analytics PROD"
+        }
+      }
+    },
+    {
+      "name": "A cada hora",
+      "id": "agenda",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "35 * * * *"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Conferir agora": {
+      "main": [
+        [
+          {
+            "node": "Conferir histórico do Analytics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A cada hora": {
+      "main": [
+        [
+          {
+            "node": "Conferir histórico do Analytics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "America/Belem",
+    "executionOrder": "v1",
+    "executionTimeout": 1020,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  },
+  "pinData": {}
+}

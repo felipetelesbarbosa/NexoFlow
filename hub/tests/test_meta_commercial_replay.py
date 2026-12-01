@@ -63,3 +63,32 @@ def test_replay_pins_closed_scope_and_reuses_coverage(monkeypatch):
     source["ambiente"] = "producao"
     with pytest.raises(ValueError, match="RECORTE_META_DIVERGENTE"):
         replay(source, start, end)
+
+
+def test_commercial_acceptance_requires_media_coverage_and_historical_cac(monkeypatch):
+    from nexoflow_hub import meta_commercial_replay
+    from nexoflow_hub.real_read_transport import ProbePending
+
+    revision = "728ad93c-2333-4a59-bc03-1ebfa47755a4"
+    start, end = date(2026, 11, 1), date(2026, 11, 24)
+    manifest = "b" * 64
+    indicators = {
+        "status": "conferida", "pedidos_atribuidos_no_periodo": 3,
+        "receita_atribuida_anuncios_com_investimento": "125.70", "investimento_brl": "100.00",
+        "novos_clientes_historicos_comprovados": 3, "cac_novos_clientes_historicos": "33.33333",
+    }
+    report = {"revisao_de_referencia": revision, "indicadores": indicators, "pacotes_no_recorte": 2}
+    reference = {
+        "ambiente": "homologacao", "segmento": "FARMA", "inicio": start.isoformat(), "fim": end.isoformat(),
+        "manifesto": manifest, "recibo": {"revision": revision, "version": 20, "state": "READY", "manifest_hash": manifest},
+        "indicadores": indicators | {"cac_novos_clientes_historicos": "33.33"},
+    }
+    monkeypatch.setattr(meta_commercial_replay, "replay", lambda *_: report)
+    validate = meta_commercial_replay.validate_commercial_replay
+    assert validate({}, reference, start, end)["atribuicao_farma_confirmada"]
+    indicators["novos_clientes_historicos_comprovados"] = None
+    indicators["cac_novos_clientes_historicos"] = None
+    reference["indicadores"].update(novos_clientes_historicos_comprovados=None, cac_novos_clientes_historicos=None)
+    assert validate({}, reference, start, end)["estado"] == "parcial"
+    with pytest.raises(ProbePending, match="REFERENCIA_COMERCIAL_META_DIVERGENTE"):
+        validate({}, reference | {"manifesto": "c" * 64}, start, end)

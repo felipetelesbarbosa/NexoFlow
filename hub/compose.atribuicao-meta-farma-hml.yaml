@@ -1,0 +1,10 @@
+services:
+  farma-fontes-hml:
+    environment:
+      HUB_META_CAPTURA_COMERCIAL_SHA256: ${FARMA_META_HML_CAPTURA_SHA256:?SHA-256 da captura privada}
+      HUB_META_REFERENCIA_COMERCIAL_SHA256: ${FARMA_META_HML_REFERENCIA_SHA256:?SHA-256 do controle da READY}
+    secrets: [meta_captura_comercial, meta_referencia_comercial]
+
+secrets:
+  meta_captura_comercial: {file: '${FARMA_META_HML_CAPTURA_FILE:?captura comercial da mesma READY FARMA}'}
+  meta_referencia_comercial: {file: '${FARMA_META_HML_REFERENCIA_FILE:?controle agregado da READY FARMA}'}

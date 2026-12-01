@@ -35,10 +35,23 @@
           "name": "FarmaLíder coleta Chats PROD"
         }
       }
+    },
+    {
+      "name": "A cada 15 minutos",
+      "id": "agenda",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 200],
+      "parameters": {
+        "rule": {"interval": [{"field": "cronExpression", "expression": "*/15 * * * *"}]}
+      }
     }
   ],
   "connections": {
     "Coleta manual": {
+      "main": [[{"node": "Coletar atendimentos", "type": "main", "index": 0}]]
+    },
+    "A cada 15 minutos": {
       "main": [[{"node": "Coletar atendimentos", "type": "main", "index": 0}]]
     }
   },
