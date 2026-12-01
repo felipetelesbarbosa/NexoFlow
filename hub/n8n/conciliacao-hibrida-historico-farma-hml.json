@@ -1,0 +1,67 @@
+{
+  "name": "FarmaLíder · Conferir histórico paginado · Homologação",
+  "active": false,
+  "nodes": [
+    {
+      "name": "Conferir agora",
+      "id": "manual",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Conferir histórico do Analytics",
+      "id": "consulta",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "url": "http://farma-hibrido-hml:8000/v1/farma/hibrido/historico",
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 960000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"inicio\": \"2026-11-26\", \"fim\": \"2026-11-27\", \"geracao\": \"00000000-0000-0000-0000-000000000000\"}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "VINCULAR_HIBRIDO_HML",
+          "name": "FarmaLíder conciliação HML"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Conferir agora": {
+      "main": [
+        [
+          {
+            "node": "Conferir histórico do Analytics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "America/Belem",
+    "executionOrder": "v1",
+    "executionTimeout": 1020,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  },
+  "pinData": {}
+}

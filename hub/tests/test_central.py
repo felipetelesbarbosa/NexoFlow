@@ -1048,3 +1048,42 @@ def test_upgrade_two_role_registry_preserves_rows_and_constraints(tmp_path):
         with pytest.raises(sqlite3.IntegrityError):
             db.execute("INSERT INTO central_roles VALUES ('not-allowed','super_admin')")
     assert central.access_management.assigned_role(path, "new") == "convidado_metricas"
+
+
+def test_hybrid_receipts_only_for_farma(setup, signing_key, tmp_path):
+    from dataclasses import replace
+
+    config, _ = setup
+    base = tmp_path / "relatorios"
+    folder = base / "homologacao"
+    folder.mkdir(parents=True)
+    (folder / "resumo.json").write_text(
+        json.dumps(
+            {
+                "rodadas": {
+                    "incremental": {
+                        "recibo": "00000000-0000-4000-8000-000000000001",
+                        "etapa": "incremental",
+                        "corte_belem": "2026-11-28T22:00:00-03:00",
+                        "origem": "hub",
+                        "ambiente": "homologacao",
+                        "publicado": False,
+                        "pedidos_conciliados": 1,
+                    },
+                },
+                "janelas_pendentes": 2,
+            }
+        )
+    )
+    url = "/api/central/v1/conciliacao-farma"
+    with TestClient(central.create_app(replace(config, hybrid_reports=base))) as client:
+        assert client.get(url).status_code == 401
+        assert (
+            client.get(
+                url, headers=assertion(token(signing_key, sub="operador-p"))
+            ).status_code
+            == 403
+        )
+        report = client.get(url, headers=assertion(token(signing_key)))
+        assert report.status_code == 200
+        assert report.json()["rodadas"]["incremental"]["pedidos_conciliados"] == 1

@@ -14,7 +14,7 @@ COPY --chown=10001:10001 app /opt/nexoflow/app
 COPY --chown=10001:10001 integrations/datastudio /opt/nexoflow/integrations/datastudio
 COPY --chown=10001:10001 VERSION /opt/nexoflow/VERSION
 COPY --chown=10001:10001 hub/synthetic_settings.py /opt/nexoflow/secrets_config.py
-RUN install -d -o 10001 -g 10001 /var/lib/nexoflow-noturno-teste /var/lib/nexoflow-weni-datalake /var/lib/nexoflow-fontes-farma
+RUN install -d -o 10001 -g 10001 /var/lib/nexoflow-noturno-teste /var/lib/nexoflow-weni-datalake /var/lib/nexoflow-fontes-farma /var/lib/nexoflow-hibrido /var/lib/nexoflow-hibrido-resumo
 ARG NEXOFLOW_SOURCE_SHA=checkout-local
 LABEL org.opencontainers.image.revision=$NEXOFLOW_SOURCE_SHA
 ENV NEXOFLOW_SOURCE_SHA=$NEXOFLOW_SOURCE_SHA

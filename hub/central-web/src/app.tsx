@@ -59,6 +59,7 @@ import {
   isSegmento,
 } from "./resumo";
 import type { Ambiente, Estado, Evento, Resumo, Segmento, Tarefa } from "./resumo";
+import { ConciliacaoFarma } from "./conciliacao-farma";
 import { ApiConsumption } from "./consumo";
 import { Infrastructure } from "./infraestrutura";
 import { AceitarConvite, GerenciarUsuarios } from "./usuarios";
@@ -616,7 +617,10 @@ function App() {
             </>
           )}
           {!busy && data && page === "execucoes" && (
-            <TaskBrowser key={dias} rows={data.tarefas} onOpen={setDetail} />
+            <>
+              {resumo?.segmento === "FARMA" && <ConciliacaoFarma key={request.ambiente} ambiente={request.ambiente} />}
+              <TaskBrowser key={dias} rows={data.tarefas} onOpen={setDetail} />
+            </>
           )}
           {!busy && data && page === "eventos" && (
             <EventBrowser key={dias} rows={data.eventos} />

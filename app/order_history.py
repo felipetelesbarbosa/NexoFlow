@@ -507,6 +507,29 @@ class IdentityIndex:
             return matches[0], "NOME_E_CANAL_CONFIRMADOS"
         return "", "AMBIGUO" if matches else "IDENTIDADE_NAO_COMPROVADA"
 
+    def match_commercial(self, customer):
+        """CPF único ou, na sua ausência, nome completo e canal oficial."""
+        cpf = _cpf(customer.get("cpf"))
+        if cpf_checksum_valid(cpf):
+            candidates = self.by_cpf.get(cpf, {})
+            if len(candidates) == 1:
+                return next(iter(candidates)), "CPF_VALIDO_UNICO"
+            return "", "AMBIGUO" if candidates else "IDENTIDADE_NAO_COMPROVADA"
+        name = _name(customer.get("nome"))
+        if len(name.split()) < 2:
+            return "", "IDENTIDADE_NAO_COMPROVADA"
+        phones = {_phone(value) for value in customer.get("telefones", ())} - {""}
+        email = str(customer.get("email") or "").strip().casefold()
+        candidates = {}
+        for phone in phones:
+            candidates.update(self.by_phone.get(phone, {}))
+        if "@" in email:
+            candidates.update(self.by_email.get(email, {}))
+        matches = [uid for uid, candidate, *_ in candidates.values() if candidate == name]
+        if len(matches) == 1:
+            return matches[0], "NOME_E_CANAL_CONFIRMADOS"
+        return "", "AMBIGUO" if matches else "IDENTIDADE_NAO_COMPROVADA"
+
     def _match_transfer(self, customer, cpf):
         valid_cpf = cpf_checksum_valid(cpf)
         candidates = self.by_cpf.get(cpf, {}) if valid_cpf else {}

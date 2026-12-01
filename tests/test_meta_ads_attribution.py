@@ -293,6 +293,15 @@ class ConversationAuditTests(unittest.TestCase):
         self.assertNotIn("pedido_id", evidence["a"][0])
         self.assertEqual(narrow["clientes_com_primeira_compra_atribuida_comprovada"], 1)
         self.assertEqual(narrow["cac_sobre_clientes_comprovados"], "100")
+        self.assertEqual(narrow["novos_clientes_historicos_comprovados"], 0)
+        self.assertIsNone(narrow["cac_novos_clientes_historicos"])
+        incomplete = self.run_audit(history[1:], orders[1:], start=2)
+        self.assertIsNone(incomplete["cac_novos_clientes_historicos"])
+        self.coverage[0]["inicio"] = "2020-01-01"
+        complete = self.run_audit(history[1:], orders[1:], start=2)
+        self.assertEqual(complete["novos_clientes_historicos_comprovados"], 1)
+        self.assertEqual(complete["cac_novos_clientes_historicos"], "100")
+
 
     def test_official_directory_can_confirm_identity_without_a_prior_purchase(self):
         from farmalider_customers import CustomerDirectory

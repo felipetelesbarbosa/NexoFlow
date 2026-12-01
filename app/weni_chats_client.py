@@ -40,6 +40,7 @@ class WeniChatsClient:
             ) from None
         self.endpoint = base_url.rstrip("/") + "/v2/external/rooms_metrics/"
         self.session = requests.Session()
+        self.requests_made = 0
         self.session.headers.update(
             {
                 "Authorization": "Bearer " + token.strip(),
@@ -62,6 +63,7 @@ class WeniChatsClient:
             )
         for attempt in range(4):
             try:
+                self.requests_made += 1
                 response = self.session.get(
                     url, params=params, timeout=(10, 60), allow_redirects=False
                 )
@@ -108,19 +110,28 @@ class WeniChatsClient:
         except ValueError:
             return 0
 
-    def list_closed_rooms(self, *, cutoff: datetime):
+    def list_closed_rooms(
+        self, *, cutoff: datetime, start: datetime | None = None,
+        tag: str | None = None, max_pages: int | None = None,
+    ):
         url = self.endpoint
         params = {
             "page_size": 100,
             "is_active": "false",
             "created_on__lte": cutoff.isoformat(),
         }
+        if start is not None:
+            params.update(ended_at__gte=start.isoformat(), ended_at__lt=cutoff.isoformat())
+        if tag is not None:
+            params["tag_name"] = tag
         rooms, seen_pages, seen_rooms = [], set(), set()
         while url:
             if url in seen_pages:
                 raise WeniChatsError(
                     "A paginação do Weni Chats repetiu uma página; a leitura foi interrompida."
                 )
+            if max_pages is not None and len(seen_pages) >= max_pages:
+                raise WeniChatsError("Limite de páginas da coleta atingido.")
             seen_pages.add(url)
             payload = self._page(url, params)
             params = None

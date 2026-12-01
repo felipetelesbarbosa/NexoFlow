@@ -744,6 +744,27 @@ def audit_conversations(
         candidates = [p for p in in_period if p.at == first]
         if len(candidates) == 1 and candidates[0] in metric_purchases:
             first_buyers.add(owner)
+    # A medida de aquisição histórica distingue clientes recorrentes mesmo
+    # quando a compra anterior ocorreu antes do período escolhido no painel.
+    historical_first = {}
+    for owner in {p.owner for p in metric_purchases}:
+        ordered = sorted(purchases[owner], key=lambda p: p.at)
+        first = ordered[0]
+        same_time = sum(p.at == first.at for p in ordered)
+        if first not in metric_purchases and same_time == 1:
+            historical_first[owner] = False
+        elif (
+            same_time == 1 and not any(
+                day is None or day <= first.at.astimezone(BELEM).date()
+                for day in unresolved[owner]
+            ) and any(
+                a <= datetime.combine(HISTORY_START, time.min, BELEM)
+                and first.at <= b for a, b in intervals
+            )
+        ):
+            historical_first[owner] = True
+        else:
+            historical_first[owner] = None
     complete_cac = any(
         a <= period_begin and min(clock, period_end) <= b for a, b in intervals
     )
@@ -753,6 +774,12 @@ def audit_conversations(
         and complete == sum(states.values())
         and len(meta) == len(media)
         and sum(meta) == sum(states.values())
+    )
+    historical_buyers = (
+        sum(value is True for value in historical_first.values())
+        if (historical_first or audited_completely)
+        and all(value is not None for value in historical_first.values())
+        else None
     )
     metric_order_count = len(metric_purchases)
     return dict(
@@ -796,6 +823,10 @@ def audit_conversations(
         else None,
         clientes_com_primeira_compra_atribuida_comprovada=len(first_buyers)
         if complete_cac
+        else None,
+        novos_clientes_historicos_comprovados=historical_buyers,
+        cac_novos_clientes_historicos=str(spend / historical_buyers)
+        if spend is not None and historical_buyers
         else None,
         cac_sobre_clientes_comprovados=str(spend / len(first_buyers))
         if spend and first_buyers and complete_cac

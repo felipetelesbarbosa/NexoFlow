@@ -1,0 +1,58 @@
+services:
+  farma-hibrido-hml:
+    image: ${FARMA_HIBRIDO_IMAGE:?imagem candidata conferida}
+    command: [python, -m, uvicorn, 'nexoflow_hub.hybrid_service:create_app', --factory, --host, '0.0.0.0', --port, '8000', --no-access-log]
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    mem_limit: 512m
+    tmpfs: ['/tmp:size=32m,mode=1777']
+    environment:
+      HUB_AMBIENTE: homologacao
+      HUB_ESCRITA_REAL: 'false'
+      HUB_REAL_READ_PROBE_ENABLED: 'true'
+      NEXOFLOW_PERFIL: FARMA
+      WENI_PROXY_ACTIVE: '0'
+      HUB_SOURCE_PROXY_URL: http://farma-fontes-egress:3128
+      HUB_FARMALIDER_TOKEN_FILE: /run/secrets/farma
+      HUB_WENI_FLOWS_READ_TOKEN_FILE: /run/secrets/flows
+      HUB_WENI_CHATS_READ_TOKEN_FILE: /run/secrets/chats
+      HUB_HIBRIDO_TRIGGER_FILE: /run/secrets/orquestrador
+    networks: [n8n, fontes]
+    secrets: [farma, flows, chats, orquestrador]
+    volumes:
+      - hibrido:/var/lib/nexoflow-hibrido
+      - resumo:/var/lib/nexoflow-hibrido-resumo
+  financeiro-hibrido-hml:
+    image: ${FARMA_HIBRIDO_IMAGE:?imagem candidata conferida}
+    profiles: [piloto]
+    entrypoint: [python, -m, nexoflow_hub.financial_pilot, --hibrido]
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    environment:
+      HUB_AMBIENTE: homologacao
+      HUB_ESCRITA_REAL: 'false'
+      NEXOFLOW_PERFIL: FARMA
+    networks: [piloto]
+    secrets: [financeiro_piloto_dsn]
+    volumes:
+      - hibrido:/var/lib/nexoflow-hibrido:ro
+      - resumo:/var/lib/nexoflow-hibrido-resumo
+volumes:
+  hibrido: {}
+  resumo: {}
+networks:
+  n8n: {external: true, name: '${FARMA_HIBRIDO_N8N_REDE:?rede n8n HML}'}
+  fontes: {external: true, name: '${FARMA_HIBRIDO_FONTES_REDE:?rede proxy FARMA HML}'}
+  piloto: {external: true, name: '${FARMA_HIBRIDO_PILOTO_REDE:?rede PostgreSQL isolado}'}
+secrets:
+  farma: {file: '${FARMA_HIBRIDO_API_FILE:?arquivo privado FarmaLider de leitura}'}
+  flows: {file: '${FARMA_HIBRIDO_FLOWS_FILE:?arquivo privado Flows de leitura}'}
+  chats: {file: '${FARMA_HIBRIDO_CHATS_FILE:?arquivo privado Chats de leitura}'}
+  orquestrador: {file: '${FARMA_HIBRIDO_N8N_FILE:?credencial interna HML}'}
+  financeiro_piloto_dsn: {file: '${FARMA_HIBRIDO_DSN_FILE:?publicador PostgreSQL isolado}'}

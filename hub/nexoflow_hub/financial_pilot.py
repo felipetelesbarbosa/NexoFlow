@@ -25,12 +25,13 @@ from publication_receipt import ready_receipt_matches
 
 MARKER = "nexoflow:piloto-financeiro:farma:hml"
 SERIES_MARKER = "nexoflow:piloto-financeiro:janelas:farma:hml"
+HYBRID_MARKER = "nexoflow:piloto-financeiro:hibrido:farma:hml"
 SOURCE_VOLUME = Path("/var/lib/nexoflow-fontes-farma")
 
 
 class PilotStore(Store):
-    def __init__(self, dsn, *, series=False):
-        self.marker = SERIES_MARKER if series else MARKER
+    def __init__(self, dsn, *, series=False, hybrid=False):
+        self.marker = HYBRID_MARKER if hybrid else SERIES_MARKER if series else MARKER
         super().__init__(dsn, "homologacao", "FARMA", require_dedicated_role=True)
 
     @contextmanager
@@ -244,6 +245,44 @@ def uncovered_dates(queries):
     return gaps
 
 
+def publish_hybrid(path, store):
+    """Fecha somente o histórico oficial completo do serviço híbrido."""
+    if store.marker != HYBRID_MARKER:
+        raise StorageError("DS_INSTANCIA_PILOTO_OBRIGATORIA")
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("PRAGMA query_only=ON")
+        history = HistoryStore(db, "FARMA")
+        db.execute("BEGIN")
+        queries = [
+            HistoryQuery("FARMA", first, last)
+            for first, last in db.execute(
+                "SELECT start,end FROM history_windows ORDER BY start,end"
+            )
+        ]
+        sources = {
+            key: digest(json.loads(report))
+            for key, report in db.execute(
+                "SELECT janela,resumo FROM historico_confirmado"
+            )
+        }
+        pending = db.execute(
+            """SELECT 1 FROM recibos r JOIN (
+               SELECT max(rowid) AS ultima FROM recibos WHERE etapa='historico'
+               GROUP BY json_extract(resumo,'$.inicio'),json_extract(resumo,'$.fim')
+               ) x ON x.ultima=r.rowid
+               WHERE NOT json_extract(r.resumo,'$.paginacao_completa') LIMIT 1"""
+        ).fetchone()
+        if (
+            not queries
+            or not sources
+            or uncovered_dates(queries)
+            or pending
+            or db.execute("SELECT 1 FROM history_issues LIMIT 1").fetchone()
+        ):
+            raise StorageError("DS_HISTORICO_HIBRIDO_INCOMPLETO")
+        return publish(history, queries, store, sources, hybrid=True)
+
+
 def verify_financial_totals(conn, expected):
     row = conn.execute(
         """SELECT count(*) AS pedidos,
@@ -258,15 +297,21 @@ def verify_financial_totals(conn, expected):
         raise StorageError("DS_CONFERENCIA_FINANCEIRA_DIVERGENTE")
 
 
-def publish(history, queries, store, sources):
+def publish(history, queries, store, sources, *, hybrid=False):
     series = sources is not None
-    if store.marker != (SERIES_MARKER if series else MARKER):
+    marker = HYBRID_MARKER if hybrid else SERIES_MARKER if series else MARKER
+    if store.marker != marker:
         raise StorageError("DS_INSTANCIA_PILOTO_OBRIGATORIA")
     if series:
         # A revisão independe da ordem dos argumentos e de relógios de reexecução.
         assert sources is not None
         key = digest(sorted(sources))
-        evidence = dict(scope="HISTORICO_PILOTO_JANELAS_FARMA", janelas=sources)
+        scope = (
+            "HISTORICO_HIBRIDO_FARMA"
+            if store.marker == HYBRID_MARKER
+            else "HISTORICO_PILOTO_JANELAS_FARMA"
+        )
+        evidence = dict(scope=scope, janelas=sources)
     else:
         key = queries[0].key
         evidence = dict(scope="HISTORICO_PILOTO_FARMA", window=key)
@@ -364,16 +409,20 @@ def main():
     parser.add_argument("--inicio")
     parser.add_argument("--fim")
     parser.add_argument("--janela", action="append", nargs=2, metavar=("INICIO", "FIM"))
+    parser.add_argument("--hibrido", action="store_true")
     args = parser.parse_args()
     if (
-        args.janela
-        and (args.inicio or args.fim)
-        or not args.janela
-        and not (args.inicio and args.fim)
-    ):
-        parser.error(
-            "Use --inicio e --fim juntos ou uma opção --janela INICIO FIM por recorte."
+        args.hibrido
+        and (args.janela or args.inicio or args.fim)
+        or not args.hibrido
+        and (
+            (bool(args.janela) == bool(args.inicio and args.fim))
+            or bool(args.inicio) != bool(args.fim)
+            or args.janela
+            and (args.inicio or args.fim)
         )
+    ):
+        parser.error("Use --hibrido, --inicio e --fim juntos, ou --janela INICIO FIM.")
     if (
         os.environ.get("HUB_AMBIENTE") != "homologacao"
         or os.environ.get("HUB_ESCRITA_REAL") != "false"
@@ -384,7 +433,12 @@ def main():
         parser.exit(1, "SHA_DA_IMAGEM_PILOTO_OBRIGATORIO\n")
     try:
         dsn = Path("/run/secrets/financeiro_piloto_dsn").read_text().strip()
-        if args.janela:
+        if args.hibrido:
+            report = publish_hybrid(
+                Path("/var/lib/nexoflow-hibrido/conciliacao.sqlite3"),
+                PilotStore(dsn, hybrid=True),
+            )
+        elif args.janela:
             queries = [
                 HistoryQuery("FARMA", first, last) for first, last in args.janela
             ]
@@ -400,6 +454,15 @@ def main():
         parser.exit(1, str(exc) + "\n")
     except (ValueError, OSError, sqlite3.Error, psycopg.Error, KeyError):
         parser.exit(1, "FONTE_OU_DESTINO_NAO_CONFIRMADO\n")
+    if args.hibrido:
+        from .cloud_source_checks import receipt
+
+        result = report["recibo"]
+        aggregate = {
+            field: result[field]
+            for field in ("revision", "version", "manifest_hash", "state", "source_sha")
+        }
+        receipt(aggregate, Path("/var/lib/nexoflow-hibrido-resumo/publicacao.json"))
     print(json.dumps(report, ensure_ascii=False))
 
 
