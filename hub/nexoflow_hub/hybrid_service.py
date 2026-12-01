@@ -1,4 +1,4 @@
-"""Serviço privado de homologação e exportação de observabilidade FARMA."""
+"""Conciliação híbrida em homologação e coleta isolada em produção FARMA."""
 
 import fcntl
 import json
@@ -37,6 +37,7 @@ from .weni_datalake import retry_after
 
 STATE = Path("/var/lib/nexoflow-hibrido")
 REPORT = Path("/var/lib/nexoflow-hibrido-resumo/resumo.json")
+COLLECTION_PROD_STATE = Path("/var/lib/nexoflow-farma-chats-prod")
 HOST = "chats-engine.weni.ai"
 
 
@@ -81,7 +82,7 @@ def chats_client():
         client.close()
 
 
-def export_summary(path):
+def export_summary(path, report_path):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("PRAGMA query_only=ON")
         rows = db.execute(
@@ -108,10 +109,10 @@ def export_summary(path):
     summary = HybridSummary.model_validate(
         {"rodadas": rounds, "janelas_pendentes": pending}
     )
-    receipt(summary.model_dump(mode="json", exclude_none=True), REPORT)
+    receipt(summary.model_dump(mode="json", exclude_none=True), report_path)
 
 
-def read_chats_window(path, now, execution_id):
+def read_chats_window(path, now, execution_id, *, ambiente="homologacao"):
     with closing(connect(path)) as db:
         latest = db.execute(
             """SELECT corte FROM recibos WHERE etapa='coleta'
@@ -134,7 +135,7 @@ def read_chats_window(path, now, execution_id):
     status = None
     try:
         with chats_client() as source:
-            return collect_chats(path, source, first, cutoff, execution_id=execution_id)
+            return collect_chats(path, source, first, cutoff, execution_id=execution_id, ambiente=ambiente)
     except WeniChatsError as exc:
         reason, status = exc.code, exc.status
     except ProbePending:
@@ -154,19 +155,34 @@ def read_chats_window(path, now, execution_id):
                 "http_origem": status,
             },
             execution_id=execution_id,
+            ambiente=ambiente,
         )
 
 
 def create_app():
     require_scope()
+    return _create_app("homologacao", STATE, REPORT)
+
+
+def create_collection_prod_app():
+    require_scope(production=True)
+    return _create_app("producao", COLLECTION_PROD_STATE, COLLECTION_PROD_STATE / "resumo.json")
+
+
+def _create_app(ambiente, state_dir, report_path):
     token = private_token("HUB_HIBRIDO_TRIGGER_FILE")
     if len(token) < 32:
         raise ProbePending("CREDENCIAL_INTERNA_INVALIDA")
-    path = STATE / "conciliacao.sqlite3"
-    with closing(connect(path)):
-        pass
+    path = state_dir / "conciliacao.sqlite3"
+    with closing(connect(path)) as db:
+        if ambiente == "producao" and db.execute(
+            """SELECT 1 FROM recibos WHERE etapa <> 'coleta'
+               OR json_extract(resumo,'$.ambiente') IS NOT 'producao' LIMIT 1"""
+        ).fetchone():
+            raise ProbePending("VOLUME_FORA_ESCOPO_COLETA_PROD")
     app = FastAPI(
-        title="FarmaLíder · Conciliação híbrida · Homologação",
+        title=("FarmaLíder · Coleta de atendimentos · Produção" if ambiente == "producao"
+               else "FarmaLíder · Conciliação híbrida · Homologação"),
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -183,7 +199,9 @@ def create_app():
     def run(phase, authorization, execution_id, job):
         authenticate(authorization)
         validate_execution_id(execution_id)
-        with (STATE / (phase + ".lock")).open("a") as lock:
+        if ambiente == "producao" and not execution_id:
+            raise HTTPException(400, "EXECUCAO_N8N_OBRIGATORIA")
+        with (state_dir / (phase + ".lock")).open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -193,9 +211,9 @@ def create_app():
                 result = job(now)
                 # Cada fase é isolada da outra. Só a troca atômica do resumo
                 # compartilhado usa uma trava comum.
-                with (STATE / "resumo.lock").open("a") as export_lock:
+                with (state_dir / "resumo.lock").open("a") as export_lock:
                     fcntl.flock(export_lock, fcntl.LOCK_EX)
-                    export_summary(path)
+                    export_summary(path, report_path)
                 return dict(result, execucao_n8n=execution_id or None)
             except Exception:
                 raise HTTPException(503, "CONFERENCIA_NAO_CONFIRMADA") from None
@@ -204,10 +222,9 @@ def create_app():
     def read_chats(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
         return run(
             "coleta", authorization, x_n8n_execution_id,
-            lambda now: read_chats_window(path, now, x_n8n_execution_id),
+            lambda now: read_chats_window(path, now, x_n8n_execution_id, ambiente=ambiente),
         )
 
-    @app.post("/v1/farma/hibrido/incremental", response_model=RoundSummary)
     def incremental(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
         def read(now):
             with (
@@ -220,7 +237,6 @@ def create_app():
 
         return run("incremental", authorization, x_n8n_execution_id, read)
 
-    @app.post("/v1/farma/hibrido/historico", response_model=RoundSummary)
     def history(body: HistoryWindow, authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
         authenticate(authorization)
         today = datetime.now(BUSINESS_TIMEZONE).date()
@@ -229,7 +245,7 @@ def create_app():
 
         def read(now):
             query = HistoryQuery("FARMA", body.inicio.isoformat(), body.fim.isoformat())
-            spool = STATE / f"historico-{query.key}-{body.geracao}.sqlite3"
+            spool = state_dir / f"historico-{query.key}-{body.geracao}.sqlite3"
             with farmalider_client_from_worker(cooldown=farm_cooldown) as farm:
                 return reconcile_history(path, spool, farm, query, now, execution_id=x_n8n_execution_id)
 
@@ -254,5 +270,9 @@ def create_app():
     def schema(authorization: str = Header(default="")):
         authenticate(authorization)
         return app.openapi()
+
+    if ambiente == "homologacao":
+        app.post("/v1/farma/hibrido/incremental", response_model=RoundSummary)(incremental)
+        app.post("/v1/farma/hibrido/historico", response_model=RoundSummary)(history)
 
     return app

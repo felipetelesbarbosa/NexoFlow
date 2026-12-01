@@ -1,0 +1,35 @@
+services:
+  farma-chats-prod:
+    image: ${FARMA_CHATS_PROD_IMAGE:?imagem da coleta FARMA conferida}
+    command: [python, -m, uvicorn, 'nexoflow_hub.hybrid_service:create_collection_prod_app', --factory, --host, '0.0.0.0', --port, '8000', --no-access-log]
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    mem_limit: 512m
+    tmpfs: ['/tmp:size=32m,mode=1777']
+    environment:
+      HUB_AMBIENTE: producao
+      HUB_ESCRITA_REAL: 'false'
+      HUB_REAL_READ_PROBE_ENABLED: 'true'
+      NEXOFLOW_PERFIL: FARMA
+      WENI_PROXY_ACTIVE: '0'
+      HUB_SOURCE_PROXY_URL: http://farma-fontes-egress:3128
+      HUB_WENI_CHATS_READ_TOKEN_FILE: /run/secrets/chats_prod
+      HUB_HIBRIDO_TRIGGER_FILE: /run/secrets/orquestrador_prod
+    networks: [n8n, fontes]
+    secrets: [chats_prod, orquestrador_prod]
+    volumes:
+      - coleta:/var/lib/nexoflow-farma-chats-prod
+
+volumes:
+  coleta: {name: nexoflow-farma-chats-prod}
+
+networks:
+  n8n: {external: true, name: '${FARMA_CHATS_PROD_N8N_REDE:?rede privada do n8n}'}
+  fontes: {external: true, name: '${FARMA_CHATS_PROD_FONTES_REDE:?rede privada do proxy FARMA de produção}'}
+
+secrets:
+  chats_prod: {file: '${FARMA_CHATS_PROD_WENI_FILE:?arquivo privado Chats FARMA}'}
+  orquestrador_prod: {file: '${FARMA_CHATS_PROD_N8N_FILE:?credencial interna do coletor de produção}'}

@@ -48,14 +48,14 @@ def correlate_receipt(db, receipt, execution_id):
         )
 
 
-def save_receipt(db, phase, cutoff, report, *, execution_id=None):
+def save_receipt(db, phase, cutoff, report, *, execution_id=None, ambiente="homologacao"):
     result = {
         **report,
         "recibo": str(uuid4()),
         "etapa": phase,
         "corte_belem": cutoff.astimezone(BUSINESS_TIMEZONE).isoformat(),
         "origem": "hub",
-        "ambiente": "homologacao",
+        "ambiente": ambiente,
         "publicado": False,
     }
     db.execute(
@@ -72,7 +72,7 @@ def connect(path):
     return db
 
 
-def collect_chats(path, source, start, cutoff, *, execution_id=None):
+def collect_chats(path, source, start, cutoff, *, execution_id=None, ambiente="homologacao"):
     from delivery_tickets import select_tickets
 
     rooms = source.list_closed_rooms(
@@ -120,6 +120,7 @@ def collect_chats(path, source, start, cutoff, *, execution_id=None):
                 "rejeitados": sum(rejected.values()),
             },
             execution_id=execution_id,
+            ambiente=ambiente,
         )
 
 

@@ -115,16 +115,22 @@ def test_retry_after_survives_a_new_historical_round(tmp_path, monkeypatch):
         hybrid_service.farm_cooldown()
 
 
-def test_chats_failure_reports_partial_and_keeps_checkpoint(tmp_path, monkeypatch):
+@pytest.mark.parametrize("ambiente", ["homologacao", "producao"])
+def test_chats_failure_reports_partial_and_keeps_checkpoint(tmp_path, monkeypatch, ambiente):
     from sys import modules
 
     from nexoflow_hub import hybrid_service
 
     monkeypatch.setitem(modules, "secrets_config", synthetic_settings)
-    monkeypatch.setattr(hybrid_service, "STATE", tmp_path)
+    monkeypatch.setattr(hybrid_service, "STATE", tmp_path / "hml" if ambiente == "producao" else tmp_path)
+    monkeypatch.setattr(hybrid_service, "COLLECTION_PROD_STATE", tmp_path)
     summary = tmp_path / "resumo.json"
     monkeypatch.setattr(hybrid_service, "REPORT", summary)
-    monkeypatch.setattr(hybrid_service, "require_scope", lambda: None)
+    monkeypatch.setenv("HUB_AMBIENTE", ambiente)
+    monkeypatch.setenv("HUB_ESCRITA_REAL", "false")
+    monkeypatch.setenv("HUB_REAL_READ_PROBE_ENABLED", "true")
+    monkeypatch.setenv("NEXOFLOW_PERFIL", "FARMA")
+    monkeypatch.setenv("WENI_PROXY_ACTIVE", "0")
     token = "fixture" * 6
     monkeypatch.setattr(hybrid_service, "private_token", lambda _: token)
 
@@ -160,12 +166,22 @@ def test_chats_failure_reports_partial_and_keeps_checkpoint(tmp_path, monkeypatc
     def trigger(api, execution):
         return api.post(collection, headers={**authorized, "X-N8N-Execution-Id": execution})
 
-    with TestClient(hybrid_service.create_app()) as api:
+    factory = hybrid_service.create_collection_prod_app if ambiente == "producao" else hybrid_service.create_app
+    with TestClient(factory()) as api:
+        assert api.post(collection).status_code == 401
+        if ambiente == "producao":
+            missing_execution = api.post(collection, headers=authorized)
+            assert missing_execution.status_code == 400
+            assert missing_execution.json()["detail"] == "EXECUCAO_N8N_OBRIGATORIA"
+            assert api.post("/v1/farma/hibrido/incremental", headers=authorized).status_code == 404
+            assert api.post("/v1/farma/hibrido/historico", headers=authorized).status_code == 404
+            assert not hybrid_service.STATE.exists()
         invalid = trigger(api, "conteudo-privado")
         assert invalid.status_code == 400 and "conteudo-privado" not in invalid.text
         result = trigger(api, "249")
         assert result.status_code == 200
         partial = result.json()
+        assert partial["ambiente"] == ambiente and not partial["publicado"]
         assert partial["estado"] == "parcial" and not partial["paginacao_completa"]
         assert partial["execucao_n8n"] == "249" and partial["paginas_lidas"] == 1
         assert partial["pendencias"] == {"WENI_CHATS_PAGINACAO_INVALIDA": 1}
@@ -176,6 +192,7 @@ def test_chats_failure_reports_partial_and_keeps_checkpoint(tmp_path, monkeypatc
         Clock.at = NOW + timedelta(days=4)
         source.failure = False
         recovered = trigger(api, "250").json()
+        assert recovered["ambiente"] == ambiente and not recovered["publicado"]
         assert recovered["estado"] == "conferido" and recovered["paginacao_completa"]
         assert recovered["janela_inicio_belem"] == partial["janela_inicio_belem"]
         assert recovered["corte_belem"] == partial["corte_belem"]
@@ -192,6 +209,15 @@ def test_chats_failure_reports_partial_and_keeps_checkpoint(tmp_path, monkeypatc
     with closing(connect(tmp_path / "conciliacao.sqlite3")) as db:
         assert db.execute("SELECT count(*) FROM tickets").fetchone()[0] == 0
         assert "cursor-e-contato-privados" not in "\n".join(db.iterdump())
+
+    if ambiente == "homologacao":
+        from nexoflow_hub.real_read_transport import ProbePending
+
+        with pytest.raises(ProbePending):
+            hybrid_service.create_collection_prod_app()
+        monkeypatch.setenv("HUB_AMBIENTE", "producao")
+        with pytest.raises(ProbePending, match="VOLUME_FORA_ESCOPO_COLETA_PROD"):
+            hybrid_service.create_collection_prod_app()
 
 
 @pytest.mark.parametrize("overlap", [False, True])
