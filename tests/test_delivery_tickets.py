@@ -700,6 +700,33 @@ class WeniChatsClientTests(unittest.TestCase):
         self.assertEqual(error.exception.code, "WENI_CHATS_PAGINACAO_REPETIDA")
         self.assertEqual(client.session.get.call_count, 2)
 
+    def test_next_echoes_worker_filters_as_http_query_strings(self):
+        from urllib.parse import urlencode
+
+        cutoff = datetime.fromisoformat(NOW)
+        for page_size in ("100", "10"):
+            with self.subTest(page_size=page_size):
+                client = self.client()
+
+                echoed = {
+                    "is_active": "false", "tag_name": "Pedido Finalizado",
+                    "created_on__lte": cutoff.isoformat(), "ended_at__gte": cutoff.isoformat(),
+                    "ended_at__lt": cutoff.isoformat(), "page_size": page_size, "cursor": "opaque==",
+                }
+                first, last = Mock(status_code=200), Mock(status_code=200)
+                following = client.endpoint.replace("https:", "http:", 1) + "?" + urlencode(echoed)
+                first.json.return_value = {"results": [room()], "next": following}
+                last.json.return_value = {"results": [room()], "next": None}
+                client.session.get = Mock(side_effect=[first, last])
+                args = dict(start=cutoff, cutoff=cutoff, tag="Pedido Finalizado", max_pages=100)
+                if page_size == "100":
+                    self.assertEqual(len(client.list_closed_rooms(**args)), 1)
+                    self.assertEqual(client.pages_read, 2)
+                else:
+                    with self.assertRaises(WeniChatsError):
+                        client.list_closed_rooms(**args)
+                    self.assertEqual(client.session.get.call_count, 1)
+
     def test_http_401_does_not_retry_or_print_response_body(self):
         client = self.client()
         client.session.get = Mock(

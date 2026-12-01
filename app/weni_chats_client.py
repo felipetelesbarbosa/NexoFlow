@@ -170,7 +170,7 @@ class WeniChatsClient:
         tag: str | None = None, max_pages: int | None = None,
     ):
         filters = {
-            "page_size": 100,
+            "page_size": "100",
             "is_active": "false",
             "created_on__lte": cutoff.isoformat(),
         }
