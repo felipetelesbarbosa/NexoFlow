@@ -18,8 +18,10 @@ from .transfer_reconciliation import fields
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tickets (
     id TEXT PRIMARY KEY, contato TEXT NOT NULL, abertura TEXT NOT NULL,
-    encerramento TEXT NOT NULL, pedido TEXT, motivo TEXT NOT NULL DEFAULT 'AGUARDANDO');
+    encerramento TEXT NOT NULL, dono TEXT, pedido TEXT, motivo TEXT NOT NULL DEFAULT 'AGUARDANDO');
 CREATE INDEX IF NOT EXISTS tickets_encerramento ON tickets(encerramento);
+CREATE INDEX IF NOT EXISTS tickets_dono ON tickets(dono);
+CREATE UNIQUE INDEX IF NOT EXISTS tickets_pedido ON tickets(pedido) WHERE pedido IS NOT NULL;
 CREATE TABLE IF NOT EXISTS recibos (
     id TEXT PRIMARY KEY, etapa TEXT NOT NULL, corte TEXT NOT NULL, resumo TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS historico_confirmado (
@@ -214,6 +216,7 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100):
         matched = defaultdict(list)
         records = {}
         delayed = {}
+        official_owners = {}
         for ticket, uid, opened, ended in rows:
             if uid not in contacts:
                 contact = weni.get_contact(uuid=uid)
@@ -229,6 +232,7 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100):
                 delayed[ticket] = reason
                 continue
             owner, cpf = locator
+            official_owners[ticket] = owner
             if owner not in latest:
                 latest[owner] = read_order(farm, owner, cpf, cutoff)
             order, reason = latest[owner]
@@ -243,6 +247,10 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100):
             matched[order["id"]].append((ticket, uid, order["state"]))
         confirmed = {}
         with db:
+            db.executemany(
+                "UPDATE tickets SET dono=? WHERE id=?",
+                [(owner, ticket) for ticket, owner in official_owners.items()],
+            )
             for oid, candidates in matched.items():
                 ticket, uid, state = candidates[0]
                 # Uma segunda sala do mesmo contato, ainda em outra página do
@@ -296,6 +304,49 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100):
                     "pendencias": dict(Counter(delayed.values())),
                 },
             )
+
+
+def review_pending_tickets(db, staged, query):
+    """Usa só a janela confirmada para resolver candidatos com dono já comprovado."""
+    first, last = (
+        iso_stamp(query.start_at.isoformat()),
+        iso_stamp(query.end_at.isoformat()),
+    )
+    candidates = defaultdict(list)
+    for row in staged.records():
+        if row["state"] == "valido":
+            candidates[row["owner"]].append((row["id"], iso_stamp(row["date"])))
+    pending = db.execute(
+        """SELECT id,dono,abertura,encerramento FROM tickets WHERE dono IS NOT NULL
+           AND motivo NOT IN ('AGUARDANDO','CONCILIADO','HISTORICO_COMPATIVEL')
+           AND abertura>=? AND encerramento<=?""",
+        (first, last),
+    ).fetchall()
+    verified = 0
+    for ticket, owner, opened, ended in pending:
+        possible = [
+            (order, at) for order, at in candidates[owner] if opened <= at <= ended
+        ]
+        if len(possible) != 1:
+            continue
+        order, at = possible[0]
+        rooms = db.execute(
+            """SELECT count(*) FROM tickets WHERE dono=? AND abertura<=?
+               AND encerramento>=?""",
+            (owner, at, at),
+        ).fetchone()[0]
+        if (
+            rooms == 1
+            and not db.execute(
+                "SELECT 1 FROM tickets WHERE pedido=?", (order,)
+            ).fetchone()
+        ):
+            db.execute(
+                "UPDATE tickets SET pedido=?,motivo='HISTORICO_COMPATIVEL' WHERE id=?",
+                (order, ticket),
+            )
+            verified += 1
+    return verified
 
 
 def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100):
@@ -387,9 +438,13 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100):
                         continue
                     change = canonical.upsert(order, now=at, mode="reconciliacao")
                     changes[change] += 1
-                    if change == "novo" and not db.execute(
-                        "SELECT 1 FROM tickets WHERE pedido=?", (order["id"],)
-                    ).fetchone():
+                    if (
+                        change == "novo"
+                        and not db.execute(
+                            "SELECT 1 FROM tickets WHERE pedido=? AND motivo='CONCILIADO'",
+                            (order["id"],),
+                        ).fetchone()
+                    ):
                         recovered += 1
                 if changes["preservado"]:
                     raise ProbePending("HISTORICO_CONFLITANTE")
@@ -421,6 +476,7 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100):
                     pedidos_atualizados=changes["atualizado"],
                     pedidos_oficiais=result["received"],
                     observacoes_antigas=changes["observacao_antiga"],
+                    tickets_reconferidos=review_pending_tickets(db, staged, query),
                 )
                 receipt = save_receipt(db, "historico", cutoff, report)
                 db.execute(

@@ -23,6 +23,7 @@ class RoundSummary(BaseModel):
     pedidos_atualizados: int | None = None
     pedidos_oficiais: int | None = None
     observacoes_antigas: int | None = None
+    tickets_reconferidos: int | None = None
     casos_ambiguos: int | None = None
     encaminhados_historico: int | None = None
     consultas_api: dict[str, int] = Field(default_factory=dict)

@@ -10,6 +10,7 @@ type Rodada = {
   pedidos_conciliados?: number;
   pedidos_recuperados?: number;
   pedidos_atualizados?: number;
+  tickets_reconferidos?: number;
   casos_ambiguos?: number;
   proxima_pagina?: number;
   paginas_confirmadas?: number;
@@ -54,6 +55,7 @@ export function ConciliacaoFarma({ ambiente }: { ambiente: Ambiente }) {
           {rodada.pedidos_conciliados != null && <><dt>Pedidos conciliados no Incremental</dt><dd>{numero.format(rodada.pedidos_conciliados)}</dd></>}
           {rodada.pedidos_recuperados != null && <><dt>Pedidos recuperados no histórico</dt><dd>{numero.format(rodada.pedidos_recuperados)}</dd></>}
           {rodada.pedidos_atualizados != null && <><dt>Pedidos atualizados</dt><dd>{numero.format(rodada.pedidos_atualizados)}</dd></>}
+          {rodada.tickets_reconferidos != null && <><dt>Atendimentos reconferidos no histórico</dt><dd>{numero.format(rodada.tickets_reconferidos)}</dd></>}
           {rodada.casos_ambiguos != null && <><dt>Casos ambíguos</dt><dd>{numero.format(rodada.casos_ambiguos)}</dd></>}
           {rodada.paginacao_completa != null && <><dt>Cobertura do recorte</dt><dd>{rodada.paginacao_completa ? "Páginas confirmadas" : "Dados parciais"}</dd>
             <dt>Checkpoint de paginação</dt><dd>{rodada.paginas_confirmadas} páginas confirmadas{!rodada.paginacao_completa && ` · Retomar na página ${rodada.proxima_pagina}`}</dd></>}

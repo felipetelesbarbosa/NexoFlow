@@ -160,3 +160,23 @@ def test_paging_restart_and_update(tmp_path, error):
             ).fetchone()[0]
             == 2
         )
+
+
+def test_history_recovers_ticket_that_did_not_match_latest(tmp_path):
+    path = tmp_path / "h.sqlite3"
+    with closing(connect(path)) as db, db:
+        db.execute(
+            """INSERT INTO tickets (id,contato,abertura,encerramento,dono,motivo)
+               VALUES ('sintetico','contato',?,?, '10','FORA_DO_ATENDIMENTO')""",
+            ("2026-11-27T03:00:00+00:00", "2026-11-27T12:00:00+00:00"),
+        )
+    query = HistoryQuery("FARMA", "2026-11-27", "2026-11-27", 1)
+    result = reconcile_history(
+        path, tmp_path / "geracao.sqlite3", Source(1), query, NOW
+    )
+    assert result["pedidos_recuperados"] == result["tickets_reconferidos"] == 1
+    with closing(connect(path)) as db:
+        assert db.execute("SELECT pedido,motivo FROM tickets").fetchone() == (
+            "1",
+            "HISTORICO_COMPATIVEL",
+        )

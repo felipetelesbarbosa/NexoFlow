@@ -142,8 +142,20 @@ def create_app():
     @app.post("/v1/farma/hibrido/coleta", response_model=RoundSummary)
     def read_chats(authorization: str = Header(default="")):
         def read(now):
+            from .hybrid_reconciliation import connect
+
+            with closing(connect(path)) as db:
+                latest = db.execute(
+                    "SELECT corte FROM recibos WHERE etapa='coleta' ORDER BY rowid DESC LIMIT 1"
+                ).fetchone()
+            first = (
+                datetime.fromisoformat(latest[0]) - timedelta(days=1)
+                if latest
+                else now - timedelta(days=2)
+            )
+            cutoff = min(now, first + timedelta(days=2))
             with chats_client() as source:
-                return collect_chats(path, source, now - timedelta(days=2), now)
+                return collect_chats(path, source, first, cutoff)
 
         return run("coleta", authorization, read)
 
