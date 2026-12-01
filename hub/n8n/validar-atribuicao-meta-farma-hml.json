@@ -1,0 +1,67 @@
+{
+  "name": "FarmaLíder · Validar atribuição e CAC · Homologação",
+  "active": false,
+  "nodes": [
+    {
+      "name": "Conferir agora",
+      "id": "manual",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Validar atribuição e CAC",
+      "id": "consulta",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "url": "http://farma-fontes-hml:8000/v1/farma/meta/validar-atribuicao",
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 960000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"inicio\":\"2026-11-01\",\"fim\":\"2026-11-24\"}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "VINCULAR_META_HML",
+          "name": "FarmaLíder meta HML"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Conferir agora": {
+      "main": [
+        [
+          {
+            "node": "Validar atribuição e CAC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "America/Belem",
+    "executionOrder": "v1",
+    "executionTimeout": 1020,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  },
+  "pinData": {}
+}

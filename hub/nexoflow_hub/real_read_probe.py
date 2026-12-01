@@ -123,8 +123,8 @@ def probe_meta(client):
 
 
 @contextmanager
-def meta_client_from_worker():
-    require_scope()
+def meta_client_from_worker(*, production=False, deadline=None):
+    require_scope(production=production)
     from meta_ads_client import MetaAdsClient
     from meta_ads_settings import MetaSettings
 
@@ -139,6 +139,8 @@ def meta_client_from_worker():
         proxy_var="HUB_META_PROXY_URL",
         proxy_expected="http://farma-meta-egress:3128",
     )
+    if deadline is not None:
+        session.deadline = min(session.deadline, deadline)
     try:
         with MetaAdsClient(
             MetaSettings(token, version, (ACCOUNT,)), session=session, max_attempts=2

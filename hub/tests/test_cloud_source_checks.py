@@ -1,8 +1,12 @@
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from nexoflow_hub.cloud_source_checks import analytics, meta_observation
+from nexoflow_hub.cloud_source_checks import (
+    analytics,
+    hourly_analytics,
+    meta_observation,
+)
 from nexoflow_hub.history import SyntheticHistorySource
 from nexoflow_hub.real_read_probe import ACCOUNT
 from nexoflow_hub.real_read_transport import ProbePending
@@ -73,3 +77,67 @@ def test_meta_preserves_missing_metrics_and_refuses_duplicates():
     source.repeated = True
     with pytest.raises(ProbePending, match="GRAO_META_DIVERGENTE"):
         meta_observation(source, day, day)
+
+
+def test_hourly_analytics_uses_original_cursor_across_midnight(tmp_path):
+    synthetic = SyntheticHistorySource(26)
+    calls = []
+    broken = True
+
+    class Source:
+        def get_pedidos_history(self, query, page):
+            calls.append((query.start, query.end, page))
+            if page == 2 and broken:
+                raise TimeoutError
+            return synthetic.get_pedidos_history(query, page)
+
+    last = tmp_path / "analytics-ultima-leitura.sqlite3"
+    now = datetime.fromisoformat("2026-12-01T23:35:00-03:00")
+    interrupted = hourly_analytics(Source(), tmp_path, now)
+    assert interrupted["estado"] == "parcial" and interrupted["proxima_pagina"] == 2
+    assert not last.exists()
+    broken = False
+    completed = hourly_analytics(Source(), tmp_path, now + timedelta(hours=1))
+    assert completed["estado"] == "leitura_concluida" and completed["recebidos"] == 26
+    assert calls == [("2026-11-30", "2026-12-01", page) for page in (1, 2, 2)]
+    previous = last.read_bytes()
+
+    broken = True
+    following = hourly_analytics(Source(), tmp_path, now + timedelta(hours=2))
+    assert following["estado"] == "parcial" and following["fim"] == "2026-12-02"
+    assert last.read_bytes() == previous
+
+
+def test_prod_hourly_sources_protect_credentials_and_keep_meta_commercial_pending(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from fastapi.testclient import TestClient
+    from nexoflow_hub import cloud_source_checks
+
+    def require_prod(*, production):
+        assert production is True
+
+    monkeypatch.setattr(cloud_source_checks, "PRODUCTION_STATE", tmp_path)
+    monkeypatch.setattr(cloud_source_checks, "require_scope", require_prod)
+    tokens = {"HUB_ANALYTICS_PROD_TRIGGER_FILE": "a" * 32, "HUB_META_PROD_TRIGGER_FILE": "m" * 32}
+    monkeypatch.setattr(cloud_source_checks, "private_token", tokens.__getitem__)
+
+    @contextmanager
+    def meta_source(**kwargs):
+        assert kwargs["production"] is True and kwargs["deadline"] > 0
+        yield object()
+
+    monkeypatch.setattr(cloud_source_checks, "meta_client_from_worker", meta_source)
+    monkeypatch.setattr(cloud_source_checks, "meta_observation", lambda *_: {"linhas_observadas": 20, "cac": None})
+    with TestClient(cloud_source_checks.create_sources_prod_app()) as client:
+        endpoint = "/v1/farma/meta/horario"
+        headers = {"X-N8N-Execution-Id": "1841", "Authorization": "Bearer " + "a" * 32}
+        assert client.post(endpoint, headers=headers).status_code == 401
+        headers["Authorization"] = "Bearer " + "m" * 32
+        response = client.post(endpoint, headers=headers)
+        assert response.status_code == 200
+        report = response.json()
+        assert report["publicado"] is False and report["execucao_n8n"] == "1841"
+        assert report["leitura_midia"] == "concluida" and report["estado"] == "parcial"
+        assert report["motivo"] == "ATRIBUICAO_FARMA_E_CAC_PENDENTES"
+        assert client.post("/v1/farma/meta/validar-atribuicao", headers=headers).status_code == 404

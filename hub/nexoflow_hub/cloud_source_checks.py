@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+import os
 import sqlite3
 from collections import Counter
 from contextlib import closing, contextmanager
@@ -9,6 +10,8 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from secrets import compare_digest
+from time import monotonic
+from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
@@ -19,11 +22,15 @@ from order_history_store import HistoryStore, collect
 from pedido_utils import BUSINESS_TIMEZONE
 
 from .farma_read_probe import farmalider_client_from_worker
+from .meta_commercial_replay import checked_json, validate_commercial_replay
 from .meta_ready import check_media_ready, reference
 from .real_read_probe import ACCOUNT, meta_client_from_worker
 from .real_read_transport import ProbePending, private_token, require_scope
 
 STATE = Path("/var/lib/nexoflow-fontes-farma")
+PRODUCTION_STATE = Path("/var/lib/nexoflow-fontes-farma-prod")
+COMMERCIAL_CAPTURE = Path("/run/secrets/meta_captura_comercial")
+COMMERCIAL_REFERENCE = Path("/run/secrets/meta_referencia_comercial")
 
 
 class Period(BaseModel):
@@ -38,8 +45,8 @@ def receipt(result, path):
 
 
 @contextmanager
-def exclusive(name):
-    with (STATE / (name + ".lock")).open("a") as handle:
+def exclusive(name, *, directory=None):
+    with ((directory or STATE) / (name + ".lock")).open("a") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -169,6 +176,106 @@ def meta_observation(client, first, last, *, ready=None):
     }
 
 
+def financial_read_confirmed(result):
+    return (
+        result["paginacao_completa"]
+        and result["recebidos"] == sum(result["contagens"].values())
+        and not result["pendencias_financeiras"]
+        and not any(result["contagens"].get(state) for state in ("pendente", "ignorado"))
+    )
+
+
+def hourly_analytics(source, directory, now):
+    pending = directory / "analytics-recorte-pendente.json"
+    candidate = directory / "analytics-pendente.sqlite3"
+    # Um recorte incompleto conserva suas datas e cursor inclusive após a meia-noite.
+    if pending.is_file():
+        scope = json.loads(pending.read_text())
+    else:
+        scope = {"inicio": (now.date() - timedelta(days=1)).isoformat(), "fim": now.date().isoformat()}
+        receipt(scope, pending)
+    query = HistoryQuery("FARMA", scope["inicio"], scope["fim"], 25)
+    try:
+        result = analytics(query, source, candidate, now)
+    except Exception:
+        with closing(sqlite3.connect(candidate)) as db:
+            page = HistoryStore(db, "FARMA").begin(query)
+        return scope | {"estado": "parcial", "paginacao_completa": False,
+                        "proxima_pagina": page["next_page"], "motivo": "FONTE_ANALYTICS_NAO_CONFIRMADA"}
+    complete = financial_read_confirmed(result)
+    if complete:
+        candidate.replace(directory / "analytics-ultima-leitura.sqlite3")
+        pending.unlink()
+    elif result["paginacao_completa"]:
+        # A fonte retornou as páginas, mas a conferência rejeitou o conteúdo.
+        # Uma nova consulta integral permite incorporar a correção da origem.
+        candidate.unlink()
+    return scope | result | {"estado": "leitura_concluida" if complete else "parcial"}
+
+
+def create_sources_prod_app():
+    require_scope(production=True)
+    tokens = {
+        name: private_token(variable)
+        for name, variable in (
+            ("analytics", "HUB_ANALYTICS_PROD_TRIGGER_FILE"),
+            ("meta", "HUB_META_PROD_TRIGGER_FILE"),
+        )
+    }
+    if min(map(len, tokens.values())) < 32 or len(set(tokens.values())) != 2:
+        raise ProbePending("CREDENCIAIS_INTERNAS_DISTINTAS_OBRIGATORIAS")
+    app = FastAPI(title="FarmaLíder · Leituras horárias · Produção", docs_url=None, redoc_url=None, openapi_url=None)
+
+    def scheduled(name, authorization, execution):
+        if not compare_digest(authorization.encode(), ("Bearer " + tokens[name]).encode()):
+            raise HTTPException(401, "AUTENTICACAO_INVALIDA")
+        if not (execution.isascii() and execution.isdecimal() and len(execution) <= 20):
+            raise HTTPException(400, "EXECUCAO_N8N_INVALIDA")
+        now = datetime.now(BUSINESS_TIMEZONE)
+        try:
+            with exclusive(name, directory=PRODUCTION_STATE):
+                try:
+                    deadline = monotonic() + 12 * 60
+                    if name == "analytics":
+                        with farmalider_client_from_worker(production=True, deadline=deadline) as source:
+                            result = hourly_analytics(source, PRODUCTION_STATE, now)
+                    else:
+                        first, last = now.date() - timedelta(days=7), now.date()
+                        with meta_client_from_worker(production=True, deadline=deadline) as source:
+                            result = meta_observation(source, first, last)
+                        result.update(
+                            estado="parcial", inicio=first.isoformat(), fim=last.isoformat(),
+                            leitura_midia="concluida", motivo="ATRIBUICAO_FARMA_E_CAC_PENDENTES",
+                        )
+                except Exception:
+                    result = {"estado": "parcial", "motivo": "FONTE_NAO_CONFIRMADA"}
+                report = result | {
+                    "recibo": str(uuid4()), "execucao_n8n": execution, "etapa": name,
+                    "ambiente": "producao", "segmento": "FARMA", "publicado": False,
+                    "corte_belem": now.isoformat(),
+                }
+                receipt(report, PRODUCTION_STATE / (name + "-ultima-tentativa.json"))
+                if name == "analytics" and report["estado"] == "leitura_concluida":
+                    receipt(report, PRODUCTION_STATE / (name + "-ultima-leitura.json"))
+                return report
+        except ProbePending as exc:
+            if str(exc) == "LEITURA_EM_ANDAMENTO":
+                return {"estado": "em_andamento", "execucao_n8n": execution}
+            raise HTTPException(503, "FONTE_NAO_CONFIRMADA") from None
+        except Exception:
+            raise HTTPException(503, "LEITURA_INTERROMPIDA") from None
+
+    @app.post("/v1/farma/analytics/horario")
+    def analytics_hour(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
+        return scheduled("analytics", authorization, x_n8n_execution_id)
+
+    @app.post("/v1/farma/meta/horario")
+    def meta_hour(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
+        return scheduled("meta", authorization, x_n8n_execution_id)
+
+    return app
+
+
 def create_app():
     require_scope()
     tokens = {
@@ -213,6 +320,19 @@ def create_app():
             return checked("meta-ready", body.inicio, body.fim, now)
         return checked("meta", now.date() - timedelta(days=7), now.date(), now)
 
+    @app.post("/v1/farma/meta/validar-atribuicao")
+    def check_commercial_meta(body: Period, authorization: str = Header(default="")):
+        auth("meta", authorization)
+        try:
+            with exclusive("meta-comercial"):
+                source = checked_json(COMMERCIAL_CAPTURE, os.environ["HUB_META_CAPTURA_COMERCIAL_SHA256"])
+                comparison = checked_json(COMMERCIAL_REFERENCE, os.environ["HUB_META_REFERENCIA_COMERCIAL_SHA256"])
+                result = validate_commercial_replay(source, comparison, body.inicio, body.fim)
+                receipt(result, STATE / "meta-comercial-ultima-tentativa.json")
+                return result
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError, ProbePending):
+            raise HTTPException(503, "REFERENCIA_COMERCIAL_META_NAO_CONFIRMADA") from None
+
     def checked(name, first, last, now):
         try:
             with exclusive("meta" if name == "meta-ready" else name):
@@ -233,14 +353,7 @@ def create_app():
                         "erros_servidor": metrics["server_errors"],
                         "erros_rede": metrics["network_errors"],
                     }
-                    complete = (
-                        result["paginacao_completa"]
-                        and not result["pendencias_financeiras"]
-                        and not any(
-                            result["contagens"].get(state)
-                            for state in ("pendente", "ignorado")
-                        )
-                    )
+                    complete = financial_read_confirmed(result)
                 else:
                     ready = reference(first, last) if name == "meta-ready" else None
                     with meta_client_from_worker() as source:
