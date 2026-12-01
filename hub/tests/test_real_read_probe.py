@@ -274,3 +274,47 @@ def test_stream_exige_rota_de_cadastro_e_get():
                 assert not send.return_value.close.called
                 assert send.call_args.kwargs["verify"] is True
                 assert send.call_args.kwargs["allow_redirects"] is False
+
+
+def test_stream_do_cadastro_contabiliza_falha_antes_e_depois_dos_headers(monkeypatch):
+    import sys
+    from unittest.mock import Mock
+
+    import pytest
+    import synthetic_settings
+    from nexoflow_hub.farma_read_probe import farmalider_client_from_worker
+    from urllib3.exceptions import ReadTimeoutError
+
+    monkeypatch.setitem(sys.modules, "secrets_config", synthetic_settings)
+    for key, value in SCOPE.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("HUB_SOURCE_PROXY_URL", "http://farma-fontes-egress:3128")
+    monkeypatch.setattr("nexoflow_hub.farma_read_probe.private_token", lambda _: "fixture")
+
+    with (
+        farmalider_client_from_worker() as client,
+        patch.object(ReadOnlySession, "get", side_effect=requests.ConnectTimeout("rota privada")),
+        pytest.raises(ProbePending, match="^CADASTRO_OFICIAL_SEM_RESPOSTA$") as unavailable,
+    ):
+        try:
+            list(client.iter_clientes_segmento("FARMA"))
+        finally:
+            assert client.metrics_snapshot()["total_requests"] == 1
+            assert client.metrics_snapshot()["network_errors"] == 1
+    assert unavailable.value.http is None
+
+    response = requests.Response()
+    response.status_code = 200
+    response.raw = Mock()
+    response.raw.read.side_effect = ReadTimeoutError(None, "rota privada", "timeout")
+    with (
+        farmalider_client_from_worker() as client,
+        patch.object(ReadOnlySession, "get", return_value=response),
+        pytest.raises(ProbePending, match="^CADASTRO_OFICIAL_LEITURA_INTERROMPIDA$") as interrupted,
+    ):
+        try:
+            list(client.iter_clientes_segmento("FARMA"))
+        finally:
+            assert client.metrics_snapshot()["total_requests"] == 1
+            assert client.metrics_snapshot()["network_errors"] == 1
+    assert interrupted.value.http == 200

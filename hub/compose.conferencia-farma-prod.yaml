@@ -1,0 +1,41 @@
+services:
+  farma-hibrido-prod:
+    image: ${FARMA_HIBRIDO_PROD_IMAGE:?imagem de produção conferida}
+    command: [python, -m, uvicorn, 'nexoflow_hub.hybrid_service:create_reconciliation_prod_app', --factory, --host, '0.0.0.0', --port, '8000', --no-access-log]
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    mem_limit: 768m
+    tmpfs: ['/tmp:size=32m,mode=1777']
+    environment:
+      HUB_AMBIENTE: producao
+      HUB_ESCRITA_REAL: 'false'
+      HUB_REAL_READ_PROBE_ENABLED: 'true'
+      NEXOFLOW_PERFIL: FARMA
+      WENI_PROXY_ACTIVE: '0'
+      HUB_SOURCE_PROXY_URL: http://farma-fontes-egress:3128
+      HUB_FARMALIDER_TOKEN_FILE: /run/secrets/farma
+      HUB_WENI_FLOWS_READ_TOKEN_FILE: /run/secrets/flows
+      HUB_HIBRIDO_TRIGGER_FILE: /run/secrets/orquestrador
+    networks:
+      n8n: {}
+      fontes:
+        ipv4_address: ${FARMA_HIBRIDO_PROD_IP:?IP reservado no proxy de leitura}
+    secrets: [farma, flows, orquestrador]
+    volumes:
+      - coleta:/var/lib/nexoflow-farma-chats-prod:ro
+      - conferencia:/var/lib/nexoflow-hibrido
+      - resumo:/var/lib/nexoflow-hibrido-resumo
+volumes:
+  coleta: {external: true, name: nexoflow-farma-chats-prod}
+  conferencia: {}
+  resumo: {}
+networks:
+  n8n: {external: true, name: '${FARMA_HIBRIDO_PROD_N8N_REDE:?rede privada n8n}'}
+  fontes: {external: true, name: '${FARMA_HIBRIDO_PROD_FONTES_REDE:?rede privada de fontes FARMA}'}
+secrets:
+  farma: {file: '${FARMA_HIBRIDO_PROD_API_FILE:?leitura FarmaLíder}'}
+  flows: {file: '${FARMA_HIBRIDO_PROD_FLOWS_FILE:?leitura Weni Flows}'}
+  orquestrador: {file: '${FARMA_HIBRIDO_PROD_N8N_FILE:?credencial n8n da conferência em produção}'}

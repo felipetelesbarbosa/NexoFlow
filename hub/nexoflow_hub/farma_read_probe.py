@@ -7,6 +7,9 @@ import re
 from contextlib import contextmanager
 from time import monotonic
 
+import requests
+from urllib3.exceptions import HTTPError as StreamHTTPError
+
 from order_history import HistoryQuery, page_envelope
 
 from .real_read_transport import (
@@ -136,7 +139,7 @@ def _directory_items(response, deadline):
 
 
 @contextmanager
-def farmalider_client_from_worker(*, production=False, cooldown=None, hybrid=False):
+def farmalider_client_from_worker(*, production=False, cooldown=None, hybrid=False, deadline=None):
     """Reutiliza cliente Windows, fixando a rota externa sem fallback corporativo."""
     require_scope(production=production)
     token = private_token("HUB_FARMALIDER_TOKEN_FILE")
@@ -169,6 +172,8 @@ def farmalider_client_from_worker(*, production=False, cooldown=None, hybrid=Fal
                 proxy_expected="http://farma-fontes-egress:3128",
                 stream_path=PREFIX + "clientes/FARMA",
             )
+            if deadline is not None:
+                session.deadline = min(session.deadline, deadline)
             session.headers.update({"Accept": "application/json"})
             return session
 
@@ -178,22 +183,47 @@ def farmalider_client_from_worker(*, production=False, cooldown=None, hybrid=Fal
             session = self._get_session()
             url = EXTERNAL + self._delivery_path("clientes/FARMA")
             # Uma tentativa com limite e pausa durável em 429 no SourceSession.
-            with session.get(
-                url,
-                params={"token": self.token},
-                timeout=(30, 120),
-                stream=True,
-                allow_redirects=False,
-            ) as response:
-                if response.status_code != 200:
-                    error = ProbePending("CADASTRO_OFICIAL_INDISPONIVEL")
-                    error.http = response.status_code
-                    raise error
-                yield from _directory_items(response, monotonic() + 360)
+            started = monotonic()
+            status = None
+            network_error = False
+            try:
+                with session.get(
+                    url,
+                    params={"token": self.token},
+                    timeout=(30, 120),
+                    stream=True,
+                    allow_redirects=False,
+                ) as response:
+                    status = response.status_code
+                    if status != 200:
+                        error = ProbePending("CADASTRO_OFICIAL_INDISPONIVEL")
+                        error.http = status
+                        raise error
+                    body_deadline = monotonic() + 360
+                    if deadline is not None:
+                        body_deadline = min(body_deadline, deadline)
+                    yield from _directory_items(response, body_deadline)
+            except (requests.RequestException, StreamHTTPError, TimeoutError):
+                network_error = True
+                reason = (
+                    "CADASTRO_OFICIAL_SEM_RESPOSTA" if status is None
+                    else "CADASTRO_OFICIAL_LEITURA_INTERROMPIDA"
+                )
+                error = ProbePending(reason)
+                error.http = status
+                raise error from None
+            finally:
+                if status is not None or network_error:
+                    self._record_request(
+                        monotonic() - started,
+                        status_code=status,
+                        network_error=network_error,
+                        endpoint_label="clientes/segmento",
+                    )
 
         def read_latest_for_hybrid(self, cpf):
-            if not hybrid or production:
-                raise ProbePending("ESCOPO_FARMA_HML_OBRIGATORIO")
+            if not hybrid:
+                raise ProbePending("CONSULTA_FORA_ESCOPO_LEITURA")
             # O endpoint bruto evita o cache global de últimos pedidos e a
             # auditoria nominal do CLI Windows. A identidade é conferida pelo chamador.
             return self._request_json(

@@ -5,7 +5,10 @@ import sqlite3
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import UTC, datetime
+from time import monotonic
 from uuid import uuid4
+
+from requests.exceptions import RequestException
 
 from business_identity import cpf_checksum_valid
 from order_history import HistoryError, IdentityIndex, _cpf, identity, normalize_order
@@ -22,6 +25,8 @@ CREATE TABLE IF NOT EXISTS tickets (
 CREATE INDEX IF NOT EXISTS tickets_encerramento ON tickets(encerramento);
 CREATE INDEX IF NOT EXISTS tickets_dono ON tickets(dono);
 CREATE UNIQUE INDEX IF NOT EXISTS tickets_pedido ON tickets(pedido) WHERE pedido IS NOT NULL;
+CREATE TABLE IF NOT EXISTS incremental_releituras (
+    ticket TEXT PRIMARY KEY REFERENCES tickets(id), tentado TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS recibos (
     id TEXT PRIMARY KEY, etapa TEXT NOT NULL, corte TEXT NOT NULL, resumo TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS recibos_n8n (
@@ -124,6 +129,29 @@ def collect_chats(path, source, start, cutoff, *, execution_id=None, ambiente="h
         )
 
 
+def import_collected_tickets(path, collector):
+    """Importa somente a fila confirmada do coletor de produção em uma leitura consistente."""
+    uri = collector.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as source, closing(connect(path)) as target:
+        source.execute("BEGIN")
+        invalid = source.execute(
+            """SELECT 1 FROM recibos WHERE etapa <> 'coleta'
+               OR json_extract(resumo,'$.ambiente') IS NOT 'producao' LIMIT 1"""
+        ).fetchone()
+        confirmed = source.execute(
+            """SELECT 1 FROM recibos WHERE json_extract(resumo,'$.estado')='conferido'
+               AND json_extract(resumo,'$.paginacao_completa')=1 LIMIT 1"""
+        ).fetchone()
+        if invalid or not confirmed:
+            raise ProbePending("COLETA_PRODUCAO_NAO_CONFIRMADA")
+        with target:
+            target.executemany(
+                """INSERT INTO tickets(id,contato,abertura,encerramento) VALUES(?,?,?,?)
+                   ON CONFLICT(id) DO NOTHING""",
+                source.execute("SELECT id,contato,abertura,encerramento FROM tickets"),
+            )
+
+
 def directory(customers):
     owners, conflicts = {}, set()
     entries = []
@@ -213,13 +241,15 @@ def read_order(farm, owner, cpf, cutoff):
     return record, "VALIDADO"
 
 
-def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=None):
+def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=None, ambiente="homologacao", deadline=None):
+    stamp = iso_stamp(cutoff.isoformat())
     with closing(connect(path)) as db:
         rows = db.execute(
-            """SELECT id,contato,abertura,encerramento FROM tickets
-               WHERE motivo='AGUARDANDO' AND encerramento <= ?
-               ORDER BY encerramento,id LIMIT ?""",
-            (iso_stamp(cutoff.isoformat()), limit),
+            """SELECT t.id,t.contato,t.abertura,t.encerramento FROM tickets t
+               LEFT JOIN incremental_releituras r ON r.ticket=t.id
+               WHERE t.motivo='AGUARDANDO' AND t.encerramento <= ?
+               ORDER BY coalesce(r.tentado,t.encerramento),t.encerramento,t.id LIMIT ?""",
+            (stamp, limit),
         ).fetchall()
         if not rows:
             with db:
@@ -228,22 +258,55 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=N
                     "incremental",
                     cutoff,
                     {
+                        "estado": "conferido",
                         "pedidos_conciliados": 0,
                         "consultas_api": {},
                         "casos_ambiguos": 0,
                         "encaminhados_historico": 0,
                     },
-                    execution_id=execution_id,
+                    execution_id=execution_id, ambiente=ambiente,
                 )
+        from farmalider_client import (
+            FarmaliderAuthError,
+            FarmaliderError,
+            FarmaliderUnavailableError,
+        )
+        from weni_client import WeniError
+
         index, owners, conflicts = directory(farm.iter_clientes_segmento("FARMA"))
         contacts, latest = {}, {}
         matched = defaultdict(list)
         records = {}
         delayed = {}
+        retry = {}
+        contact_errors, order_errors = {}, {}
         official_owners = {}
+        interrupted = None
+        http_status = None
         for ticket, uid, opened, ended in rows:
+            if deadline is not None and monotonic() >= deadline:
+                interrupted = "LIMITE_DE_TEMPO_INCREMENTAL"
+                break
+            if uid in contact_errors:
+                retry[ticket] = contact_errors[uid]
+                continue
             if uid not in contacts:
-                contact = weni.get_contact(uuid=uid)
+                try:
+                    contact = weni.get_contact(uuid=uid)
+                except ProbePending as exc:
+                    interrupted = (
+                        "LIMITE_DE_TEMPO_INCREMENTAL" if str(exc) == "LIMITE_AMOSTRA_EXCEDIDO"
+                        else "WENI_FLOWS_INDISPONIVEL"
+                    )
+                    http_status = exc.http
+                    break
+                except (WeniError, RequestException, TimeoutError) as exc:
+                    retry[ticket] = contact_errors[uid] = "WENI_CONTATO_INDISPONIVEL"
+                    if isinstance(exc, WeniError) and exc.status_code in {401, 403, 429}:
+                        interrupted = retry[ticket]
+                        http_status = exc.status_code
+                        break
+                    continue
                 contacts[uid] = (
                     contact if contact and str(contact.get("uuid")) == uid else None
                 )
@@ -257,8 +320,27 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=N
                 continue
             owner, cpf = locator
             official_owners[ticket] = owner
+            if owner in order_errors:
+                retry[ticket] = order_errors[owner]
+                continue
             if owner not in latest:
-                latest[owner] = read_order(farm, owner, cpf, cutoff)
+                try:
+                    latest[owner] = read_order(farm, owner, cpf, cutoff)
+                except ProbePending as exc:
+                    if str(exc) == "FARMALIDER_RETRY_AFTER":
+                        interrupted, http_status = "FARMALIDER_RETRY_AFTER", 429
+                    elif str(exc) == "LIMITE_AMOSTRA_EXCEDIDO":
+                        interrupted = "LIMITE_DE_TEMPO_INCREMENTAL"
+                    else:
+                        interrupted = retry[ticket] = "FARMALIDER_CONSULTA_INDISPONIVEL"
+                        http_status = exc.http
+                    break
+                except (FarmaliderError, HistoryError, RequestException, TimeoutError) as exc:
+                    retry[ticket] = order_errors[owner] = "FARMALIDER_CONSULTA_INDISPONIVEL"
+                    if isinstance(exc, (FarmaliderAuthError, FarmaliderUnavailableError)):
+                        interrupted = retry[ticket]
+                        break
+                    continue
             order, reason = latest[owner]
             if not order:
                 delayed[ticket] = reason
@@ -307,27 +389,53 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=N
                 "UPDATE tickets SET motivo=? WHERE id=?",
                 [(reason, ticket) for ticket, reason in delayed.items()],
             )
+            db.executemany(
+                """INSERT INTO incremental_releituras(ticket,tentado) VALUES(?,?)
+                   ON CONFLICT(ticket) DO UPDATE SET tentado=excluded.tentado""",
+                [(ticket, stamp) for ticket in retry],
+            )
+            db.executemany(
+                "DELETE FROM incremental_releituras WHERE ticket=?",
+                [(ticket,) for ticket in confirmed.keys() | delayed.keys()],
+            )
+            pending = Counter(delayed.values()) + Counter(retry.values())
+            if interrupted and interrupted not in retry.values():
+                pending[interrupted] += 1
+            waiting = db.execute(
+                """SELECT count(*) FROM incremental_releituras r JOIN tickets t ON t.id=r.ticket
+                   WHERE t.motivo='AGUARDANDO' AND t.encerramento <= ?""",
+                (stamp,),
+            ).fetchone()[0]
+            unprocessed = len(rows) - len(confirmed) - len(delayed) - len(retry)
+            if unprocessed:
+                pending["TICKETS_NAO_PROCESSADOS"] = unprocessed
+            if waiting > len(retry):
+                pending["TICKETS_AGUARDANDO_RELEITURA"] = waiting - len(retry)
+            metrics = farm.metrics_snapshot()
+            telemetry = {
+                "contatos": len(contacts) + len(contact_errors),
+                "clientes_por_cpf": len(latest) + len(order_errors),
+                "cadastro": 1,
+                "farmalider_http": int(metrics["total_requests"]),
+            }
+            if errors := int(metrics.get("server_errors", 0)):
+                telemetry["farmalider_5xx"] = errors
             return save_receipt(
                 db,
                 "incremental",
                 cutoff,
                 {
+                    "estado": "parcial" if waiting or interrupted else "conferido",
+                    "http_origem": http_status,
                     "pedidos_conciliados": len(confirmed),
                     "casos_ambiguos": sum(
                         reason == "AMBIGUO" for reason in delayed.values()
                     ),
                     "encaminhados_historico": len(delayed),
-                    "consultas_api": {
-                        "contatos": len(contacts),
-                        "clientes_por_cpf": len(latest),
-                        "cadastro": 1,
-                        **{
-                            "farmalider_http": farm.metrics_snapshot()["total_requests"]
-                        },
-                    },
-                    "pendencias": dict(Counter(delayed.values())),
+                    "consultas_api": telemetry,
+                    "pendencias": dict(pending),
                 },
-                execution_id=execution_id,
+                execution_id=execution_id, ambiente=ambiente,
             )
 
 
@@ -374,7 +482,7 @@ def review_pending_tickets(db, staged, query):
     return verified
 
 
-def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execution_id=None):
+def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execution_id=None, ambiente="homologacao"):
     with closing(connect(path)) as db, closing(sqlite3.connect(spool)) as staging:
         staged = HistoryStore(staging, "FARMA")
         canonical = HistoryStore(db, "FARMA")
@@ -388,6 +496,7 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execut
             return previous
         # A página confirmada pertence à data civil; a observação oficial
         # da resposta valida emissões do pedido.
+        failure = None
         try:
             result = collect(
                 farm,
@@ -399,6 +508,7 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execut
                 use_page_receipt_time=True,
             )
         except HistoryError as exc:
+            failure = "HISTORICO_ORIGEM_NAO_CONFIRMADO"
             if str(exc) in {
                 "TOTAL_INSTAVEL_RECONCILIAR",
                 "PAGINA_REPETIDA_RECONCILIAR",
@@ -406,6 +516,7 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execut
                 staged.begin(query, restart=True)
             result = dict(staged.state(query), pages_this_run=0)
         except Exception:
+            failure = "HISTORICO_ORIGEM_INDISPONIVEL"
             result = dict(staged.state(query), pages_this_run=0)
         complete = (
             result["status"] == "extraida"
@@ -417,22 +528,26 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execut
         cursor = result["next_page"]
         if type(cursor) is not int:
             raise ProbePending("CHECKPOINT_INVALIDO")
+        metrics = farm.metrics_snapshot()
+        telemetry = {"farmalider_http": int(metrics["total_requests"])}
+        if errors := int(metrics.get("server_errors", 0)):
+            telemetry["farmalider_5xx"] = errors
         report = {
             "paginacao_completa": complete,
             "inicio": query.start,
             "fim": query.end,
             "proxima_pagina": cursor,
             "paginas_confirmadas": cursor - 1,
-            "consultas_api": {
-                "farmalider_http": farm.metrics_snapshot()["total_requests"]
-            },
+            "consultas_api": telemetry,
             "pedidos_recuperados": None,
             "pedidos_atualizados": None,
             "estado": "parcial",
         }
         if not complete:
+            if failure:
+                report["pendencias"] = {failure: 1}
             with db:
-                return save_receipt(db, "historico", cutoff, report, execution_id=execution_id)
+                return save_receipt(db, "historico", cutoff, report, execution_id=execution_id, ambiente=ambiente)
         recovered, changes = 0, Counter()
         try:
             with db:
@@ -506,7 +621,7 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execut
                     observacoes_antigas=changes["observacao_antiga"],
                     tickets_reconferidos=review_pending_tickets(db, staged, query),
                 )
-                receipt = save_receipt(db, "historico", cutoff, report, execution_id=execution_id)
+                receipt = save_receipt(db, "historico", cutoff, report, execution_id=execution_id, ambiente=ambiente)
                 db.execute(
                     "INSERT INTO historico_confirmado VALUES(?,?)",
                     (spool.name, json.dumps(receipt)),
@@ -517,4 +632,4 @@ def reconcile_history(path, spool, farm, query, cutoff, *, max_pages=100, execut
                 estado="parcial", paginacao_completa=False, pendencias={str(exc): 1}
             )
             with db:
-                return save_receipt(db, "historico", cutoff, report, execution_id=execution_id)
+                return save_receipt(db, "historico", cutoff, report, execution_id=execution_id, ambiente=ambiente)

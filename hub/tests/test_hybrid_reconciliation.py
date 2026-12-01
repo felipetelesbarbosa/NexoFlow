@@ -105,12 +105,19 @@ def test_contact_urn_and_phone_require_exclusive_same_name():
 
 
 def test_retry_after_survives_a_new_historical_round(tmp_path, monkeypatch):
+    import json
+
     from nexoflow_hub import hybrid_service
     from nexoflow_hub.real_read_transport import ProbePending
 
     monkeypatch.setattr(hybrid_service, "STATE", tmp_path)
     with pytest.raises(ProbePending, match="FARMALIDER_RETRY_AFTER"):
         hybrid_service.farm_cooldown("120")
+    state = tmp_path / "farma-retomar.json"
+    first = json.loads(state.read_text())["retomar"]
+    with pytest.raises(ProbePending, match="FARMALIDER_RETRY_AFTER"):
+        hybrid_service.farm_cooldown("5")
+    assert json.loads(state.read_text())["retomar"] == first
     with pytest.raises(ProbePending, match="FARMALIDER_RETRY_AFTER"):
         hybrid_service.farm_cooldown()
 
@@ -314,3 +321,182 @@ def test_history_recovers_ticket_that_did_not_match_latest(tmp_path):
             "1",
             "HISTORICO_COMPATIVEL",
         )
+
+
+def test_prod_queue_is_read_only_and_repeat_preserves_decision(tmp_path):
+    from nexoflow_hub.hybrid_reconciliation import (
+        import_collected_tickets,
+        save_receipt,
+    )
+    from nexoflow_hub.real_read_transport import ProbePending
+
+    source, target = tmp_path / "coleta.sqlite3", tmp_path / "conferencia.sqlite3"
+    with closing(connect(source)) as db, db:
+        db.execute("INSERT INTO tickets(id,contato,abertura,encerramento) VALUES('a','b','c','d')")
+        save_receipt(db, "coleta", NOW, {"estado": "parcial"}, ambiente="producao")
+    with pytest.raises(ProbePending):
+        import_collected_tickets(target, source)
+    with closing(connect(source)) as db, db:
+        save_receipt(db, "coleta", NOW, {"estado": "conferido", "paginacao_completa": True}, ambiente="producao")
+    import_collected_tickets(target, source)
+    with closing(connect(target)) as db, db:
+        db.execute("UPDATE tickets SET motivo='CONCILIADO'")
+    import_collected_tickets(target, source)
+    with closing(connect(target)) as db:
+        assert db.execute("SELECT motivo FROM tickets").fetchall() == [("CONCILIADO",)]
+    with closing(connect(source)) as db, db:
+        assert db.execute("SELECT motivo FROM tickets").fetchall() == [("AGUARDANDO",)]
+        save_receipt(db, "coleta", NOW, {}, ambiente="homologacao")
+    with pytest.raises(ProbePending):
+        import_collected_tickets(target, source)
+
+
+def test_prod_history_retries_same_generation_with_prod_receipt(tmp_path):
+    path, spool = tmp_path / "prod.sqlite3", tmp_path / "geracao.sqlite3"
+    query = HistoryQuery("FARMA", "2026-11-27", "2026-11-27", 1)
+    farm = Source()
+    farm.failure = TimeoutError()
+    args = {"ambiente": "producao"}
+    partial = reconcile_history(path, spool, farm, query, NOW, execution_id="1", **args)
+    assert partial["ambiente"] == "producao" and partial["estado"] == "parcial"
+    assert partial["pendencias"] == {"HISTORICO_ORIGEM_INDISPONIVEL": 1}
+    farm.failure = None
+    confirmed = reconcile_history(path, spool, farm, query, NOW, execution_id="2", **args)
+    assert confirmed["ambiente"] == "producao" and confirmed["estado"] == "conferido"
+    assert reconcile_history(path, spool, farm, query, NOW, execution_id="3", **args) == confirmed
+    assert reconcile_incremental(path, farm, farm, NOW, **args)["ambiente"] == "producao"
+
+
+@pytest.mark.parametrize("upstream", ["consulta", "cadastro"])
+def test_prod_incremental_keeps_pending_receipt_and_retries_after_upstream_failure(tmp_path, monkeypatch, upstream):
+    from sys import modules
+
+    from nexoflow_hub import hybrid_service
+    from nexoflow_hub.hybrid_reconciliation import save_receipt
+    from nexoflow_hub.real_read_transport import ProbePending
+
+    monkeypatch.setitem(modules, "secrets_config", synthetic_settings)
+    from farmalider_client import FarmaliderError
+
+    collector = tmp_path / "coletor"
+    collector.mkdir()
+    collection_db = collector / "conciliacao.sqlite3"
+    with closing(connect(collection_db)) as db, db:
+        db.execute(
+            "INSERT INTO tickets(id,contato,abertura,encerramento) VALUES(?,?,?,?)",
+            ("sala", UID, "2026-11-27T03:00:00+00:00", "2026-11-27T17:00:00+00:00"),
+        )
+        save_receipt(db, "coleta", NOW, {"estado": "conferido", "paginacao_completa": True}, ambiente="producao")
+
+    class IntermittentSource(Source):
+        failure_mode = upstream
+
+        def iter_clientes_segmento(self, segment):
+            if self.failure_mode == "cadastro":
+                raise ProbePending("CADASTRO_OFICIAL_SEM_RESPOSTA")
+            yield from super().iter_clientes_segmento(segment)
+
+        def read_latest_for_hybrid(self, cpf):
+            if self.failure_mode == "consulta":
+                raise FarmaliderError(f"HTTP 500 para {cpf}")
+            return super().read_latest_for_hybrid(cpf)
+
+        def metrics_snapshot(self):
+            if self.failure_mode == "consulta":
+                return {"total_requests": 6, "server_errors": 6}
+            if self.failure_mode == "cadastro":
+                return {"total_requests": 1, "network_errors": 1}
+            return super().metrics_snapshot()
+
+    farm = IntermittentSource()
+
+    @contextmanager
+    def source(**kwargs):
+        assert kwargs["production"] is True
+        yield farm
+
+    token = "fixture" * 6
+    monkeypatch.setattr(hybrid_service, "STATE", tmp_path)
+    monkeypatch.setattr(hybrid_service, "REPORT", tmp_path / "resumo.json")
+    monkeypatch.setattr(hybrid_service, "COLLECTION_PROD_STATE", collector)
+    monkeypatch.setattr(hybrid_service, "require_scope", lambda **_: None)
+    monkeypatch.setattr(hybrid_service, "private_token", lambda _: token)
+    monkeypatch.setattr(hybrid_service, "farmalider_client_from_worker", source)
+    monkeypatch.setattr(hybrid_service, "weni_client_from_worker", source)
+
+    base = "/v1/farma/hibrido"
+    authorized = {"Authorization": "Bearer " + token}
+    with TestClient(hybrid_service.create_reconciliation_prod_app()) as api:
+        failed = api.post(base + "/incremental", headers={**authorized, "X-N8N-Execution-Id": "1864"})
+        assert failed.status_code == 200
+        partial = failed.json()
+        expected = "FARMALIDER_CONSULTA_INDISPONIVEL" if upstream == "consulta" else "CADASTRO_OFICIAL_SEM_RESPOSTA"
+        assert partial["pendencias"] == {expected: 1}
+        assert partial["estado"] == "parcial" and partial["ambiente"] == "producao"
+        assert partial["publicado"] is False and partial["execucao_n8n"] == "1864"
+        assert CPF not in failed.text and "cadastro-privado" not in failed.text
+        if upstream == "consulta":
+            assert partial["consultas_api"]["farmalider_http"] == 6
+            assert partial["consultas_api"]["farmalider_5xx"] == 6
+        else:
+            assert partial["consultas_api"] == {"farmalider_http": 1}
+        with closing(connect(tmp_path / "conciliacao.sqlite3")) as db:
+            assert db.execute("SELECT motivo,pedido FROM tickets").fetchall() == [("AGUARDANDO", None)]
+
+        farm.failure_mode = None
+        result = api.post(base + "/incremental", headers={**authorized, "X-N8N-Execution-Id": "1865"})
+        assert result.status_code == 200
+        assert result.json()["estado"] == "conferido" and result.json()["pedidos_conciliados"] == 1
+        assert api.get(base + "/recibos/1864", headers=authorized).json() == [partial]
+        with closing(connect(collection_db)) as db:
+            assert db.execute("SELECT motivo,pedido FROM tickets").fetchall() == [("AGUARDANDO", None)]
+
+
+def test_incremental_continua_com_outros_tickets_e_retoma_os_pendentes(tmp_path, monkeypatch):
+    from sys import modules
+
+    monkeypatch.setitem(modules, "secrets_config", synthetic_settings)
+    from weni_client import WeniError
+
+    pending_contact = str(UUID(int=101))
+
+    class IntermittentSource(Source):
+        failing = True
+
+        def get_contact(self, *, uuid):
+            if uuid == pending_contact:
+                if self.failing:
+                    raise WeniError("detalhe privado", status_code=500)
+                return None
+            return super().get_contact(uuid=uuid)
+
+    farm = IntermittentSource()
+    path = tmp_path / "releituras.sqlite3"
+    with closing(connect(path)) as db, db:
+        db.executemany(
+            "INSERT INTO tickets(id,contato,abertura,encerramento) VALUES(?,?,?,?)",
+            [
+                (ticket, uid, "2026-11-27T03:00:00+00:00", "2026-11-27T17:00:00+00:00")
+                for ticket, uid in (("a", pending_contact), ("b", UID))
+            ],
+        )
+    cutoff = NOW - timedelta(minutes=30)
+    exhausted = reconcile_incremental(path, farm, farm, cutoff, deadline=0)
+    assert exhausted["estado"] == "parcial" and exhausted["pendencias"]["TICKETS_NAO_PROCESSADOS"] == 2
+
+    first = reconcile_incremental(path, farm, farm, NOW, limit=1)
+    assert first["estado"] == "parcial" and first["pendencias"] == {"WENI_CONTATO_INDISPONIVEL": 1}
+    later = NOW + timedelta(minutes=30)
+    second = reconcile_incremental(path, farm, farm, later, limit=1)
+    assert second["estado"] == "parcial" and second["pedidos_conciliados"] == 1
+    assert second["pendencias"] == {"TICKETS_AGUARDANDO_RELEITURA": 1}
+
+    farm.failing = False
+    resumed = reconcile_incremental(path, farm, farm, later + timedelta(minutes=30), limit=1)
+    assert resumed["estado"] == "conferido" and resumed["encaminhados_historico"] == 1
+    assert resumed["pedidos_conciliados"] == 0
+    with closing(connect(path)) as db:
+        assert db.execute("SELECT id,pedido,motivo FROM tickets ORDER BY id").fetchall() == [
+            ("a", None, "CONTATO_NAO_CONFIRMADO"), ("b", "1", "CONCILIADO"),
+        ]
+        assert db.execute("SELECT count(*) FROM incremental_releituras").fetchone() == (0,)
