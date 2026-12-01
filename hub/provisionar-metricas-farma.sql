@@ -43,6 +43,10 @@ BEGIN
         GRANT EXECUTE ON FUNCTION farma.ds_veiculacao_meta_v4(date,date,boolean),
             farma.ds_atribuicao_periodo_v1(date,date,boolean) TO nf_metricas_farma_leitor;
     END IF;
+    IF to_regprocedure('farma.ds_aquisicao_historica_v1(date,date,boolean)') IS NOT NULL THEN
+        GRANT EXECUTE ON FUNCTION
+            farma.ds_aquisicao_historica_v1(date,date,boolean) TO nf_metricas_farma_leitor;
+    END IF;
 END $$;
 CREATE OR REPLACE FUNCTION farma.ds_metricas_pedidos_anuncios(
     inicio date, fim date, tipo text, identificador text

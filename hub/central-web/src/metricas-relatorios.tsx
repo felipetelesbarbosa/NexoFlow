@@ -14,9 +14,10 @@ export type Anuncio = {
   anuncio: string | null; campanha: string | null;
   investimento: string | null; conversas: string | null; conversas_parciais: boolean;
   pedidos: number | null; receita_centavos: number | null; primeiras_compras: number | null;
+  novos_clientes_historicos?: number | null; cac_historico_centavos?: number | null;
   cpa_centavos: number | null; roas: string | null; cac_centavos: number | null; cobertura_parcial: boolean;
 };
-export type RelatorioAnuncios = Publicacao & { totais: Anuncio[]; anuncios: Anuncio[]; anuncios_limitados: boolean };
+export type RelatorioAnuncios = Publicacao & { totais: Anuncio[]; anuncios: Anuncio[]; anuncios_limitados: boolean; cac_historico_disponivel?: boolean };
 
 const numeros = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 3 });
 const decimal = (value: unknown): value is string =>
@@ -161,7 +162,12 @@ export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
     { titulo: "Conversas iniciadas", valor: contagem(totais.conversas, "Conversas pendentes") },
     { titulo: "CPA", valor: totais.cpa_centavos !== null ? dinheiro(totais.cpa_centavos) : totais.pedidos === 0 ? "Sem pedido" : "Cálculo pendente" },
     { titulo: "ROAS", valor: totais.roas !== null ? numeros.format(Number(totais.roas)) + "×" : Number(totais.investimento) === 0 && totais.investimento !== null ? "Sem investimento" : "Cálculo pendente" },
-    { titulo: "CAC", valor: totais.cac_centavos !== null ? dinheiro(totais.cac_centavos) : totais.primeiras_compras === 0 ? "Sem primeira compra" : "Primeira compra pendente" },
+    { titulo: relatorio.cac_historico_disponivel ? "CAC no período" : "CAC", valor: totais.cac_centavos !== null ? dinheiro(totais.cac_centavos) : totais.primeiras_compras === 0 ? "Sem primeira compra" : "Primeira compra pendente" },
+    ...(relatorio.cac_historico_disponivel ? [{
+      titulo: "CAC de novos clientes",
+      valor: totais.cac_historico_centavos != null ? dinheiro(totais.cac_historico_centavos)
+        : totais.novos_clientes_historicos === 0 ? "Sem novos clientes" : "Histórico de compras ou investimento incompleto",
+    }] : []),
   ] : ["Investimento", "Receita atribuída", "Pedidos atribuídos", "Conversas iniciadas", "CPA", "ROAS", "CAC"]
     .map((titulo) => ({ titulo, valor: "Sem veiculação" }));
   const anuncios = totais ? relatorio.anuncios.filter((row) => chave(row) === chave(totais)) : [];

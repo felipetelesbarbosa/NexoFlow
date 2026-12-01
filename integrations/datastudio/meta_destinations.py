@@ -328,7 +328,7 @@ def install_commercial(conn):
 
 
 def install_period_attribution(conn):
-    conn.execute("""CREATE OR REPLACE FUNCTION farma.ds_atribuicao_periodo_v1(
+    sql = """CREATE OR REPLACE FUNCTION farma.{name}(
         inicio date,fim date,resumo boolean)
     RETURNS TABLE(conta_id text,moeda text,fuso text,politica_atribuicao text,ad text,
       pedidos numeric,receita numeric,diretos numeric,receita_direta numeric,
@@ -362,10 +362,10 @@ def install_period_attribution(conn):
             sum((x->>'receita')::numeric) FILTER(WHERE x->>'vinculo'='direto') vd,
             count(*) FILTER(WHERE x->>'vinculo'='posterior') t,
             sum((x->>'receita')::numeric) FILTER(WHERE x->>'vinculo'='posterior') vt,
-            count(*) FILTER(WHERE (x->>'primeira_compra_desde')::date<=inicio
-              AND ((x->>'compra_anterior') IS NULL OR (x->>'compra_anterior')::date<inicio)) novos,
-            count(*) FILTER(WHERE ((x->>'compra_anterior') IS NULL OR (x->>'compra_anterior')::date<inicio)
-              AND ((x->>'primeira_compra_desde') IS NULL OR (x->>'primeira_compra_desde')::date>inicio)) incertos
+            count(*) FILTER(WHERE (x->>'primeira_compra_desde')::date<={cutoff}
+              AND ({new_buyer})) novos,
+            count(*) FILTER(WHERE ({new_buyer})
+              AND ((x->>'primeira_compra_desde') IS NULL OR (x->>'primeira_compra_desde')::date>{cutoff})) incertos
           FROM jsonb_array_elements(a.evidence->'pedidos') x
           WHERE (x->>'emissao')::date BETWEEN inicio AND fim
             AND (x->>'abertura')::date BETWEEN inicio AND fim
@@ -379,14 +379,24 @@ def install_period_attribution(conn):
         CASE WHEN sum(d)>0 OR bool_and(completo) THEN coalesce(sum(vd),0) END,
         CASE WHEN sum(t)>0 OR bool_and(completo) THEN sum(t) END,
         CASE WHEN sum(t)>0 OR bool_and(completo) THEN coalesce(sum(vt),0) END,
-        CASE WHEN bool_and(cobre_intervalo AND incertos=0)
+        CASE WHEN bool_and(cobre_intervalo{requires_complete} AND incertos=0)
           AND (sum(novos)>0 OR bool_and(completo)) THEN sum(novos) END,
         count(*) FILTER(WHERE NOT completo OR incertos>0)
       FROM por_anuncio a GROUP BY 1,2,3,4,5
-    $fn$""")
-    conn.execute(
-        "REVOKE ALL ON FUNCTION farma.ds_atribuicao_periodo_v1(date,date,boolean) FROM PUBLIC"
-    )
-    conn.execute(
-        "GRANT EXECUTE ON FUNCTION farma.ds_atribuicao_periodo_v1(date,date,boolean) TO nf_ds_farma_read"
-    )
+    $fn$"""
+
+    for name, cutoff, new_buyer, requires_complete in (
+        (
+            "ds_atribuicao_periodo_v1", "inicio",
+            "(x->>'compra_anterior') IS NULL OR (x->>'compra_anterior')::date<inicio", "",
+        ),
+        (
+            "ds_aquisicao_historica_v1", "DATE '2020-01-01'",
+            "(x->>'compra_anterior') IS NULL", " AND completo",
+        ),
+    ):
+        conn.execute(sql.format(name=name, cutoff=cutoff, new_buyer=new_buyer,
+                                requires_complete=requires_complete))
+        signature = f"farma.{name}(date,date,boolean)"
+        conn.execute(f"REVOKE ALL ON FUNCTION {signature} FROM PUBLIC")
+        conn.execute(f"GRANT EXECUTE ON FUNCTION {signature} TO nf_ds_farma_read")

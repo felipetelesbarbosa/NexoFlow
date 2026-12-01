@@ -519,12 +519,16 @@ class IdentityIndex:
         if len(name.split()) < 2:
             return "", "IDENTIDADE_NAO_COMPROVADA"
         phones = {_phone(value) for value in customer.get("telefones", ())} - {""}
-        email = str(customer.get("email") or "").strip().casefold()
+        emails = {
+            str(value or "").strip().casefold().removeprefix("mailto:")
+            for value in (customer.get("email"), *customer.get("emails", ()))
+        }
         candidates = {}
         for phone in phones:
             candidates.update(self.by_phone.get(phone, {}))
-        if "@" in email:
-            candidates.update(self.by_email.get(email, {}))
+        for email in emails:
+            if "@" in email:
+                candidates.update(self.by_email.get(email, {}))
         matches = [uid for uid, candidate, *_ in candidates.values() if candidate == name]
         if len(matches) == 1:
             return matches[0], "NOME_E_CANAL_CONFIRMADOS"

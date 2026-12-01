@@ -89,6 +89,30 @@ def test_priority_and_ambiguity():
     assert match_contact(contact("11144477735"), index, owners, conflicts)[0] is None
 
 
+def test_contact_urn_and_phone_require_exclusive_same_name():
+    record = dict(customer(), celular="(91) 99999-0000")
+    index, owners, conflicts = directory([record])
+    raw = contact()
+    raw["fields"].pop("email")
+    raw["urns"] = [f"mailto:{EMAIL}"]
+    assert match_contact(raw, index, owners, conflicts)[0] == ("10", CPF)
+    raw["urns"] = ["whatsapp:+5591999990000"]
+    assert match_contact(raw, index, owners, conflicts)[0] == ("10", CPF)
+    raw["urns"] = ["whatsapp:+5592999990000"]
+    assert match_contact(raw, index, owners, conflicts)[0] is None
+
+
+def test_retry_after_survives_a_new_historical_round(tmp_path, monkeypatch):
+    from nexoflow_hub import hybrid_service
+    from nexoflow_hub.real_read_transport import ProbePending
+
+    monkeypatch.setattr(hybrid_service, "STATE", tmp_path)
+    with pytest.raises(ProbePending, match="FARMALIDER_RETRY_AFTER"):
+        hybrid_service.farm_cooldown("120")
+    with pytest.raises(ProbePending, match="FARMALIDER_RETRY_AFTER"):
+        hybrid_service.farm_cooldown()
+
+
 @pytest.mark.parametrize("overlap", [False, True])
 def test_chats_and_incremental_do_not_duplicate(tmp_path, monkeypatch, overlap):
     from sys import modules

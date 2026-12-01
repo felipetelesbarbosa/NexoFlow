@@ -499,6 +499,35 @@ def test_cac_requires_history_for_every_candidate_in_the_selected_period(store):
         None,
         "Histórico de compras incompleto",
     ]
+    def new_customers():
+        with store.connect() as conn:
+            conn.execute("SET LOCAL ROLE nf_ds_farma_read")
+            return conn.execute(
+                "SELECT primeiros FROM farma.ds_aquisicao_historica_v1(%s,%s,true)",
+                ("2026-11-06", "2026-11-24"),
+            ).fetchone()["primeiros"]
+
+    assert new_customers() is None
+    revision = begin(store)
+    confirmed = dict(
+        evidence,
+        cobertura="conferida",
+        coletado_em="2026-11-26T05:00:00Z",
+        pedidos=[
+            dict(sale, primeira_compra_desde="2020-01-01"),
+            dict(sale, primeira_compra_desde="2020-01-01", compra_anterior="2026-11-01"),
+        ],
+    )
+    batch(
+        store,
+        revision,
+        "Meta_Ads_Diario",
+        [row("Meta_Ads_Diario", payload_api_json=json.dumps({"nf_pedidos_periodo_v1": confirmed}), **base)],
+    )
+    finish(store, revision)
+    assert new_customers() == 1
+    assert summary("2026-11-06")[:4] == [2, 100, 2, 50]
+
     revision = begin(store)
     batch(
         store,
@@ -514,3 +543,4 @@ def test_cac_requires_history_for_every_candidate_in_the_selected_period(store):
         None,
         "Histórico de compras incompleto",
     ]
+    assert new_customers() is None

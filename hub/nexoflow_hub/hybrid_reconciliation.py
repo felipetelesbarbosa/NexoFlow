@@ -145,6 +145,10 @@ def match_contact(contact, index, owners, conflicts):
                 *(contact.get("urns") or []),
             ],
             "email": data.get("email"),
+            "emails": [
+                urn for urn in contact.get("urns") or []
+                if isinstance(urn, str) and urn.casefold().startswith("mailto:")
+            ],
         }
     )
     if not owner or owner in conflicts:
