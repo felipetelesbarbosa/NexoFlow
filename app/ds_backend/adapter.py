@@ -649,6 +649,7 @@ class PostgresStore(GoogleSheetsStore):
                 version = status.get("version")
                 if (
                     type(version) is not int
+                    or not isinstance(receipt, dict)
                     or not ready_receipt_matches(
                         receipt, revision=self.revision, manifest_hash=digest(manifest),
                         version=version,
