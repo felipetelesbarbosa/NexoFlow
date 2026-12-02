@@ -56,12 +56,23 @@ function Remove-TestArtifacts {
 }
 
 function Invoke-Setup {
-    param([string]$Label, [int]$ExpectedExitCode = 0)
+    param([string]$Label, [int]$ExpectedExitCode = 0, [IO.FileStream]$PayloadLock)
 
     Write-Host "==> $Label"
     $outputLog = Join-Path $TempRoot "setup-stdout.txt"
     $errorLog = Join-Path $TempRoot "setup-stderr.txt"
     $process = Start-Process -FilePath (Join-Path $SetupDir "NexoFlow Setup.exe") -WorkingDirectory $SetupDir -RedirectStandardOutput $outputLog -RedirectStandardError $errorLog -PassThru
+    if ($PayloadLock) {
+        # A duração da inicialização varia entre runners. Solte o arquivo ao
+        # observar a retentativa do instalador para este executável específico.
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        while ($wait.Elapsed.TotalSeconds -lt 90 -and -not $process.WaitForExit(150)) {
+            if (Select-String -LiteralPath $outputLog -Pattern $PayloadWaitPattern -Quiet -ErrorAction SilentlyContinue) {
+                break
+            }
+        }
+        $PayloadLock.Dispose()
+    }
     if (-not $process.WaitForExit(240000)) {
         & taskkill.exe /PID $process.Id /T /F | Out-Null
         foreach ($path in @($outputLog, $errorLog, (Join-Path $env:TEMP "NexoFlow-Setup.log"))) {
@@ -200,26 +211,13 @@ try {
     $env:NEXOFLOW_PYTHON_EXE = $python
 
     # Reproduz o bloqueio transitório do payload no Setup real, sem relaxar o hash.
-    Add-Type -TypeDefinition @'
-using System;
-using System.IO;
-using System.Threading;
-public static class NexoFlowPayloadTestLock {
-    public static FileStream Hold(string path) {
-        FileStream handle = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
-        Thread worker = new Thread(delegate() { Thread.Sleep(10000); handle.Dispose(); });
-        worker.IsBackground = true;
-        worker.Start();
-        return handle;
-    }
-}
-'@
+    $PayloadWaitPattern = 'aguardando .* para validar a integridade: .*NexoFlow Noturno\.exe'
     Remove-Item Env:NEXOFLOW_PERFIL -ErrorAction SilentlyContinue
-    $payloadLock = [NexoFlowPayloadTestLock]::Hold((Join-Path $SetupDir 'payload\NexoFlow Noturno.exe'))
-    try { Invoke-Setup "Primeira instalação com arquivo do payload temporariamente em uso" }
+    $payloadLock = [IO.File]::Open((Join-Path $SetupDir 'payload\NexoFlow Noturno.exe'), 'Open', 'Read', 'None')
+    try { Invoke-Setup "Primeira instalação com arquivo do payload temporariamente em uso" -PayloadLock $payloadLock }
     finally { $payloadLock.Dispose() }
     $firstOutput = [IO.File]::ReadAllText((Join-Path $TempRoot 'setup-stdout.txt'), [Text.Encoding]::UTF8)
-    Assert-True ($firstOutput -match 'aguardando .* para validar a integridade') 'O teste nao exercitou a espera pelo arquivo do payload.'
+    Assert-True ($firstOutput -match $PayloadWaitPattern) 'O teste nao exercitou a espera pelo arquivo do payload.'
     Assert-True ($firstOutput -notmatch '\[1\] Farma') 'O Setup exibiu indevidamente a selecao de segmento.'
     Assert-True ([regex]::Matches($firstOutput, 'Dependências solicitadas nesta etapa').Count -eq 1) 'O Setup precisa concluir uma única etapa de instalação de dependências.'
     $env:NEXOFLOW_PERFIL = 'FARMA'
