@@ -87,8 +87,9 @@ def receive_request() -> dict:
 
 def command(args, *, env=None, timeout=120, log=None):
     if log is None:
-        return subprocess.run(args, env=env, timeout=timeout, check=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+        return subprocess.run(
+            args, env=env, timeout=timeout, check=True, capture_output=True
+        ).stdout
     with log.open("ab") as f:
         subprocess.run(args, env=env, timeout=timeout, check=True, stdout=f, stderr=f)
     return b""
@@ -271,7 +272,7 @@ def archive_matches(a: Path, release: Path) -> bool:
 
 def no_open_files(p: Path, recursive: bool = False) -> bool:
     args = ["lsof", "-t"] + (["+D", str(p)] if recursive else [str(p)])
-    r = subprocess.run(args, timeout=60, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    r = subprocess.run(args, timeout=60, capture_output=True)
     return r.returncode == 1 and not r.stdout and not r.stderr
 
 

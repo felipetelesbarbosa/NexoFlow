@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import maintenance as m
 import bridge
+import maintenance as m
 
 
 class StorageSafetyTests(unittest.TestCase):
@@ -43,11 +43,15 @@ class StorageSafetyTests(unittest.TestCase):
 
     def test_archive_only_if_every_file_matches(self):
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d); dest=root/"extracted";dest.mkdir()
+            root = Path(d)
+            dest = root / "extracted"
+            dest.mkdir()
             (dest/"code.txt").write_bytes(b"same")
             a=root/"source.tar.gz"
             with tarfile.open(a,"w:gz") as tf:
-                t=tarfile.TarInfo("repo/code.txt");t.size=4;tf.addfile(t,io.BytesIO(b"same"))
+                t = tarfile.TarInfo("repo/code.txt")
+                t.size = 4
+                tf.addfile(t, io.BytesIO(b"same"))
             self.assertTrue(m.archive_matches(a,dest))
             (dest/"code.txt").write_bytes(b"diff")
             self.assertFalse(m.archive_matches(a,dest))
@@ -59,4 +63,5 @@ class StorageSafetyTests(unittest.TestCase):
         self.assertFalse(bridge.authenticated("Bearer wrong","private"))
         self.assertFalse(bridge.authenticated("Bearer ",""))
 
-if __name__=="__main__":unittest.main()
+if __name__ == "__main__":
+    unittest.main()
