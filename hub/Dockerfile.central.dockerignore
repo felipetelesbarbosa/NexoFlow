@@ -13,6 +13,8 @@
 !hub/nexoflow_hub/config.py
 !hub/nexoflow_hub/contracts.py
 !hub/nexoflow_hub/store.py
+!hub/nexoflow_hub/hybrid_contract.py
+!hub/nexoflow_hub/source_receipts.py
 !hub/nexoflow_hub/weni_events.py
 !app/
 !app/order_history.py
