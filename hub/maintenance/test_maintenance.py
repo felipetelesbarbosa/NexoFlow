@@ -4,6 +4,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import bridge
 import maintenance as m
@@ -57,6 +58,14 @@ class StorageSafetyTests(unittest.TestCase):
             self.assertFalse(m.archive_matches(a,dest))
             (dest/"code.txt").unlink()
             self.assertFalse(m.archive_matches(a,dest))
+
+    def test_bridge_status_uses_only_fixed_paths(self):
+        with patch.object(Path, "read_text", return_value='{"estado": "concluida"}') as read:
+            self.assertEqual(bridge.get_status("limpeza"), {"estado": "concluida"})
+            self.assertEqual(bridge.get_status("monitorar"), {"estado": "concluida"})
+            self.assertEqual(bridge.get_status("../request/request"), {})
+            self.assertEqual(bridge.get_status("/etc/passwd"), {})
+        self.assertEqual(read.call_count, 2)
 
     def test_bridge_auth(self):
         self.assertTrue(bridge.authenticated("Bearer private","private"))

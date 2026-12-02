@@ -12,7 +12,10 @@ from pathlib import Path
 
 TOKEN = Path("/run/secrets/maintenance_token")
 REQUEST = Path("/request/request.json")
-STATUS = Path("/status")
+STATUS_FILES = {
+    "limpeza": Path("/status/limpeza.json"),
+    "monitorar": Path("/status/monitorar.json"),
+}
 ROUTES = {"/limpeza": "limpeza", "/monitorar": "monitorar"}
 TERMINAL = {"concluida", "adiada", "falhou"}
 MUTEX = threading.Lock()
@@ -23,8 +26,11 @@ def authenticated(header: str, token: str) -> bool:
 
 
 def get_status(action: str) -> dict:
+    path = STATUS_FILES.get(action)
+    if path is None:
+        return {}
     try:
-        obj = json.loads((STATUS / (action + ".json")).read_text())
+        obj = json.loads(path.read_text(encoding="utf-8"))
         return obj if isinstance(obj, dict) else {}
     except (OSError, ValueError):
         return {}
