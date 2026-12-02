@@ -11,7 +11,9 @@ from urllib.parse import urljoin
 from uuid import UUID
 
 import psycopg
+import requests
 from psycopg.rows import dict_row
+from urllib3.exceptions import ReadTimeoutError
 
 from pedido_utils import BUSINESS_TIMEZONE
 from publication_receipt import ready_receipt_matches
@@ -62,6 +64,19 @@ class FlowsEvents:
     def __init__(self, session):
         self.session = session
 
+    def _page(self, url, params):
+        # Repetir o mesmo GET conserva o cursor e o prazo absoluto da sessão.
+        for seconds in (20, 60):
+            try:
+                return self.session.get(url, params=params, timeout=(5, seconds), allow_redirects=False)
+            except requests.Timeout:
+                continue
+            except requests.ConnectionError as exc:
+                # requests envolve timeouts ocorridos durante a leitura do corpo.
+                if not exc.args or not isinstance(exc.args[0], ReadTimeoutError):
+                    raise
+        raise ProbePending("WENI_EVENTOS_TIMEOUT")
+
     def pages(self, after, before, query):
         url = self.url
         params = dict(
@@ -74,9 +89,7 @@ class FlowsEvents:
         previous = None
         cursors = set()
         while True:
-            response = self.session.get(
-                url, params=params, timeout=(5, 20), allow_redirects=False
-            )
+            response = self._page(url, params)
             if response.status_code != 200:
                 raise ProbePending(f"WENI_HTTP_{response.status_code}")
             body = response.json()
@@ -194,7 +207,7 @@ def weni_inputs(client, first, last, cutoff, ads):
     for urn in sorted({e["contact_urn"] for e in events.values()}):
         conversations[urn] = parse_conversations(
             client.list_conversation_classifications(
-                urn, after=begin, before=min(cutoff, stop + timedelta(days=8))
+                urn, after=begin, before=cutoff
             ),
             urn,
         )
@@ -300,6 +313,7 @@ def commercial_period(first, last, observation, deadline, *, closed=False):
             (*group, sorted({r["anuncio_id"] for r in media})),
         ).fetchall()
     evidence = defaultdict(list)
+    cohort_stages = {}
     report = audit_conversations(
         {"BI_Meta_Resultados": media},
         events,
@@ -314,6 +328,7 @@ def commercial_period(first, last, observation, deadline, *, closed=False):
         last,
         cutoff,
         period_evidence=evidence,
+        cohort_stages=cohort_stages,
     )
     commercial = aggregate(context, group, report, cutoff)
 
@@ -343,6 +358,7 @@ def commercial_period(first, last, observation, deadline, *, closed=False):
             for k in ("emissao", "abertura")
         )
     )
+    commercial["conferencia_pedidos"] = compare_signatures(released, observed, cohort_stages)
     commercial["pacotes_conciliados"] = (
         bool(packages)
         and observed == released
@@ -371,7 +387,47 @@ def commercial_period(first, last, observation, deadline, *, closed=False):
             novos_clientes=None,
             cac=None,
         )
+    if (
+        commercial["novos_clientes"] == 0
+        and not commercial["apuracao_integral"]
+        and not all(row["evidencia"].get("cobertura") == "conferida" for row in packages)
+    ):
+        commercial.update(novos_clientes=None, situacao_cac="historico_incompleto")
     return commercial
+
+
+def compare_signatures(released, observed, cohort_stages):
+    """Os pacotes v20 preservam anúncio, datas, receita e vínculo, sem ID do pedido."""
+    def without_link(signatures):
+        result = Counter()
+        for signature, count in signatures.items():
+            result[signature[:-1]] += count
+        return result
+
+    missing = released - observed
+    extra = observed - released
+    missing_orders = without_link(missing)
+    extra_orders = without_link(extra)
+    link_changes = missing_orders & extra_orders
+    missing_orders -= link_changes
+    extra_orders -= link_changes
+
+    def totals(rows):
+        cents = sum((key[-1] * 100 * count for key, count in rows.items()), Decimal(0))
+        return {"quantidade": rows.total(), "receita_centavos": int(cents)}
+
+    stages = Counter()
+    for (ad, opening, _, _), count in missing_orders.items():
+        seen = cohort_stages.get((ad, opening), set())
+        stage = next((s for s in ("pedido_elegivel", "identidade", "classificacao", "ctwa")
+                      if s in seen), "sem_ctwa_no_dia")
+        stages[stage] += count
+    return {
+        "somente_ready": totals(missing_orders),
+        "somente_replay": totals(extra_orders),
+        "somente_vinculo_divergente": totals(link_changes),
+        "etapa_observada_na_coorte_das_ausencias": dict(stages),
+    }
 
 
 def aggregate(context, group, report, cutoff):
@@ -387,6 +443,7 @@ def aggregate(context, group, report, cutoff):
         proven = False
     return context | {
         "grupo": list(group),
+        "compradores_por_evidencia_historica": report["compradores_por_evidencia_historica"],
         "situacao": "conferida"
         if proven and report["status"] == "conferida"
         else "cobertura_incompleta",

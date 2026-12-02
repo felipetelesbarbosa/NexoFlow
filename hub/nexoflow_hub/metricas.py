@@ -376,6 +376,9 @@ def read_ads(
             if feed.get("grupo") != [total.conta, total.moeda, total.fuso, total.atribuicao]:
                 continue
             historical_cac = True
+            if feed.get("conferencia_pedidos") and feed.get("situacao_cac") == "historico_incompleto":
+                total.novos_clientes_historicos = None
+                total.cac_historico_centavos = None
             if not (feed.get("pacotes_conciliados") or feed.get("apuracao_integral")):
                 continue
             if (feed["investimento_brl"] is None or total.investimento != Decimal(feed["investimento_brl"])

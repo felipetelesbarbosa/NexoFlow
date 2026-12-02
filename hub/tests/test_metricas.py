@@ -162,7 +162,7 @@ def test_wrong_revision_absent_ready_wrong_role_and_missing_amount(source):
         metricas.read_sales("", DAY, DAY)
 
 
-def test_ads_accepts_proof_only_for_matching_uuid_period_and_totals(source, tmp_path):
+def test_ads_accepts_proof_only_for_matching_uuid_period_and_totals(source, tmp_path, monkeypatch):
     from datetime import UTC, datetime
 
     from nexoflow_hub import source_receipts
@@ -180,6 +180,20 @@ def test_ads_accepts_proof_only_for_matching_uuid_period_and_totals(source, tmp_
     record = source_receipts.reserve(tmp_path,"meta","123",datetime.now(UTC))
     source_receipts.finish(tmp_path,record | dict(estado="parcial",inicio=str(DAY),fim=str(DAY),comercial=proof))
     assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).totais[0].cac_historico_centavos == 1296
+    def previous_cac(_db, _start, _end, totals):
+        totals[0].novos_clientes_historicos = 1
+        totals[0].cac_historico_centavos = 1296
+        return True
+
+    partial = dict(proof, conferencia_pedidos={"somente_ready": {"quantidade": 1}},
+                   novos_clientes=None, cac=None, situacao_cac="historico_incompleto", pacotes_conciliados=False)
+    with monkeypatch.context() as patch:
+        patch.setattr(metricas, "_attach_historical_cac", previous_cac)
+        source_receipts.finish(tmp_path, record | dict(estado="parcial", comercial=partial))
+        total = metricas.read_ads("", DAY, DAY, aggregates=tmp_path).totais[0]
+        assert total.cac_historico_centavos is None and total.novos_clientes_historicos is None
+        assert total.pedidos == 2 and total.receita_centavos == 31220
+    source_receipts.finish(tmp_path, record | dict(estado="parcial", comercial=proof))
     observed["receita"] = Decimal("311.19")
     assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).totais[0].cac_historico_centavos is None
     source["rows"] = []

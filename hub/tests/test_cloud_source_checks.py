@@ -191,3 +191,44 @@ def test_commercial_events_read_flat_pages_and_official_cursor_before_confirming
     with pytest.raises(ProbePending, match="CURSOR_WENI_INVALIDO"):
         list(FlowsEvents(session).list_ctwa_events(after=clock, before=clock))
     assert session.offsets == [0]
+
+
+def test_weni_retries_the_interrupted_page_only():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import requests
+    from nexoflow_hub.commercial_feed import FlowsEvents
+    from urllib3.exceptions import ReadTimeoutError
+
+    clock = datetime.fromisoformat("2026-12-01T00:00:00-03:00")
+    url = FlowsEvents.url + "?cursor=next"
+    first = SimpleNamespace(status_code=200, json=lambda: {"results": [{"i": 1}], "next": url})
+    last = SimpleNamespace(status_code=200, json=lambda: {"results": [{"i": 2}], "next": None})
+    timeout = requests.ConnectionError(ReadTimeoutError(None, "", "timeout"))
+    session = Mock()
+    session.get.side_effect = [first, timeout, last]
+    assert list(FlowsEvents(session).list_ctwa_events(after=clock, before=clock)) == [{"i": 1}, {"i": 2}]
+    assert [c.args[0] for c in session.get.call_args_list] == [FlowsEvents.url, url, url]
+    session.get.side_effect = [first, requests.Timeout(), requests.Timeout()]
+    with pytest.raises(ProbePending, match="^WENI_EVENTOS_TIMEOUT$"):
+        list(FlowsEvents(session).list_ctwa_events(after=clock, before=clock))
+
+
+def test_published_signatures_preserve_multiplicity_and_classify_link_changes():
+    from collections import Counter
+    from decimal import Decimal
+
+    from nexoflow_hub.commercial_feed import compare_signatures
+
+    key = ("ad", "2026-11-01", "2026-11-02", Decimal("149.00"))
+    direct, later = (*key, "direto"), (*key, "posterior")
+    result = compare_signatures(
+        Counter({direct: 3}), Counter({direct: 1, later: 1}), {key[:2]: {"identidade", "ctwa"}}
+    )
+    assert result == {
+        "somente_ready": {"quantidade": 1, "receita_centavos": 14900},
+        "somente_replay": {"quantidade": 0, "receita_centavos": 0},
+        "somente_vinculo_divergente": {"quantidade": 1, "receita_centavos": 14900},
+        "etapa_observada_na_coorte_das_ausencias": {"identidade": 1},
+    }

@@ -1,4 +1,4 @@
-"""READY isolada e respostas CTWA sintéticas para os dois recortes aceitos."""
+"""READY isolada e respostas CTWA sintéticas para conferir os dois recortes."""
 
 import json
 import sys
@@ -17,7 +17,11 @@ from tests.datastudio.test_ds_database import DSN, begin, finish, store  # noqa:
 pytestmark = pytest.mark.skipif(not DSN, reason="PostgreSQL isolado")
 
 
-def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize(
+    ("replay_parcial", "cobertura_publicada"),
+    [(False, "dados_parciais"), (True, "dados_parciais"), (True, "conferida")],
+)
+def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch, replay_parcial, cobertura_publicada):  # noqa: F811
     from hub import synthetic_settings
     from hub.nexoflow_hub import commercial_feed as feed
     from hub.nexoflow_hub.real_read_probe import ACCOUNT
@@ -71,8 +75,9 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch):  
         for i, (day, revenue) in enumerate(sales, 1):
             opening = month + f"{day:02}"
             order_day = month + f"{day + 1:02}"
-            uid, conv = str(UUID(int=i)), str(UUID(int=i + 10))
-            urn = "whatsapp:" + str(100000 + i)
+            owner = 2 if replay_parcial and i == 3 else i
+            uid, conv = str(UUID(int=owner)), str(UUID(int=i + 10))
+            urn = "whatsapp:" + str(100000 + owner)
             stamp = opening + "T15:00:00Z"
             events.append(
                 dict(
@@ -88,7 +93,7 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch):  
                     ),
                 )
             )
-            classifications[urn] = [
+            classifications.setdefault(urn, []).append(
                 dict(
                     contact_urn=urn,
                     key="conversation_classification",
@@ -100,15 +105,16 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch):  
                         human_support=True,
                     ),
                 )
-            ]
-            insert(
-                "Base_Contatos",
-                uid,
-                contact_uuid=uid,
-                farmalider_cliente_id=str(i),
-                farmalider_cliente_status="CPF_CONFIRMADO",
-                contact_urn=urn,
             )
+            if owner == i:
+                insert(
+                    "Base_Contatos",
+                    uid,
+                    contact_uuid=uid,
+                    farmalider_cliente_id=str(owner),
+                    farmalider_cliente_status="CPF_CONFIRMADO",
+                    contact_urn=urn,
+                )
             for oid, when, value in [(str(i), order_day, revenue)] + (
                 [("previous", "2025-10-30", "10.00")] if i == 3 else []
             ):
@@ -119,7 +125,7 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch):  
                     estado="valido",
                     vigente="Sim",
                     data=when,
-                    cliente_id=str(i),
+                    cliente_id=str(owner),
                     pedido_id=oid,
                     contato_weni=uid,
                     faturamento=value,
@@ -127,7 +133,7 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch):  
                 record = dict(
                     segment="FARMA",
                     id=oid,
-                    owner=str(i),
+                    owner=str(owner),
                     state="valido",
                     date=when + "T15:00:00Z",
                     revenue_cents=int(Decimal(value) * 100),
@@ -137,7 +143,7 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch):  
                     oid,
                     segment="FARMA",
                     id=oid,
-                    owner=str(i),
+                    owner=str(owner),
                     record=json.dumps(record),
                 )
             package.append(
@@ -162,7 +168,7 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch):  
             payload_api_json=json.dumps(
                 dict(
                     nf_pedidos_periodo_v1=dict(
-                        inicio="2026-11-01", fim="2026-11-24", pedidos=package
+                        inicio="2026-11-01", fim="2026-11-24", pedidos=package, cobertura=cobertura_publicada
                     )
                 )
             ),
@@ -178,6 +184,8 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch):  
             inicio="2020-01-01",
             fim="2026-11-30",
         )
+    if replay_parcial:
+        events.pop(0)  # A READY mantém a venda, mas o replay não observa seu CTWA.
     secret = tmp_path / "dsn"
     secret.write_text(
         psycopg.conninfo.make_conninfo(DSN, options="-c role=nf_fontes_farma_leitor")
@@ -219,9 +227,40 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch):  
             "novos_clientes",
             "cac",
         )
-        assert result["revisao"] == revision and result["pacotes_conciliados"]
+        assert result["revisao"] == revision
+        diff = result["conferencia_pedidos"]
+        if replay_parcial:
+            assert result["pacotes_conciliados"] == (day == 6)
+            missing = int(day == 1)
+            assert diff["somente_ready"] == {"quantidade": missing, "receita_centavos": 14900 * missing}
+            assert diff["etapa_observada_na_coorte_das_ausencias"] == ({"sem_ctwa_no_dia": 1} if missing else {})
+            assert result["compradores_por_evidencia_historica"] == {
+                "primeira_compra_comprovada": 0, "compra_anterior_comprovada": 1, "indeterminados": 0
+            }
+            assert result["pedidos"] == 2 and Decimal(result["receita"]) == Decimal("312.20")
+            no_new = day == 6 and cobertura_publicada == "conferida"
+            assert result["cac"] is None
+            assert result["novos_clientes"] == (0 if no_new else None)
+            assert result["situacao_cac"] == ("sem_novos_clientes" if no_new else "historico_incompleto")
+            assert result["situacao"] == "cobertura_incompleta"
+            continue
+        assert result["pacotes_conciliados"] and diff["somente_ready"]["quantidade"] == 0
         for key, target in zip(keys, expected, strict=True):
             assert Decimal(str(result[key])).quantize(Decimal(".01")) == Decimal(target)
+    if not replay_parcial:
+        # Uma classificação registrada depois das 168 horas ainda pode comprovar
+        # a abertura original. A emissão continua limitada pelo horário da compra.
+        late_classification = datetime.fromisoformat("2026-11-25T10:00:00+00:00")
+        original = Flows.list_conversation_classifications
+
+        def after_registration(self, urn, *, after, before):
+            return original(self, urn) if after <= late_classification < before else []
+
+        monkeypatch.setattr(Flows, "list_conversation_classifications", after_registration)
+        short = feed.commercial_period(
+            date(2026, 11, 1), date(2026, 11, 2), {"linhas_observadas": 1}, 999
+        )
+        assert short["pedidos"] == 1 and Decimal(short["receita"]) == Decimal("149.00")
     for count, state in [(0, "sem_veiculacao"), (1, "cobertura_incompleta")]:
         result = feed.commercial_period(
             date(2026, 12, 1), date(2026, 12, 1), {"linhas_observadas": count}, 999

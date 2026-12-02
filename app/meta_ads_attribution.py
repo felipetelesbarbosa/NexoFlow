@@ -483,8 +483,14 @@ def audit_conversations(
     directory=None,
     failed_urns=(),
     period_evidence=None,
+    cohort_stages=None,
 ):
     """Confere cada conversa CTWA e devolve somente totais do recorte solicitado."""
+    def observe(ad, instant, stage):
+        if cohort_stages is not None:
+            key = (ad, instant.astimezone(BELEM).date().isoformat())
+            cohort_stages.setdefault(key, set()).add(stage)
+
     owners = _official_customers(contacts, weni_contacts, directory)
     contacts_without_cpf = set()
     for row in weni_contacts or []:
@@ -502,6 +508,7 @@ def audit_conversations(
         at = datetime.fromisoformat(event["date"])
         if at > clock:
             continue
+        observe(event["ad_id"], at, "ctwa")
         urn = event.get("contact_urn")
         if not isinstance(urn, str) or not urn.strip():
             if start <= at.astimezone(BELEM).date() <= end:
@@ -522,6 +529,7 @@ def audit_conversations(
                     lookup_failures.add(touch.event_id)
             continue
         if conversation.opened <= clock:
+            observe(event["ad_id"], conversation.opened, "classificacao")
             uid = (event.get("contact_uuid") or "") if event.get("link_status") == "unique" else ""
             by_conversation[conversation.identity].add(
                 (touch.at, event["ad_id"], uid, touch.urn, conversation)
@@ -577,6 +585,7 @@ def audit_conversations(
             )
             reasons[reason] += 1
             continue
+        observe(ad, conversation.opened, "identidade")
         customers.add(owner)
         opening = conversation.opened.astimezone(UTC)
         deadline = opening + WINDOW
@@ -599,6 +608,7 @@ def audit_conversations(
             if opening < purchase.at <= min(clock, deadline)
         ]
         if eligible:
+            observe(ad, conversation.opened, "pedido_elegivel")
             states["com_pedido"] += 1
             for purchase in eligible:
                 candidates = [
@@ -751,7 +761,7 @@ def audit_conversations(
         ordered = sorted(purchases[owner], key=lambda p: p.at)
         first = ordered[0]
         same_time = sum(p.at == first.at for p in ordered)
-        if first not in metric_purchases and same_time == 1:
+        if first.at < min(p.at for p in metric_purchases if p.owner == owner):
             historical_first[owner] = False
         elif (
             same_time == 1 and not any(
@@ -824,6 +834,11 @@ def audit_conversations(
         clientes_com_primeira_compra_atribuida_comprovada=len(first_buyers)
         if complete_cac
         else None,
+        compradores_por_evidencia_historica={
+            "primeira_compra_comprovada": sum(v is True for v in historical_first.values()),
+            "compra_anterior_comprovada": sum(v is False for v in historical_first.values()),
+            "indeterminados": sum(v is None for v in historical_first.values()),
+        },
         novos_clientes_historicos_comprovados=historical_buyers,
         cac_novos_clientes_historicos=str(spend / historical_buyers)
         if spend is not None and historical_buyers
