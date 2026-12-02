@@ -57,3 +57,26 @@ Ler primeiro o arquivo privado `/srv/nexoflow/central-hml/ativacao-2911.8CVQEg/p
 Medir um ticket natural recém-aberto pela ferramenta da FarmaLíder. Registrar de forma agregada as diferenças até a primeira leitura e até o recibo, a cadência observada do n8n e a contagem antes e depois da reentrega. Um teste com evento histórico não comprova a latência real. Entregar também cobertura da projeção comercial e pendências, sem detalhes de conversas ou pedidos individuais. O evento comprova transferência ao atendimento humano, e a autoria individual da Lili depende de evidência própria.
 
 A promoção e a retirada do emissor antigo dependem do aceite em homologação e da autorização de produção. Manter o receptor de recibos compartilhado. A reversão em HML despublica apenas o agendador novo e para o serviço dedicado, conservando o volume para retomada. A visão de conciliação é somente leitura e pode ser desligada no consumidor independentemente da publicação financeira.
+
+## Investigar uma entrega pendente pelo ID do n8n
+
+Na coleta de cinco minutos, use a conexão SQLite em modo de leitura ao volume do coletor do ambiente correspondente. A consulta abaixo retorna o diagnóstico agregado que o serviço gravou antes de devolver o resultado ao n8n. Vincule o parâmetro ao ID da execução. A retenção de falhas é de 30 dias.
+
+```sql
+SELECT execucao, instante, motivos, janelas, alerta
+FROM falhas_execucao
+WHERE execucao = ?;
+```
+
+| Evidência | Interpretação |
+| --- | --- |
+| `WENI_TIMEOUT` | Houve timeout ao ler a Weni. Nas candidatas com detalhe de rota, `WENI_CONSULTA_PROJETO` identifica o GET de `/api/v2/org.json` e `WENI_CONSULTA_EVENTOS` o GET de `/api/v2/events.json`, quando o transporte fornece o request. |
+| `ENTREGA_SEM_CONFIRMACAO` | O ticket chegou à tentativa de envio ou de validação do recibo do POST interno em `/v1/webhooks/weni/farma`. Uma resposta perdida pode ocorrer depois da gravação no Hub. |
+| `RECEPTOR_HTTP_<status>`, `RECEPTOR_TIMEOUT`, `RECEPTOR_TRANSPORTE` | O detalhe refere-se à comunicação com o receptor. Para HTTP 409, confira no receptor se o mesmo UUID foi registrado com outro horário ou tipo. |
+| `RECEPTOR_JSON_INVALIDO`, `RECEPTOR_RECIBO_NAO_CONFIRMADO`, `RECEPTOR_UUID_INVALIDO`, `RECEPTOR_HORARIO_INVALIDO`, `RECEPTOR_RESPOSTA_INVALIDA` | O coletor não conseguiu validar a resposta. A reentrega usa o mesmo ticket. |
+| `JANELAS_PARA_RECONFERIR` | O contador representa intervalos de leitura em aberto. Os tickets sem recibo têm contagem própria em `entregas_pendentes`. |
+| `alerta=1` | O coletor constatou pendência persistente. Confira no histórico de eventos do n8n se o erro final veio do nó “Sinalizar falha persistente” após a resposta do coletor. |
+
+Os motivos podem coexistir. Correlacione o diagnóstico, o nó do workflow e as confirmações do receptor pelo horário, em Belém. As versões anteriores registram o motivo geral da entrega. A atualização só detalha falhas futuras. Apresente somente contagens e códigos.
+
+**Implantação e reversão pelo Work.** Use o digest atual do coletor como referência e teste primeiro na HML. Confirme os motivos de falha sanitizados e a reentrega com o mesmo recibo após recuperação. Na VPS, aplique um override de imagem exclusivo para `weni-datalake-prod` e recrie apenas esse serviço, com `--no-deps`. O Compose de referência compartilha a variável de imagem com a conciliação. Preserve a imagem efetiva da conciliação, o volume do coletor, a fila e a agenda existente de cinco minutos. Após o primeiro disparo natural, confira o ID e o estado agregado. Para reverter, restaure somente o digest anterior do coletor. A mudança usa o esquema SQLite existente.

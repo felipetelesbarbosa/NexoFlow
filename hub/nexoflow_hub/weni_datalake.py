@@ -181,6 +181,39 @@ def record_errors(db, now, reasons):
     db.commit()
 
 
+def weni_request_stage(error):
+    # Algumas exceções de transporte não carregam o request.
+    try:
+        request = error.request
+    except RuntimeError:
+        return None
+    if request.method == "GET" and request.url.host == "flows.weni.ai":
+        return {
+            "/api/v2/org.json": "WENI_CONSULTA_PROJETO",
+            "/api/v2/events.json": "WENI_CONSULTA_EVENTOS",
+        }.get(request.url.path)
+    return None
+
+
+def delivery_failure(error):
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"RECEPTOR_HTTP_{error.response.status_code}"
+    if isinstance(error, httpx.TimeoutException):
+        return "RECEPTOR_TIMEOUT"
+    if isinstance(error, httpx.TransportError):
+        return "RECEPTOR_TRANSPORTE"
+    if isinstance(error, (json.JSONDecodeError, UnicodeDecodeError)):
+        return "RECEPTOR_JSON_INVALIDO"
+    if isinstance(error, DataError):
+        if str(error) == "RECIBO_NAO_CONFIRMADO":
+            return "RECEPTOR_RECIBO_NAO_CONFIRMADO"
+        if str(error) in {"HORARIO_INVALIDO", "HORARIO_SEM_FUSO"}:
+            return "RECEPTOR_HORARIO_INVALIDO"
+        if str(error) == "UUID_RECIBO_INVALIDO":
+            return "RECEPTOR_UUID_INVALIDO"
+    return "RECEPTOR_RESPOSTA_INVALIDA"
+
+
 def collect(db, read, send, clock, project, *, deadline=None):
     db.execute(
         "INSERT OR IGNORE INTO controle(chave,valor) VALUES('projeto',?)", (project,)
@@ -273,6 +306,10 @@ def collect(db, read, send, clock, project, *, deadline=None):
                     if isinstance(exc, DataError)
                     else "LEITURA_WENI_INCOMPLETA"
                 )
+            if isinstance(exc, httpx.HTTPError):
+                stage = weni_request_stage(exc)
+                if stage:
+                    errors.add(stage)
             if isinstance(exc, httpx.HTTPStatusError):
                 errors.add(f"WENI_HTTP_{exc.response.status_code}")
             elif isinstance(exc, httpx.TimeoutException):
@@ -381,7 +418,10 @@ def collect(db, read, send, clock, project, *, deadline=None):
             )
             if not isinstance(receipt, dict) or receipt.get("estado") != "CONFIRMADO":
                 raise DataError("RECIBO_NAO_CONFIRMADO")
-            receipt_id = str(UUID(str(receipt.get("recibo"))))
+            try:
+                receipt_id = str(UUID(str(receipt.get("recibo"))))
+            except ValueError:
+                raise DataError("UUID_RECIBO_INVALIDO") from None
             received = iso(stamp(receipt.get("recebido_em")))
             db.execute(
                 "UPDATE tickets SET recibo=?,recebido=? WHERE id=?",
@@ -389,8 +429,9 @@ def collect(db, read, send, clock, project, *, deadline=None):
             )
             db.commit()
             counts["entregues"] += 1
-        except (ValueError, httpx.HTTPError):
+        except (ValueError, httpx.HTTPError) as error:
             errors.add("ENTREGA_SEM_CONFIRMACAO")
+            errors.add(delivery_failure(error))
     remaining, conflicts = db.execute(
         "SELECT count(*) FILTER (WHERE recibo IS NULL),count(*) FILTER (WHERE conflito=1) FROM tickets"
     ).fetchone()
