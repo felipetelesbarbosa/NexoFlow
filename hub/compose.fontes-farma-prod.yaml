@@ -11,6 +11,7 @@ services:
     cpus: 1
     restart: unless-stopped
     environment:
+      HUB_ANALYTICS_RECORTE_EM_ESPERA: ${HUB_ANALYTICS_RECORTE_EM_ESPERA:-}
       HUB_AMBIENTE: producao
       HUB_ESCRITA_REAL: 'false'
       HUB_REAL_READ_PROBE_ENABLED: 'true'

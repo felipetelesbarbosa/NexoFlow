@@ -114,6 +114,8 @@ def test_prod_hourly_sources_protect_credentials_and_keep_meta_commercial_pendin
     from fastapi.testclient import TestClient
     from nexoflow_hub import cloud_source_checks
 
+    monkeypatch.setenv("HUB_ANALYTICS_RECORTE_EM_ESPERA", "configuracao-invalida")
+
     def require_prod(*, production):
         assert production is True
 
@@ -302,3 +304,93 @@ def test_analytics_partial_receipt_records_only_observed_status_and_retries(tmp_
         for key in ("10", first["recibo"]):
             saved = client.get(route + "/recibos/" + key, headers=headers)
             assert saved.json() == first and "private body" not in saved.text
+
+
+def test_analytics_standby_parks_original_cursor_and_keeps_current_snapshot(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from fastapi.testclient import TestClient
+    from nexoflow_hub import cloud_source_checks as checks
+
+    now = datetime.fromisoformat("2020-12-02T07:40:00-03:00")
+    hold = checks.Period(inicio=date(2020, 12, 1), fim=date(2020, 12, 2))
+    broken = True
+    calls = []
+    synthetic = SyntheticHistorySource(26)
+
+    class Source:
+        def get_pedidos_history(self, query, page):
+            calls.append((query.start, query.end, page))
+            if broken and page == 2:
+                raise TimeoutError
+            return synthetic.get_pedidos_history(query, page)
+
+    @contextmanager
+    def client_source(**kwargs):
+        yield Source()
+
+    class Clock:
+        fromisoformat = staticmethod(datetime.fromisoformat)
+
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(checks, "datetime", Clock)
+    monkeypatch.setattr(checks, "require_scope", lambda **kwargs: None)
+    monkeypatch.setattr(checks, "PRODUCTION_STATE", tmp_path)
+    monkeypatch.setattr(checks, "farmalider_client_from_worker", client_source)
+    monkeypatch.setattr(checks, "private_token", lambda variable: variable * 3)
+    assert hourly_analytics(Source(), tmp_path, now)["proxima_pagina"] == 2
+    monkeypatch.setenv("HUB_ANALYTICS_RECORTE_EM_ESPERA", "2020-12-01/2020-12-02")
+    client = TestClient(checks.create_sources_prod_app())
+    route = "/v1/farma/analytics/horario"
+    headers = {"Authorization": "Bearer " + "HUB_ANALYTICS_PROD_TRIGGER_FILE" * 3}
+
+    def run(execution, **kwargs):
+        return client.post(route, headers=headers | {"X-N8N-Execution-Id": str(execution)}, **kwargs).json()
+
+    held = run(1)
+    assert held["motivo"] == "RECORTE_ANALYTICS_EM_ESPERA"
+    assert held["tentativas_na_pagina"] == 0
+    assert run(1) == held
+    assert len(calls) == 2
+    broken = False
+    now += timedelta(days=1)
+    current = run(2)
+    assert current["estado"] == "leitura_concluida", current
+    assert calls[-2:] == [("2020-12-03", "2020-12-03", p) for p in (1, 2)]
+    snapshot = tmp_path / "analytics-ultima-leitura.sqlite3"
+    latest = tmp_path / "analytics-ultima-leitura.json"
+    before = (snapshot.read_bytes(), latest.read_bytes())
+    recovered = run(3, json=hold.model_dump(mode="json"))
+    assert recovered["reconferencia_em_espera"] and recovered["recebidos"] == 26
+    assert calls[-1] == ("2020-12-01", "2020-12-02", 2) and len(calls) == 5
+    assert (snapshot.read_bytes(), latest.read_bytes()) == before
+    assert run(3, json=hold.model_dump(mode="json")) == recovered
+    unavailable = run(4, json={"inicio": "2020-11-01", "fim": "2020-11-02"})
+    assert unavailable["motivo"] == "RECORTE_ARQUIVADO_INDISPONIVEL"
+    assert calls[-1][2] == 2 and len(calls) == 5
+    assert client.get("/v1/farma/analytics/recibos/1", headers=headers).json() == held
+
+
+def test_analytics_standby_preserves_unrelated_pending_and_recovers_interrupted_move(tmp_path):
+    import json
+
+    from nexoflow_hub import cloud_source_checks as checks
+
+    now = datetime.fromisoformat("2020-12-03T07:35:00-03:00")
+    hold = checks.Period(inicio=date(2020, 12, 1), fim=date(2020, 12, 2))
+    marker = tmp_path / "analytics-recorte-pendente.json"
+    other = {"inicio": "2020-11-29", "fim": "2020-11-30"}
+    marker.write_text(json.dumps(other))
+    assert checks.schedule_analytics_scope(tmp_path, now, hold) == (other, False)
+    marker.write_text(hold.model_dump_json())
+    archive = checks.analytics_standby(tmp_path, hold)
+    archive.mkdir()
+    parked = archive / "analytics-pendente.sqlite3"
+    parked.write_bytes(b"checkpoint-already-moved")
+    scope, waiting = checks.schedule_analytics_scope(tmp_path, now, hold)
+    assert not waiting and scope["inicio"] == "2020-12-03"
+    assert parked.read_bytes() == b"checkpoint-already-moved"
+    assert json.loads((archive / marker.name).read_text()) == hold.model_dump(mode="json")
