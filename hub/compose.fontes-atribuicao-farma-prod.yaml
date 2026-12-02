@@ -1,0 +1,19 @@
+services:
+  farma-fontes-prod:
+    environment:
+      HUB_ATRIBUICAO_DSN_FILE: /run/secrets/ready_farma
+      HUB_ATRIBUICAO_WENI_FILE: /run/secrets/weni_farma
+      HUB_ATRIBUICAO_WENI_PROJETO: ${FARMA_ATRIBUICAO_PROJETO:?projeto Delivery FarmaLíder}
+      HUB_ATRIBUICAO_WENI_PROXY: http://farma-weni-egress:3128
+      HUB_FONTES_RECIBOS_DIR: /var/lib/nexoflow-fontes-agregados
+    volumes: [fontes-agregados:/var/lib/nexoflow-fontes-agregados]
+    networks: [ready, weni]
+    secrets: [ready_farma, weni_farma]
+volumes:
+  fontes-agregados: {name: nexoflow-fontes-agregados-prod}
+networks:
+  ready: {external: true, name: '${FARMA_ATRIBUICAO_READY_REDE:?rede privada do PostgreSQL}'}
+  weni: {external: true, name: '${FARMA_ATRIBUICAO_WENI_REDE:?rede restrita Weni}'}
+secrets:
+  ready_farma: {file: '${FARMA_ATRIBUICAO_DSN_FILE:?DSN do leitor dedicado}'}
+  weni_farma: {file: '${FARMA_ATRIBUICAO_WENI_FILE:?Flows FARMA leitura}'}

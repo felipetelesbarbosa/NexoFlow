@@ -22,11 +22,11 @@ type Rodada = {
   pendencias?: Record<string, number>;
 };
 type Resumo = {
-  rodadas: Partial<Record<"coleta" | "incremental" | "historico", Rodada>>;
+  rodadas: Partial<Record<"coleta" | "incremental" | "historico" | "analytics" | "meta", Rodada>>;
   janelas_pendentes: number;
   publicacao?: { revision: string; version: number; state: string; manifest_hash: string };
 };
-const nomes = { coleta: "Coleta de atendimentos", incremental: "Incremental", historico: "Histórico oficial" };
+const nomes = { coleta: "Coleta de atendimentos", incremental: "Incremental", historico: "Histórico oficial", analytics: "Leitura financeira", meta: "Leitura de Anúncios" };
 const numero = new Intl.NumberFormat("pt-BR");
 const horario = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Belem", dateStyle: "short", timeStyle: "short" });
 const consultas = { chats_http: "Chamadas HTTP Weni Chats", contatos: "Contatos Weni", clientes_por_cpf: "Último pedido por CPF", cadastro: "Diretório FARMA", farmalider_http: "Chamadas HTTP FarmaLíder" };
@@ -81,6 +81,7 @@ export function ConciliacaoFarma({ ambiente }: { ambiente: Ambiente }) {
           {Object.entries(rodada.consultas_api).map(([origem, total]) => <div key={origem}>
             <dt>{consultas[origem as keyof typeof consultas] ?? "Consultas"}</dt><dd>{numero.format(total)}</dd>
           </div>)}
+          {rodada.estado && <><dt>Resultado da rodada</dt><dd>{rodada.estado.replaceAll("_", " ")}</dd></>}
           <dt>Recibo da etapa</dt><dd><code>{rodada.recibo}</code></dd>
           {rodada.execucao_n8n && <><dt>Execução no n8n</dt><dd><code>{rodada.execucao_n8n}</code></dd></>}
         </dl>

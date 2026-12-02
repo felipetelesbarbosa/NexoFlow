@@ -17,7 +17,7 @@ export type Anuncio = {
   novos_clientes_historicos?: number | null; cac_historico_centavos?: number | null;
   cpa_centavos: number | null; roas: string | null; cac_centavos: number | null; cobertura_parcial: boolean;
 };
-export type RelatorioAnuncios = Publicacao & { totais: Anuncio[]; anuncios: Anuncio[]; anuncios_limitados: boolean; cac_historico_disponivel?: boolean };
+export type RelatorioAnuncios = Publicacao & { totais: Anuncio[]; anuncios: Anuncio[]; anuncios_limitados: boolean; cac_historico_disponivel?: boolean; situacao_midia?: "com_veiculacao" | "sem_veiculacao" | "cobertura_incompleta" };
 
 const numeros = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 3 });
 const decimal = (value: unknown): value is string =>
@@ -162,14 +162,11 @@ export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
     { titulo: "Conversas iniciadas", valor: contagem(totais.conversas, "Conversas pendentes") },
     { titulo: "CPA", valor: totais.cpa_centavos !== null ? dinheiro(totais.cpa_centavos) : totais.pedidos === 0 ? "Sem pedido" : "Cálculo pendente" },
     { titulo: "ROAS", valor: totais.roas !== null ? numeros.format(Number(totais.roas)) + "×" : Number(totais.investimento) === 0 && totais.investimento !== null ? "Sem investimento" : "Cálculo pendente" },
-    { titulo: relatorio.cac_historico_disponivel ? "CAC no período" : "CAC", valor: totais.cac_centavos !== null ? dinheiro(totais.cac_centavos) : totais.primeiras_compras === 0 ? "Sem primeira compra" : "Primeira compra pendente" },
-    ...(relatorio.cac_historico_disponivel ? [{
-      titulo: "CAC de novos clientes",
-      valor: totais.cac_historico_centavos != null ? dinheiro(totais.cac_historico_centavos)
-        : totais.novos_clientes_historicos === 0 ? "Sem novos clientes" : "Histórico de compras ou investimento incompleto",
-    }] : []),
-  ] : ["Investimento", "Receita atribuída", "Pedidos atribuídos", "Conversas iniciadas", "CPA", "ROAS", "CAC"]
-    .map((titulo) => ({ titulo, valor: "Sem veiculação" }));
+    { titulo: "CAC de novos clientes", valor: totais.cac_historico_centavos != null ? dinheiro(totais.cac_historico_centavos)
+      : totais.novos_clientes_historicos === 0 ? "Sem novos clientes" : "Histórico de compras incompleto" },
+  ] : ["Investimento", "Receita atribuída", "Pedidos atribuídos", "Conversas iniciadas", "CPA", "ROAS", "CAC de novos clientes"]
+    .map((titulo) => ({ titulo, valor: relatorio.situacao_midia === "sem_veiculacao"
+      ? (titulo === "Investimento" ? dinheiro(0) : "Sem veiculação") : "Dados parciais" }));
   const anuncios = totais ? relatorio.anuncios.filter((row) => chave(row) === chave(totais)) : [];
   return <>
     {relatorio.totais.length > 1 && <label className="metricas-search">Conta e configuração de anúncios
@@ -180,7 +177,7 @@ export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
       </select>
     </label>}
     <Cards titulo="Indicadores de anúncios" dados={dados} />
-    {!totais && <p className="metricas-empty" role="status">Sem veiculação registrada no período.</p>}
+    {!totais && <p className="metricas-empty" role="status">{relatorio.situacao_midia === "sem_veiculacao" ? "Sem veiculação registrada no período." : "Cobertura de mídia ainda incompleta."}</p>}
     {totais && (totais.cobertura_parcial || totais.conversas_parciais) &&
       <p className="metricas-empty" role="status">Dados parciais. Os valores exibidos consideram a cobertura disponível.</p>}
     <Barras titulo="5 anúncios com maior investimento" itens={anuncios.filter((row) => row.investimento !== null)
@@ -190,7 +187,7 @@ export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
       linhas={anuncios.map((row) => [row.campanha ?? "Campanha não informada", row.anuncio ?? "Não informado", moeda(row),
         contagem(row.conversas, "Pendente"), contagem(row.pedidos, "Pendente"),
         row.receita_centavos === null ? "Pendente" : dinheiro(row.receita_centavos)])}
-      vazio={totais ? "Sem detalhe de anúncios disponível para esta conta no recorte exibido." : "Sem veiculação registrada."}>
+      vazio={totais ? "Sem detalhe de anúncios disponível para esta conta no recorte exibido." : relatorio.situacao_midia === "sem_veiculacao" ? "Sem veiculação registrada." : "Aguardando conferência da mídia."}>
       {relatorio.anuncios_limitados && <p className="metricas-unit">Até 100 anúncios, ordenados por investimento.</p>}
     </Tabela>
   </>;

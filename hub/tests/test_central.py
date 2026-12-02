@@ -1087,3 +1087,29 @@ def test_hybrid_receipts_only_for_farma(setup, signing_key, tmp_path):
         report = client.get(url, headers=assertion(token(signing_key)))
         assert report.status_code == 200
         assert report.json()["rodadas"]["incremental"]["pedidos_conciliados"] == 1
+
+
+def test_source_receipt_correlation_after_next_hour(setup, signing_key, tmp_path, monkeypatch):
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    from nexoflow_hub import source_receipts
+
+    config, _ = setup
+    grants = tmp_path / "grants.json"
+    grants.write_text('{"operador-f":"FARMA"}')
+    production = central.ProductionReader("dbname=nexoflow_hub_prod user=hub_central_leitor", grants)
+    directory = tmp_path / "fontes"
+    monkeypatch.setenv("CENTRAL_FONTES_FARMA_PROD_DIR", str(directory))
+    for execution in ("42", "43"):
+        record = source_receipts.reserve(directory, "analytics", execution, datetime.now(UTC))
+        source_receipts.finish(directory, record | {"estado": "parcial", "proxima_pagina": 3})
+    headers = assertion(token(signing_key)) | {"X-Central-Host": central.PRODUCTION_HOST}
+    with TestClient(central.create_app(replace(config, production=production))) as client:
+        prefix = "/api/central/v1/fontes-farma/analytics/recibos/"
+        prior = client.get(prefix + "42", headers=headers).json()
+        assert prior["execucao_n8n"] == "42" and prior["proxima_pagina"] == 3
+        assert client.get(prefix + prior["recibo"], headers=headers).json() == prior
+        assert client.get(prefix + "42", headers=assertion(token(signing_key))).status_code == 403
+        latest = client.get("/api/central/v1/conciliacao-farma?ambiente=producao", headers=headers).json()
+        assert latest["rodadas"]["analytics"]["execucao_n8n"] == "43"

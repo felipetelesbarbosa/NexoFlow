@@ -89,6 +89,7 @@ def main():
             [
                 "tests/datastudio/test_linux_financial_pilot.py",
                 "tests/datastudio/test_meta_ready_export.py",
+                "tests/datastudio/test_commercial_feed.py",
                 "tests/datastudio/test_meta_destination_period.py",
                 "tests/datastudio/test_ds_database.py",
                 "tests/datastudio/test_publication_recheck.py",

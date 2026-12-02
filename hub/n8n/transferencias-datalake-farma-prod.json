@@ -49,6 +49,15 @@
         "genericAuthType": "httpHeaderAuth",
         "options": {
           "timeout": 150000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Execution-Id",
+              "value": "={{ $execution.id }}"
+            }
+          ]
         }
       },
       "credentials": {

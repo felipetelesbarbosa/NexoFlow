@@ -1,6 +1,7 @@
 """Entrada privada do n8n para o piloto FARMA de homologação."""
 
 import fcntl
+import json
 import os
 import secrets
 import sqlite3
@@ -54,11 +55,14 @@ def collector(environment, receiver):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.post("/v1/datalake/transferencias")
-    def run(authorization: str = Header(default="")):
+    def run(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
         if not secrets.compare_digest(
             authorization.encode(), ("Bearer " + access).encode()
         ):
             raise HTTPException(401, "AUTENTICACAO_INVALIDA")
+        if x_n8n_execution_id and not (x_n8n_execution_id.isascii() and x_n8n_execution_id.isdecimal()
+                                      and len(x_n8n_execution_id) <= 20):
+            raise HTTPException(400, "EXECUCAO_N8N_INVALIDA")
         with (STATE / "coleta.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -108,6 +112,12 @@ def collector(environment, receiver):
                     project_id,
                     deadline=deadline,
                 )
-                return result | {"ambiente": environment}
+                if x_n8n_execution_id and result["estado"] == "parcial":
+                    db.execute("INSERT OR REPLACE INTO falhas_execucao VALUES (?,?,?,?,?)", (
+                        x_n8n_execution_id, result["corte"], json.dumps(result["motivos"]),
+                        result["janelas_para_reconferir"], int(result["alerta_persistente"]),
+                    ))
+                    db.commit()
+                return result | {"ambiente": environment, "execucao_n8n": x_n8n_execution_id or None}
 
     return app

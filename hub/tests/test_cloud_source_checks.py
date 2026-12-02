@@ -141,3 +141,26 @@ def test_prod_hourly_sources_protect_credentials_and_keep_meta_commercial_pendin
         assert report["leitura_midia"] == "concluida" and report["estado"] == "parcial"
         assert report["motivo"] == "ATRIBUICAO_FARMA_E_CAC_PENDENTES"
         assert client.post("/v1/farma/meta/validar-atribuicao", headers=headers).status_code == 404
+
+
+def test_hourly_attempts_available_by_execution_and_receipt(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from nexoflow_hub import cloud_source_checks as checks
+
+    monkeypatch.setattr(checks, "require_scope", lambda **k: None)
+    monkeypatch.setattr(checks, "PRODUCTION_STATE", tmp_path)
+    monkeypatch.setattr(checks, "private_token", lambda variable: variable * 3)
+    client = TestClient(checks.create_sources_prod_app())
+    for stage in ("analytics", "meta"):
+        token = f"HUB_{stage.upper()}_PROD_TRIGGER_FILE" * 3
+        headers = {"Authorization": "Bearer " + token, "X-N8N-Execution-Id": "10"}
+        route = f"/v1/farma/{stage}"
+        first = client.post(route + "/horario", headers=headers).json()
+        assert first["estado"] == "parcial"
+        assert client.post(route + "/horario", headers=headers).json() == first
+        headers["X-N8N-Execution-Id"] = "11"
+        second = client.post(route + "/horario", headers=headers).json()
+        assert first["recibo"] != second["recibo"]
+        for key in ("10", first["recibo"]):
+            assert client.get(route + "/recibos/" + key, headers=headers).json() == first
+        assert client.get(route + "/recibos/10").status_code == 401

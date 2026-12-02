@@ -23,7 +23,7 @@ from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, access_management, metricas
+from . import __version__, access_management, metricas, source_receipts
 from .api_observability import read_consumption
 from .contracts import noturno_stages
 from .hybrid_contract import HybridSummary, PublicationSummary
@@ -548,6 +548,9 @@ def create_app(settings: CentralSettings | None = None):
             if report == "pedidos-anuncios" and tipo is not None and identificador is not None:
                 return metricas.read_ad_orders(config.metrics_dsn, inicio, fim, tipo, identificador, revisao)
             if report == "anuncios":
+                directory = os.getenv("CENTRAL_FONTES_FARMA_PROD_DIR")
+                if directory and request.headers.get("x-central-host") == PRODUCTION_HOST:
+                    return metricas.read_ads(config.metrics_dsn, inicio, fim, revisao, aggregates=Path(directory))
                 return metricas.read_ads(config.metrics_dsn, inicio, fim, revisao)
             return metricas.read_products(config.metrics_dsn, inicio, fim, revisao)
         except metricas.RevisionChanged:
@@ -739,23 +742,44 @@ def create_app(settings: CentralSettings | None = None):
         _, allowed = destination(request, identity, ambiente)
         if "FARMA" not in allowed:
             raise HTTPException(403, "SEGMENTO_NAO_AUTORIZADO")
-        if not config.hybrid_reports:
-            return HybridSummary()
-        path = config.hybrid_reports / ambiente
+        path = config.hybrid_reports / ambiente if config.hybrid_reports else None
         try:
-            summary = HybridSummary.model_validate_json((path / "resumo.json").read_bytes())
+            summary = HybridSummary()
+            if path and (path / "resumo.json").is_file():
+                summary = HybridSummary.model_validate_json((path / "resumo.json").read_bytes())
             if any(
                 item.ambiente != ambiente or item.origem not in {"hub", "windows"}
                 for item in summary.rodadas.values()
             ):
                 raise ValueError("AMBIENTE_DIVERGENTE")
-            if (publication := path / "publicacao.json").is_file():
+            directory = os.getenv("CENTRAL_FONTES_FARMA_PROD_DIR")
+            if directory and ambiente == "producao":
+                from .hybrid_contract import RoundSummary
+                for name in ("analytics", "meta"):
+                    row = source_receipts.lookup(Path(directory), name)
+                    if row:
+                        fields = {k: v for k, v in row.items() if k in RoundSummary.model_fields}
+                        summary.rodadas[name] = RoundSummary.model_validate(fields)
+            if path and (publication := path / "publicacao.json").is_file():
                 summary.publicacao = PublicationSummary.model_validate_json(publication.read_bytes())
             return summary
         except FileNotFoundError:
             return HybridSummary()
-        except (ValueError, OSError):
+        except (ValueError, OSError, sqlite3.Error):
             raise HTTPException(503, "CONFERENCIA_INDISPONIVEL") from None
+
+    @app.get("/api/central/v1/fontes-farma/{etapa}/recibos/{identificador}", tags=["Operação"],
+             summary="Consultar leitura de produção pelo ID n8n ou UUID")
+    def source_attempt(request: Request, etapa: Literal["meta", "analytics"], identificador: str,
+                       identity: Operator = hub_access):
+        _, allowed = destination(request, identity, "producao")
+        if "FARMA" not in allowed:
+            raise HTTPException(403, "SEGMENTO_NAO_AUTORIZADO")
+        path = os.getenv("CENTRAL_FONTES_FARMA_PROD_DIR")
+        found = source_receipts.lookup(Path(path), etapa, identificador) if path else None
+        if not found:
+            raise HTTPException(404, "RECIBO_NAO_ENCONTRADO")
+        return found
 
     @app.get(
         "/api/central/v1/resumo",

@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from secrets import compare_digest
 from time import monotonic
-from uuid import uuid4
+from typing import Literal
 
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
@@ -21,6 +21,7 @@ from order_history import HistoryError, HistoryQuery
 from order_history_store import HistoryStore, collect
 from pedido_utils import BUSINESS_TIMEZONE
 
+from . import commercial_feed, source_receipts
 from .farma_read_probe import farmalider_client_from_worker
 from .meta_commercial_replay import checked_json, validate_commercial_replay
 from .meta_ready import check_media_ready, reference
@@ -153,6 +154,7 @@ def meta_observation(client, first, last, *, ready=None):
     return {
         "escopo": "conta_meta_sem_classificacao_por_segmento",
         "linhas_observadas": len(seen),
+        "dias_com_midia_na_conta": sorted({day.isoformat() for _, day in seen}),
         "linhas_investimento_observado": sum(value is not None for value in spends),
         "linhas_conversas_observadas": sum(
             value is not None for value in conversations
@@ -185,15 +187,21 @@ def financial_read_confirmed(result):
     )
 
 
-def hourly_analytics(source, directory, now):
+def analytics_scope(directory, now):
     pending = directory / "analytics-recorte-pendente.json"
-    candidate = directory / "analytics-pendente.sqlite3"
     # Um recorte incompleto conserva suas datas e cursor inclusive após a meia-noite.
     if pending.is_file():
         scope = json.loads(pending.read_text())
     else:
         scope = {"inicio": (now.date() - timedelta(days=1)).isoformat(), "fim": now.date().isoformat()}
         receipt(scope, pending)
+    return scope
+
+
+def hourly_analytics(source, directory, now):
+    scope = analytics_scope(directory, now)
+    pending = directory / "analytics-recorte-pendente.json"
+    candidate = directory / "analytics-pendente.sqlite3"
     query = HistoryQuery("FARMA", scope["inicio"], scope["fim"], 25)
     try:
         result = analytics(query, source, candidate, now)
@@ -213,6 +221,10 @@ def hourly_analytics(source, directory, now):
     return scope | result | {"estado": "leitura_concluida" if complete else "parcial"}
 
 
+def reports_directory():
+    return Path(os.getenv("HUB_FONTES_RECIBOS_DIR", str(PRODUCTION_STATE / "agregados")))
+
+
 def create_sources_prod_app():
     require_scope(production=True)
     tokens = {
@@ -226,14 +238,25 @@ def create_sources_prod_app():
         raise ProbePending("CREDENCIAIS_INTERNAS_DISTINTAS_OBRIGATORIAS")
     app = FastAPI(title="FarmaLíder · Leituras horárias · Produção", docs_url=None, redoc_url=None, openapi_url=None)
 
-    def scheduled(name, authorization, execution):
+    def authorize(name, authorization):
         if not compare_digest(authorization.encode(), ("Bearer " + tokens[name]).encode()):
             raise HTTPException(401, "AUTENTICACAO_INVALIDA")
-        if not (execution.isascii() and execution.isdecimal() and len(execution) <= 20):
+
+    def scheduled(name, authorization, execution, period=None):
+        authorize(name, authorization)
+        if not source_receipts.valid_execution(execution):
             raise HTTPException(400, "EXECUCAO_N8N_INVALIDA")
         now = datetime.now(BUSINESS_TIMEZONE)
+        if period and not (0 <= (period.fim - period.inicio).days < 31 and period.fim <= now.date()):
+            raise HTTPException(422, "RECORTE_INVALIDO")
+        directory = reports_directory()
         try:
             with exclusive(name, directory=PRODUCTION_STATE):
+                initial = source_receipts.reserve(directory, name, execution, now)
+                if initial["estado"] not in {"em_execucao", "leitura_em_andamento"}:
+                    return initial
+                now = datetime.fromisoformat(initial["corte_belem"])
+                scope = analytics_scope(PRODUCTION_STATE, now) if name == "analytics" else {}
                 try:
                     deadline = monotonic() + 12 * 60
                     if name == "analytics":
@@ -241,37 +264,56 @@ def create_sources_prod_app():
                             result = hourly_analytics(source, PRODUCTION_STATE, now)
                     else:
                         first, last = now.date() - timedelta(days=7), now.date()
+                        if period:
+                            first, last = period.inicio, period.fim
+                        scope = {"inicio": first.isoformat(), "fim": last.isoformat()}
                         with meta_client_from_worker(production=True, deadline=deadline) as source:
                             result = meta_observation(source, first, last)
                         result.update(
                             estado="parcial", inicio=first.isoformat(), fim=last.isoformat(),
                             leitura_midia="concluida", motivo="ATRIBUICAO_FARMA_E_CAC_PENDENTES",
                         )
+                        if os.getenv("HUB_ATRIBUICAO_DSN_FILE"):
+                            try:
+                                commercial = commercial_feed.commercial_period(first, last, result, deadline, closed=period is None)
+                                result["comercial"] = commercial
+                                if commercial["situacao"] in {"conferida", "sem_veiculacao"}:
+                                    result.update(estado="conferido")
+                                    result.pop("motivo")
+                            except Exception:
+                                result["motivo"] = "EVIDENCIA_COMERCIAL_NAO_CONFIRMADA"
                 except Exception:
-                    result = {"estado": "parcial", "motivo": "FONTE_NAO_CONFIRMADA"}
-                report = result | {
-                    "recibo": str(uuid4()), "execucao_n8n": execution, "etapa": name,
-                    "ambiente": "producao", "segmento": "FARMA", "publicado": False,
-                    "corte_belem": now.isoformat(),
-                }
+                    result = scope | {"estado": "parcial", "motivo": "FONTE_NAO_CONFIRMADA"}
+                report = initial | result | {"confirmado_em": datetime.now(BUSINESS_TIMEZONE).isoformat()}
+                source_receipts.finish(directory, report)
                 receipt(report, PRODUCTION_STATE / (name + "-ultima-tentativa.json"))
                 if name == "analytics" and report["estado"] == "leitura_concluida":
                     receipt(report, PRODUCTION_STATE / (name + "-ultima-leitura.json"))
                 return report
         except ProbePending as exc:
             if str(exc) == "LEITURA_EM_ANDAMENTO":
-                return {"estado": "em_andamento", "execucao_n8n": execution}
+                # Uma entrega repetida durante o processamento compartilha o recibo.
+                # A consulta seguinte distingue a rodada pulada da que possui a trava.
+                return source_receipts.reserve(directory, name, execution, now, state="leitura_em_andamento")
             raise HTTPException(503, "FONTE_NAO_CONFIRMADA") from None
         except Exception:
             raise HTTPException(503, "LEITURA_INTERROMPIDA") from None
+
+    @app.get("/v1/farma/{name}/recibos/{identifier}")
+    def find_receipt(name: Literal["analytics", "meta"], identifier: str, authorization: str = Header(default="")):
+        authorize(name, authorization)
+        report = source_receipts.lookup(reports_directory(), name, identifier)
+        if report is None:
+            raise HTTPException(404, "RECIBO_NAO_ENCONTRADO")
+        return report
 
     @app.post("/v1/farma/analytics/horario")
     def analytics_hour(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
         return scheduled("analytics", authorization, x_n8n_execution_id)
 
     @app.post("/v1/farma/meta/horario")
-    def meta_hour(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
-        return scheduled("meta", authorization, x_n8n_execution_id)
+    def meta_hour(body: Period | None = None, authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
+        return scheduled("meta", authorization, x_n8n_execution_id, body)
 
     return app
 
