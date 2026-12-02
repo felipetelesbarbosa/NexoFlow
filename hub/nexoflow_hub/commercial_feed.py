@@ -171,7 +171,7 @@ def weni_source(deadline):
         yield FlowsEvents(session)
 
 
-def weni_inputs(client, first, last, cutoff, ads):
+def weni_inputs(client, first, last, cutoff):
     from meta_ads_attribution import parse_conversations
     from meta_events import event_datetime, event_message
 
@@ -189,7 +189,7 @@ def weni_inputs(client, first, last, cutoff, ads):
             if not msg or at is None:
                 raise ProbePending("EVENTO_CTWA_INVALIDO")
             ad = row["metadata"]["campaign_source"]
-            if ad not in ads or not begin <= at < stop:
+            if not begin <= at < stop:
                 continue
             event = dict(
                 segment="FARMA",
@@ -295,11 +295,10 @@ def commercial_period(first, last, observation, deadline, *, closed=False):
         raise ProbePending("GRUPOS_DE_MIDIA_NAO_COMPARAVEIS")
     if len({(r["anuncio_id"], r["data"]) for r in media}) != len(media):
         raise ProbePending("GRAO_META_DIVERGENTE")
+    media_ads = {r["anuncio_id"] for r in media}
     cutoff = pointer["confirmado"]
     with weni_source(deadline) as source:
-        events, conversations = weni_inputs(
-            source, first, last, cutoff, {r["anuncio_id"] for r in media}
-        )
+        events, conversations = weni_inputs(source, first, last, cutoff)
     with snapshot() as (db, current):
         if current["recibo"] != pointer["recibo"]:
             raise ProbePending("READY_ALTERADA_DURANTE_A_LEITURA")
@@ -310,7 +309,7 @@ def commercial_period(first, last, observation, deadline, *, closed=False):
             WHERE conta=%s AND moeda=%s AND fuso=%s AND politica=%s AND ad=ANY(%s)
               AND evidencia IS NOT NULL
             ORDER BY ad,evidencia->>'coletado_em' DESC NULLS LAST,dia DESC""",
-            (*group, sorted({r["anuncio_id"] for r in media})),
+            (*group, sorted(media_ads)),
         ).fetchall()
     evidence = defaultdict(list)
     cohort_stages = {}
@@ -329,6 +328,7 @@ def commercial_period(first, last, observation, deadline, *, closed=False):
         cutoff,
         period_evidence=evidence,
         cohort_stages=cohort_stages,
+        compare_media_by_ad=True,
     )
     commercial = aggregate(context, group, report, cutoff)
 
@@ -346,6 +346,7 @@ def commercial_period(first, last, observation, deadline, *, closed=False):
     observed = Counter(
         signature(ad, item)
         for ad, items in evidence.items()
+        if ad in media_ads
         for item in items
         if context["inicio"] <= item["emissao"] <= context["fim"]
     )
@@ -367,7 +368,7 @@ def commercial_period(first, last, observation, deadline, *, closed=False):
             and row["evidencia"]["fim"] >= context["fim"]
             for row in packages
         )
-        and len(packages) == len({r["anuncio_id"] for r in media})
+        and len(packages) == len(media_ads)
     )
     overlapping = [
         p

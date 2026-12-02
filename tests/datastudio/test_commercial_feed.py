@@ -264,6 +264,18 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch, re
             date(2026, 11, 1), date(2026, 11, 2), {"linhas_observadas": 1}, 999
         )
         assert short["pedidos"] == 1 and Decimal(short["receita"]) == Decimal("149.00")
+        # Outro anúncio abriu a mesma conversa antes do toque do anúncio pago.
+        opening = events[0]
+        events.append(dict(opening, date="2026-11-02T14:59:59Z",
+                           metadata=dict(opening["metadata"], campaign_source="999", external_msg_id="other")))
+        rival = feed.commercial_period(
+            date(2026, 11, 1), date(2026, 11, 24), {"linhas_observadas": 2}, 999
+        )
+        assert rival["pedidos"] == 2 and Decimal(rival["receita"]) == Decimal("312.20")
+        assert rival["conferencia_pedidos"]["somente_ready"]["receita_centavos"] == 14900
+        assert rival["conferencia_pedidos"]["somente_replay"]["quantidade"] == 0
+        assert rival["situacao"] == "cobertura_incompleta" and rival["cac"] is None
+
     for count, state in [(0, "sem_veiculacao"), (1, "cobertura_incompleta")]:
         result = feed.commercial_period(
             date(2026, 12, 1), date(2026, 12, 1), {"linhas_observadas": count}, 999

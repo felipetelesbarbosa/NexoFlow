@@ -484,6 +484,7 @@ def audit_conversations(
     failed_urns=(),
     period_evidence=None,
     cohort_stages=None,
+    compare_media_by_ad=False,
 ):
     """Confere cada conversa CTWA e devolve somente totais do recorte solicitado."""
     def observe(ad, instant, stage):
@@ -545,6 +546,7 @@ def audit_conversations(
     states = Counter(dict.fromkeys(CONVERSATION_STATES, 0))
     reasons = Counter()
     matched = defaultdict(list)
+    openings_by_ad = Counter()
     customers = set()
     complete = 0
     if rooms is None:
@@ -576,6 +578,7 @@ def audit_conversations(
             reasons["ANUNCIO_OU_CONVERSA_AMBIGUOS"] += 1
             continue
         ad, uid, urn, conversation = finalists.pop()
+        openings_by_ad[ad] += 1
         owner = owners.get(uid)
         if owner is None:
             states["pendente_de_conferencia"] += 1
@@ -778,12 +781,23 @@ def audit_conversations(
     complete_cac = any(
         a <= period_begin and min(clock, period_end) <= b for a, b in intervals
     )
+    observed_conversations = sum(states.values())
+    counts_match = sum(meta) == observed_conversations
+    if compare_media_by_ad:
+        # Os toques de anúncios fora da mídia continuam disputando os pedidos.
+        # Cada anúncio no filtro precisa conciliar suas próprias conversas Meta.
+        expected_by_ad = Counter()
+        for row in media:
+            if row["conversas_iniciadas_meta"] != "":
+                expected_by_ad[row["anuncio_id"]] += Decimal(row["conversas_iniciadas_meta"])
+        observed_conversations = sum(openings_by_ad[ad] for ad in media_ads)
+        counts_match = all(openings_by_ad[ad] == expected_by_ad[ad] for ad in media_ads)
     audited_completely = (
         not unresolved_events
         and not ambiguous
         and complete == sum(states.values())
         and len(meta) == len(media)
-        and sum(meta) == sum(states.values())
+        and counts_match
     )
     historical_buyers = (
         sum(value is True for value in historical_first.values())
@@ -796,10 +810,10 @@ def audit_conversations(
         status="conferida" if audited_completely else "dados_parciais",
         inicio=start.isoformat(),
         fim=end.isoformat(),
-        conversas_weni_identificadas=sum(states.values()),
+        conversas_weni_identificadas=observed_conversations,
         conversas_meta_informadas=str(sum(meta)) if meta else None,
         fatos_sem_metrica_meta=len(media) - len(meta),
-        diferenca_meta_weni=str(sum(meta) - sum(states.values()))
+        diferenca_meta_weni=str(sum(meta) - observed_conversations)
         if media and len(media) == len(meta)
         else None,
         eventos_sem_conversa_comprovada=len(unresolved_events),

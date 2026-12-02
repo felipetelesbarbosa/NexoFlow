@@ -107,21 +107,23 @@ def confirmed_no_media(directory, revision, first, last):
         for offset in range((last - first).days + 1)
     }
     with closing(connection(directory, readonly=True)) as db:
-        for start, end, days in db.execute(
+        for start, end, days, observed_revision in db.execute(
             """
             SELECT json_extract(documento,'$.inicio'),json_extract(documento,'$.fim'),
-                   json_extract(documento,'$.dias_com_midia_na_conta')
-              FROM tentativas WHERE etapa='meta' AND json_extract(documento,'$.comercial.revisao')=?
+                   json_extract(documento,'$.dias_com_midia_na_conta'),json_extract(documento,'$.comercial.revisao')
+              FROM tentativas WHERE etapa='meta'
                AND json_extract(documento,'$.leitura_midia')='concluida'
                AND json_extract(documento,'$.inicio')<=? AND json_extract(documento,'$.fim')>=?
              ORDER BY rowid DESC""",
-            (str(revision), str(last), str(first)),
+            (str(last), str(first)),
         ):
             covered = {day for day in pending if start <= day <= end}
             if not covered:
                 continue
             if days is None or covered.intersection(json.loads(days)):
                 return False
+            if observed_revision != str(revision):
+                continue
             pending -= covered
             if not pending:
                 return True
