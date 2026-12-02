@@ -114,6 +114,8 @@ def test_prod_hourly_sources_protect_credentials_and_keep_meta_commercial_pendin
     from fastapi.testclient import TestClient
     from nexoflow_hub import cloud_source_checks
 
+    monkeypatch.setenv("HUB_ANALYTICS_RECORTE_EM_ESPERA", "configuracao-invalida")
+
     def require_prod(*, production):
         assert production is True
 
@@ -141,3 +143,254 @@ def test_prod_hourly_sources_protect_credentials_and_keep_meta_commercial_pendin
         assert report["leitura_midia"] == "concluida" and report["estado"] == "parcial"
         assert report["motivo"] == "ATRIBUICAO_FARMA_E_CAC_PENDENTES"
         assert client.post("/v1/farma/meta/validar-atribuicao", headers=headers).status_code == 404
+
+
+def test_hourly_attempts_available_by_execution_and_receipt(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from nexoflow_hub import cloud_source_checks as checks
+
+    monkeypatch.setattr(checks, "require_scope", lambda **k: None)
+    monkeypatch.setattr(checks, "PRODUCTION_STATE", tmp_path)
+    monkeypatch.setattr(checks, "private_token", lambda variable: variable * 3)
+    client = TestClient(checks.create_sources_prod_app())
+    for stage in ("analytics", "meta"):
+        token = f"HUB_{stage.upper()}_PROD_TRIGGER_FILE" * 3
+        headers = {"Authorization": "Bearer " + token, "X-N8N-Execution-Id": "10"}
+        route = f"/v1/farma/{stage}"
+        first = client.post(route + "/horario", headers=headers).json()
+        assert first["estado"] == "parcial"
+        assert client.post(route + "/horario", headers=headers).json() == first
+        headers["X-N8N-Execution-Id"] = "11"
+        second = client.post(route + "/horario", headers=headers).json()
+        assert first["recibo"] != second["recibo"]
+        for key in ("10", first["recibo"]):
+            assert client.get(route + "/recibos/" + key, headers=headers).json() == first
+        assert client.get(route + "/recibos/10").status_code == 401
+
+
+def test_commercial_events_read_flat_pages_and_official_cursor_before_confirming():
+    from types import SimpleNamespace
+
+    from nexoflow_hub.commercial_feed import FlowsEvents
+
+    class Session:
+        def __init__(self, bodies):
+            self.bodies = iter(bodies)
+            self.offsets = []
+
+        def get(self, url, *, params, **kwargs):
+            self.offsets.append(params["offset"] if params else None)
+            return SimpleNamespace(json=lambda: next(self.bodies), status_code=200)
+
+    clock = datetime.fromisoformat("2026-12-01T00:00:00-03:00")
+    for bodies, offsets in [([[{"i": 1}], [{"i": 2}], []], [0, 1, 2]),
+                            ([{"results": [{"i": 1}], "next": "?cursor=2"},
+                              {"results": [{"i": 2}], "next": None}], [0, None])]:
+        session = Session(bodies)
+        assert list(FlowsEvents(session).list_ctwa_events(after=clock, before=clock)) == [{"i": 1}, {"i": 2}]
+        assert session.offsets == offsets
+    session = Session([{"results": [], "next": "/api/v2/org.json"}])
+    with pytest.raises(ProbePending, match="CURSOR_WENI_INVALIDO"):
+        list(FlowsEvents(session).list_ctwa_events(after=clock, before=clock))
+    assert session.offsets == [0]
+
+
+def test_weni_retries_the_interrupted_page_only():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import requests
+    from nexoflow_hub.commercial_feed import FlowsEvents
+    from urllib3.exceptions import ReadTimeoutError
+
+    clock = datetime.fromisoformat("2026-12-01T00:00:00-03:00")
+    url = FlowsEvents.url + "?cursor=next"
+    first = SimpleNamespace(status_code=200, json=lambda: {"results": [{"i": 1}], "next": url})
+    last = SimpleNamespace(status_code=200, json=lambda: {"results": [{"i": 2}], "next": None})
+    timeout = requests.ConnectionError(ReadTimeoutError(None, "", "timeout"))
+    session = Mock()
+    session.get.side_effect = [first, timeout, last]
+    assert list(FlowsEvents(session).list_ctwa_events(after=clock, before=clock)) == [{"i": 1}, {"i": 2}]
+    assert [c.args[0] for c in session.get.call_args_list] == [FlowsEvents.url, url, url]
+    session.get.side_effect = [first, requests.Timeout(), requests.Timeout()]
+    with pytest.raises(ProbePending, match="^WENI_EVENTOS_TIMEOUT$"):
+        list(FlowsEvents(session).list_ctwa_events(after=clock, before=clock))
+
+
+def test_published_signatures_preserve_multiplicity_and_classify_link_changes():
+    from collections import Counter
+    from decimal import Decimal
+
+    from nexoflow_hub.commercial_feed import compare_signatures
+
+    key = ("ad", "2026-11-01", "2026-11-02", Decimal("149.00"))
+    direct, later = (*key, "direto"), (*key, "posterior")
+    result = compare_signatures(
+        Counter({direct: 3}), Counter({direct: 1, later: 1}), {key[:2]: {"identidade", "ctwa"}}
+    )
+    assert result == {
+        "por_vinculo": {
+            "ready": {"direto": {"quantidade": 3, "receita_centavos": 44700}},
+            "replay": {"direto": {"quantidade": 1, "receita_centavos": 14900},
+                       "posterior": {"quantidade": 1, "receita_centavos": 14900}},
+        },
+        "somente_ready": {"quantidade": 1, "receita_centavos": 14900},
+        "somente_replay": {"quantidade": 0, "receita_centavos": 0},
+        "somente_vinculo_divergente": {"quantidade": 1, "receita_centavos": 14900},
+        "etapa_observada_na_coorte_das_ausencias": {"identidade": 1},
+    }
+
+
+def test_classification_checkpoint_is_bound_to_revision_cut_and_ctwa_and_expires(tmp_path, monkeypatch):
+    import sqlite3
+    import sys
+    from contextlib import closing
+
+    import synthetic_settings
+    from nexoflow_hub.classification_checkpoint import ClassificationCheckpoint
+
+    monkeypatch.setitem(sys.modules, "secrets_config", synthetic_settings)
+    scope = {"revisao": "r1", "corte": "c1"}
+    events = {"e": {"ad_id": "a"}}
+    checkpoint = ClassificationCheckpoint(tmp_path, scope, events)
+    checkpoint.save(0, ())
+    assert ClassificationCheckpoint(tmp_path, scope, events).read(0) == ()
+    for change in ({"revisao": "r2"}, {"corte": "c2"}):
+        assert ClassificationCheckpoint(tmp_path, scope | change, events).read(0) is None
+    assert ClassificationCheckpoint(tmp_path, scope, {"f": {"ad_id": "a"}}).read(0) is None
+    with closing(sqlite3.connect(checkpoint.path)) as db, db:
+        db.execute("UPDATE classificacoes SET criado=unixepoch()-86400")
+    assert ClassificationCheckpoint(tmp_path, scope, events).read(0) is None
+
+
+def test_analytics_partial_receipt_records_only_observed_status_and_retries(tmp_path, monkeypatch):
+    import sys
+    from contextlib import contextmanager
+
+    import synthetic_settings
+    from fastapi.testclient import TestClient
+    from nexoflow_hub import cloud_source_checks as checks
+
+    monkeypatch.setitem(sys.modules, "secrets_config", synthetic_settings)
+    from farmalider_client import FarmaliderError
+
+    monkeypatch.setattr(checks, "require_scope", lambda **_: None)
+    monkeypatch.setattr(checks, "PRODUCTION_STATE", tmp_path)
+    monkeypatch.setattr(checks, "private_token", lambda name: name[4] * 32)
+    errors = iter([FarmaliderError("private body", http_origem=500, tentativas=4),
+                   TimeoutError("previous call had HTTP 500")])
+
+    class Source:
+        def get_pedidos_history(self, query, page):
+            assert page == 1
+            raise next(errors)
+
+    @contextmanager
+    def source(**kwargs):
+        yield Source()
+
+    monkeypatch.setattr(checks, "farmalider_client_from_worker", source)
+    route = "/v1/farma/analytics"
+    with TestClient(checks.create_sources_prod_app()) as client:
+        headers = {"Authorization": "Bearer " + "A" * 32, "X-N8N-Execution-Id": "10"}
+        first = client.post(route + "/horario", headers=headers).json()
+        assert (first["estado"], first["motivo"], first["http_origem"], first["tentativas_na_pagina"]) == (
+            "parcial", "FARMALIDER_HTTP_500", 500, 4)
+        headers["X-N8N-Execution-Id"] = "11"
+        second = client.post(route + "/horario", headers=headers).json()
+        assert second["motivo"] == "FONTE_ANALYTICS_NAO_CONFIRMADA" and "http_origem" not in second
+        assert first["proxima_pagina"] == second["proxima_pagina"] == 1
+        assert all(first[k] == second[k] for k in ("inicio", "fim"))
+        for key in ("10", first["recibo"]):
+            saved = client.get(route + "/recibos/" + key, headers=headers)
+            assert saved.json() == first and "private body" not in saved.text
+
+
+def test_analytics_standby_parks_original_cursor_and_keeps_current_snapshot(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from fastapi.testclient import TestClient
+    from nexoflow_hub import cloud_source_checks as checks
+
+    now = datetime.fromisoformat("2020-12-02T07:40:00-03:00")
+    hold = checks.Period(inicio=date(2020, 12, 1), fim=date(2020, 12, 2))
+    broken = True
+    calls = []
+    synthetic = SyntheticHistorySource(26)
+
+    class Source:
+        def get_pedidos_history(self, query, page):
+            calls.append((query.start, query.end, page))
+            if broken and page == 2:
+                raise TimeoutError
+            return synthetic.get_pedidos_history(query, page)
+
+    @contextmanager
+    def client_source(**kwargs):
+        yield Source()
+
+    class Clock:
+        fromisoformat = staticmethod(datetime.fromisoformat)
+
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(checks, "datetime", Clock)
+    monkeypatch.setattr(checks, "require_scope", lambda **kwargs: None)
+    monkeypatch.setattr(checks, "PRODUCTION_STATE", tmp_path)
+    monkeypatch.setattr(checks, "farmalider_client_from_worker", client_source)
+    monkeypatch.setattr(checks, "private_token", lambda variable: variable * 3)
+    assert hourly_analytics(Source(), tmp_path, now)["proxima_pagina"] == 2
+    monkeypatch.setenv("HUB_ANALYTICS_RECORTE_EM_ESPERA", "2020-12-01/2020-12-02")
+    client = TestClient(checks.create_sources_prod_app())
+    route = "/v1/farma/analytics/horario"
+    headers = {"Authorization": "Bearer " + "HUB_ANALYTICS_PROD_TRIGGER_FILE" * 3}
+
+    def run(execution, **kwargs):
+        return client.post(route, headers=headers | {"X-N8N-Execution-Id": str(execution)}, **kwargs).json()
+
+    held = run(1)
+    assert held["motivo"] == "RECORTE_ANALYTICS_EM_ESPERA"
+    assert held["tentativas_na_pagina"] == 0
+    assert run(1) == held
+    assert len(calls) == 2
+    broken = False
+    now += timedelta(days=1)
+    current = run(2)
+    assert current["estado"] == "leitura_concluida", current
+    assert calls[-2:] == [("2020-12-03", "2020-12-03", p) for p in (1, 2)]
+    snapshot = tmp_path / "analytics-ultima-leitura.sqlite3"
+    latest = tmp_path / "analytics-ultima-leitura.json"
+    before = (snapshot.read_bytes(), latest.read_bytes())
+    recovered = run(3, json=hold.model_dump(mode="json"))
+    assert recovered["reconferencia_em_espera"] and recovered["recebidos"] == 26
+    assert calls[-1] == ("2020-12-01", "2020-12-02", 2) and len(calls) == 5
+    assert (snapshot.read_bytes(), latest.read_bytes()) == before
+    assert run(3, json=hold.model_dump(mode="json")) == recovered
+    unavailable = run(4, json={"inicio": "2020-11-01", "fim": "2020-11-02"})
+    assert unavailable["motivo"] == "RECORTE_ARQUIVADO_INDISPONIVEL"
+    assert calls[-1][2] == 2 and len(calls) == 5
+    assert client.get("/v1/farma/analytics/recibos/1", headers=headers).json() == held
+
+
+def test_analytics_standby_preserves_unrelated_pending_and_recovers_interrupted_move(tmp_path):
+    import json
+
+    from nexoflow_hub import cloud_source_checks as checks
+
+    now = datetime.fromisoformat("2020-12-03T07:35:00-03:00")
+    hold = checks.Period(inicio=date(2020, 12, 1), fim=date(2020, 12, 2))
+    marker = tmp_path / "analytics-recorte-pendente.json"
+    other = {"inicio": "2020-11-29", "fim": "2020-11-30"}
+    marker.write_text(json.dumps(other))
+    assert checks.schedule_analytics_scope(tmp_path, now, hold) == (other, False)
+    marker.write_text(hold.model_dump_json())
+    archive = checks.analytics_standby(tmp_path, hold)
+    archive.mkdir()
+    parked = archive / "analytics-pendente.sqlite3"
+    parked.write_bytes(b"checkpoint-already-moved")
+    scope, waiting = checks.schedule_analytics_scope(tmp_path, now, hold)
+    assert not waiting and scope["inicio"] == "2020-12-03"
+    assert parked.read_bytes() == b"checkpoint-already-moved"
+    assert json.loads((archive / marker.name).read_text()) == hold.model_dump(mode="json")

@@ -64,6 +64,8 @@ class AnalyticsResultSummaryTests(unittest.TestCase):
             sheets.revision = "synthetic"
             sheets._receipts = {}
             sheets._finalization_started = False
+            sheets._publication_status_reader = None
+            sheets.final_receipt_source = None
             sheets.finish = MethodType(PostgresStore.finish, sheets)
             sheets._read_final_receipt = MethodType(PostgresStore._read_final_receipt, sheets)
             sheets.abort_after_fatal_error = MethodType(PostgresStore.abort_after_fatal_error, sheets)

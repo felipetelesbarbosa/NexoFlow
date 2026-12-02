@@ -801,3 +801,18 @@ def test_read_model_orders_before_and_after_capture():
             "g": "Vínculo com atendimento pendente",
         }
         conn.rollback()
+
+
+@pytest.mark.parametrize("failure,reason", [("http","WENI_HTTP_503"),("timeout","WENI_TIMEOUT")])
+def test_recheck_distinguishes_http_and_timeout_without_payload(failure, reason):
+    with sqlite3.connect(":memory:") as db:
+        initialize(db)
+        def read(start, end):
+            req = httpx.Request("GET","https://example.org/private")
+            if failure == "timeout":
+                raise httpx.ReadTimeout("private", request=req)
+            httpx.Response(503,request=req).raise_for_status()
+        result = collect(db, read, lambda _: None, lambda: NOW, PROJECT)
+        assert reason in result["motivos"]
+        assert "private" not in str(result) and result["janelas_para_reconferir"] > 0
+        assert result["confirmado_hub_ate"] is None

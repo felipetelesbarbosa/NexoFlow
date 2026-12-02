@@ -29,3 +29,11 @@ condition = "AND"
 paths = ['''^hub/nexoflow_hub/financial_pilot\.py$''']
 regexTarget = "secret"
 regexes = ['''^plan=signature$''']
+
+# O scanner lê a chave seguinte do dicionário como se fosse o valor de
+# Authorization. Esse literal nomeia um cabeçalho público de correlação.
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''^hub/tests/test_cloud_source_checks\.py$''']
+regexTarget = "secret"
+regexes = ['''^X-N8N-Execution-Id$''']

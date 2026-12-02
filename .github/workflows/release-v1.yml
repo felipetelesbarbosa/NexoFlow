@@ -185,7 +185,7 @@ jobs:
           persist-credentials: false
 
       - name: Conferir padrão da publicação
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
         shell: pwsh
         run: |
           if ($env:GITHUB_REF -cne "refs/heads/main") {

@@ -148,6 +148,8 @@ def initialize(db):
       CREATE TABLE IF NOT EXISTS controle(chave TEXT PRIMARY KEY, valor TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS revisoes(inicio TEXT NOT NULL, fim TEXT NOT NULL,
         tentar_em TEXT NOT NULL, PRIMARY KEY(inicio,fim));
+      CREATE TABLE IF NOT EXISTS falhas_execucao(execucao TEXT PRIMARY KEY, instante TEXT NOT NULL,
+        motivos TEXT NOT NULL, janelas INTEGER NOT NULL, alerta INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS incidentes(dia TEXT NOT NULL,motivo TEXT NOT NULL,
         ultima TEXT NOT NULL,total INTEGER NOT NULL,PRIMARY KEY(dia,motivo));
       CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY, ocorrido TEXT NOT NULL,
@@ -165,6 +167,7 @@ def maintain(db, now):
            WHERE recibo IS NOT NULL AND visto<>'' AND recebido<=?""",
         (cutoff,),
     )
+    db.execute("DELETE FROM falhas_execucao WHERE instante<=?", (cutoff,))
     db.commit()
 
 
@@ -270,6 +273,14 @@ def collect(db, read, send, clock, project, *, deadline=None):
                     if isinstance(exc, DataError)
                     else "LEITURA_WENI_INCOMPLETA"
                 )
+            if isinstance(exc, httpx.HTTPStatusError):
+                errors.add(f"WENI_HTTP_{exc.response.status_code}")
+            elif isinstance(exc, httpx.TimeoutException):
+                errors.add("WENI_TIMEOUT")
+            elif isinstance(exc, httpx.TransportError):
+                errors.add("WENI_TRANSPORTE")
+            elif isinstance(exc, json.JSONDecodeError):
+                errors.add("WENI_JSON_INVALIDO")
             ok = False
             all_pages = False
         if ok:

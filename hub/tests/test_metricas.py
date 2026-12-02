@@ -31,6 +31,8 @@ def source(monkeypatch):
             return self
 
         def fetchone(self):
+            if "has_function_privilege" in data["statements"][-1][0]:
+                return {"presente": False}
             if "current_database" in data["statements"][-1][0]:
                 return {"banco": metricas.DATABASE, "papel": data["papel"]}
             return data["ready"]
@@ -158,3 +160,57 @@ def test_wrong_revision_absent_ready_wrong_role_and_missing_amount(source):
     )
     with pytest.raises(metricas.SourceUnavailable):
         metricas.read_sales("", DAY, DAY)
+
+
+def test_ads_accepts_proof_only_for_matching_uuid_period_and_totals(source, tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from nexoflow_hub import source_receipts
+    observed = {
+        "conta_id":"123","moeda":"BRL","fuso":"America/Belem","politica_atribuicao":"teste",
+        "anuncio_id":None,"campanha_nome":None,"investimento_original":Decimal("12.96"),
+        "conversas":Decimal(9),"fatos_sem_metrica_meta":0,"pedidos":Decimal(2),
+        "receita":Decimal("312.20"),"primeiros":None,"parciais":1,
+    }
+    source["rows"] = [observed]
+    proof = dict(revisao=str(REVISION),versao=14, inicio=str(DAY),fim=str(DAY),
+                 grupo=["123","BRL","America/Belem","teste"],pacotes_conciliados=True,
+                 novos_clientes=1, cac="12.96",conversas="9", pedidos=2,receita="312.20",
+                 investimento_brl="12.96",situacao="cobertura_incompleta")
+    record = source_receipts.reserve(tmp_path,"meta","123",datetime.now(UTC))
+    source_receipts.finish(tmp_path,record | dict(estado="parcial",inicio=str(DAY),fim=str(DAY),comercial=proof))
+    assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).totais[0].cac_historico_centavos == 1296
+    def previous_cac(_db, _start, _end, totals):
+        totals[0].novos_clientes_historicos = 1
+        totals[0].cac_historico_centavos = 1296
+        return True
+
+    partial = dict(proof, conferencia_pedidos={"somente_ready": {"quantidade": 1}},
+                   novos_clientes=None, cac=None, situacao_cac="historico_incompleto", pacotes_conciliados=False)
+    with monkeypatch.context() as patch:
+        patch.setattr(metricas, "_attach_historical_cac", previous_cac)
+        source_receipts.finish(tmp_path, record | dict(estado="parcial", comercial=partial))
+        total = metricas.read_ads("", DAY, DAY, aggregates=tmp_path).totais[0]
+        assert total.cac_historico_centavos is None and total.novos_clientes_historicos is None
+        assert total.pedidos == 2 and total.receita_centavos == 31220
+    source_receipts.finish(tmp_path, record | dict(estado="parcial", comercial=proof))
+    observed["receita"] = Decimal("311.19")
+    assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).totais[0].cac_historico_centavos is None
+    source["rows"] = []
+    assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).situacao_midia == "cobertura_incompleta"
+    source_receipts.finish(tmp_path, record | dict(estado="conferido",inicio=str(DAY),fim=str(DAY),
+                           leitura_midia="concluida", dias_com_midia_na_conta=[], comercial=proof | {"situacao":"sem_veiculacao"}))
+    assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).situacao_midia == "sem_veiculacao"
+    later = source_receipts.reserve(tmp_path, "meta", "124", datetime.now(UTC))
+    source_receipts.finish(tmp_path, later | dict(estado="parcial", inicio=str(DAY),fim=str(DAY),
+                            leitura_midia="concluida",dias_com_midia_na_conta=[str(DAY)],comercial=proof))
+    assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).situacao_midia == "cobertura_incompleta"
+    # Uma nova leitura de mídia pode encontrar atividade antes de a READY responder.
+    source_receipts.finish(tmp_path, later | dict(estado="parcial", inicio=str(DAY), fim=str(DAY),
+                           leitura_midia="concluida", dias_com_midia_na_conta=[str(DAY)]))
+    assert metricas.read_ads("", DAY, DAY, aggregates=tmp_path).situacao_midia == "cobertura_incompleta"
+    source_receipts.finish(tmp_path, later | dict(estado="parcial", inicio=str(DAY), fim=str(DAY),
+                           leitura_midia="concluida", dias_com_midia_na_conta=[]))
+    assert metricas.read_ads("", DAY, DAY, aggregates=tmp_path).situacao_midia == "sem_veiculacao"
+    source["ready"] = {"revisao":UUID(int=7),"versao":15}
+    assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).situacao_midia == "cobertura_incompleta"

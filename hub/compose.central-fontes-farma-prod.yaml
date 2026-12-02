@@ -1,0 +1,10 @@
+services:
+  central-api:
+    environment:
+      CENTRAL_FONTES_FARMA_PROD_DIR: /run/fontes-farma-prod
+    volumes:
+      - fontes-agregados:/run/fontes-farma-prod:ro
+volumes:
+  fontes-agregados:
+    external: true
+    name: nexoflow-fontes-agregados-prod

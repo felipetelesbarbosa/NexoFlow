@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
@@ -10,6 +11,8 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 from pydantic import BaseModel
+
+from . import source_receipts
 
 DATABASE = "nexoflow_datastudio"
 ROLE = "nf_metricas_farma_leitor"
@@ -102,6 +105,7 @@ class AdsReport(BaseModel):
     anuncios: list[AdsRow]
     anuncios_limitados: bool
     cac_historico_disponivel: bool = False
+    situacao_midia: Literal["com_veiculacao", "sem_veiculacao", "cobertura_incompleta"] = "cobertura_incompleta"
 
 
 class AdOrder(BaseModel):
@@ -354,7 +358,7 @@ def _attach_historical_cac(db, first, last, totals):
 
 
 def read_ads(
-    dsn: str, start: date, end: date, expected: UUID | None = None
+    dsn: str, start: date, end: date, expected: UUID | None = None, *, aggregates: Path | None = None
 ) -> AdsReport:
     with published_snapshot(dsn, expected) as (db, revision):
         db.execute("SET LOCAL statement_timeout = '22s'")
@@ -363,7 +367,42 @@ def read_ads(
             raise SourceUnavailable
         ads, ads_limited = _ads_rows(db, start, end, False, 100) if totals else ([], False)
         historical_cac = _attach_historical_cac(db, start, end, totals) if totals else False
+    state = "com_veiculacao" if totals else "cobertura_incompleta"
+    if not totals and aggregates and source_receipts.confirmed_no_media(aggregates, revision["revisao"], start, end):
+        state = "sem_veiculacao"
+    feed = source_receipts.period_result(aggregates, revision["revisao"], start, end) if aggregates and totals else None
+    if feed and feed["versao"] == revision["versao"]:
+        for total in totals:
+            if feed.get("grupo") != [total.conta, total.moeda, total.fuso, total.atribuicao]:
+                continue
+            historical_cac = True
+            if feed.get("conferencia_pedidos") and feed.get("situacao_cac") == "historico_incompleto":
+                total.novos_clientes_historicos = None
+                total.cac_historico_centavos = None
+            if not (feed.get("pacotes_conciliados") or feed.get("apuracao_integral")):
+                continue
+            if (feed["investimento_brl"] is None or total.investimento != Decimal(feed["investimento_brl"])
+                    or feed["conversas"] is None or total.conversas != Decimal(feed["conversas"])
+                    or feed["pedidos"] is None or feed["receita"] is None):
+                continue
+            cents = integer(Decimal(feed["receita"]), 100)
+            if total.pedidos not in (None, feed["pedidos"]) or total.receita_centavos not in (None, cents):
+                continue
+            def rounded(value):
+                return Decimal(value).quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
+            total.pedidos = feed["pedidos"]
+            total.receita_centavos = cents
+            if feed.get("apuracao_integral"):
+                total.cpa_centavos = integer(rounded(feed["cpa"]), 100) if feed["cpa"] is not None else None
+                total.roas = rounded(feed["roas"]) if feed["roas"] is not None else None
+                total.cobertura_parcial = False
+            elif feed["situacao"] == "cobertura_incompleta":
+                total.cobertura_parcial = True
+            if feed.get("novos_clientes") is not None:
+                total.novos_clientes_historicos = feed["novos_clientes"]
+                total.cac_historico_centavos = integer(rounded(feed["cac"]), 100) if feed.get("cac") is not None else None
     return AdsReport(
+        situacao_midia=state,
         revisao=revision["revisao"], versao=revision["versao"], inicio=start, fim=end,
         totais=totals, anuncios=ads, anuncios_limitados=ads_limited,
         cac_historico_disponivel=historical_cac,

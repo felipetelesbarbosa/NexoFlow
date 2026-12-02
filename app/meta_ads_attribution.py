@@ -483,8 +483,15 @@ def audit_conversations(
     directory=None,
     failed_urns=(),
     period_evidence=None,
+    cohort_stages=None,
+    compare_media_by_ad=False,
 ):
     """Confere cada conversa CTWA e devolve somente totais do recorte solicitado."""
+    def observe(ad, instant, stage):
+        if cohort_stages is not None:
+            key = (ad, instant.astimezone(BELEM).date().isoformat())
+            cohort_stages.setdefault(key, set()).add(stage)
+
     owners = _official_customers(contacts, weni_contacts, directory)
     contacts_without_cpf = set()
     for row in weni_contacts or []:
@@ -502,6 +509,7 @@ def audit_conversations(
         at = datetime.fromisoformat(event["date"])
         if at > clock:
             continue
+        observe(event["ad_id"], at, "ctwa")
         urn = event.get("contact_urn")
         if not isinstance(urn, str) or not urn.strip():
             if start <= at.astimezone(BELEM).date() <= end:
@@ -522,6 +530,7 @@ def audit_conversations(
                     lookup_failures.add(touch.event_id)
             continue
         if conversation.opened <= clock:
+            observe(event["ad_id"], conversation.opened, "classificacao")
             uid = (event.get("contact_uuid") or "") if event.get("link_status") == "unique" else ""
             by_conversation[conversation.identity].add(
                 (touch.at, event["ad_id"], uid, touch.urn, conversation)
@@ -537,6 +546,7 @@ def audit_conversations(
     states = Counter(dict.fromkeys(CONVERSATION_STATES, 0))
     reasons = Counter()
     matched = defaultdict(list)
+    openings_by_ad = Counter()
     customers = set()
     complete = 0
     if rooms is None:
@@ -568,6 +578,7 @@ def audit_conversations(
             reasons["ANUNCIO_OU_CONVERSA_AMBIGUOS"] += 1
             continue
         ad, uid, urn, conversation = finalists.pop()
+        openings_by_ad[ad] += 1
         owner = owners.get(uid)
         if owner is None:
             states["pendente_de_conferencia"] += 1
@@ -577,6 +588,7 @@ def audit_conversations(
             )
             reasons[reason] += 1
             continue
+        observe(ad, conversation.opened, "identidade")
         customers.add(owner)
         opening = conversation.opened.astimezone(UTC)
         deadline = opening + WINDOW
@@ -599,6 +611,7 @@ def audit_conversations(
             if opening < purchase.at <= min(clock, deadline)
         ]
         if eligible:
+            observe(ad, conversation.opened, "pedido_elegivel")
             states["com_pedido"] += 1
             for purchase in eligible:
                 candidates = [
@@ -751,7 +764,7 @@ def audit_conversations(
         ordered = sorted(purchases[owner], key=lambda p: p.at)
         first = ordered[0]
         same_time = sum(p.at == first.at for p in ordered)
-        if first not in metric_purchases and same_time == 1:
+        if first.at < min(p.at for p in metric_purchases if p.owner == owner):
             historical_first[owner] = False
         elif (
             same_time == 1 and not any(
@@ -768,12 +781,23 @@ def audit_conversations(
     complete_cac = any(
         a <= period_begin and min(clock, period_end) <= b for a, b in intervals
     )
+    observed_conversations = sum(states.values())
+    counts_match = sum(meta) == observed_conversations
+    if compare_media_by_ad:
+        # Os toques de anúncios fora da mídia continuam disputando os pedidos.
+        # Cada anúncio no filtro precisa conciliar suas próprias conversas Meta.
+        expected_by_ad = Counter()
+        for row in media:
+            if row["conversas_iniciadas_meta"] != "":
+                expected_by_ad[row["anuncio_id"]] += Decimal(row["conversas_iniciadas_meta"])
+        observed_conversations = sum(openings_by_ad[ad] for ad in media_ads)
+        counts_match = all(openings_by_ad[ad] == expected_by_ad[ad] for ad in media_ads)
     audited_completely = (
         not unresolved_events
         and not ambiguous
         and complete == sum(states.values())
         and len(meta) == len(media)
-        and sum(meta) == sum(states.values())
+        and counts_match
     )
     historical_buyers = (
         sum(value is True for value in historical_first.values())
@@ -786,10 +810,10 @@ def audit_conversations(
         status="conferida" if audited_completely else "dados_parciais",
         inicio=start.isoformat(),
         fim=end.isoformat(),
-        conversas_weni_identificadas=sum(states.values()),
+        conversas_weni_identificadas=observed_conversations,
         conversas_meta_informadas=str(sum(meta)) if meta else None,
         fatos_sem_metrica_meta=len(media) - len(meta),
-        diferenca_meta_weni=str(sum(meta) - sum(states.values()))
+        diferenca_meta_weni=str(sum(meta) - observed_conversations)
         if media and len(media) == len(meta)
         else None,
         eventos_sem_conversa_comprovada=len(unresolved_events),
@@ -824,6 +848,11 @@ def audit_conversations(
         clientes_com_primeira_compra_atribuida_comprovada=len(first_buyers)
         if complete_cac
         else None,
+        compradores_por_evidencia_historica={
+            "primeira_compra_comprovada": sum(v is True for v in historical_first.values()),
+            "compra_anterior_comprovada": sum(v is False for v in historical_first.values()),
+            "indeterminados": sum(v is None for v in historical_first.values()),
+        },
         novos_clientes_historicos_comprovados=historical_buyers,
         cac_novos_clientes_historicos=str(spend / historical_buyers)
         if spend is not None and historical_buyers

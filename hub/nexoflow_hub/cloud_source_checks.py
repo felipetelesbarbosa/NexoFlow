@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from secrets import compare_digest
 from time import monotonic
-from uuid import uuid4
+from typing import Literal
 
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
@@ -21,6 +21,7 @@ from order_history import HistoryError, HistoryQuery
 from order_history_store import HistoryStore, collect
 from pedido_utils import BUSINESS_TIMEZONE
 
+from . import commercial_feed, source_receipts
 from .farma_read_probe import farmalider_client_from_worker
 from .meta_commercial_replay import checked_json, validate_commercial_replay
 from .meta_ready import check_media_ready, reference
@@ -153,6 +154,7 @@ def meta_observation(client, first, last, *, ready=None):
     return {
         "escopo": "conta_meta_sem_classificacao_por_segmento",
         "linhas_observadas": len(seen),
+        "dias_com_midia_na_conta": sorted({day.isoformat() for _, day in seen}),
         "linhas_investimento_observado": sum(value is not None for value in spends),
         "linhas_conversas_observadas": sum(
             value is not None for value in conversations
@@ -185,23 +187,89 @@ def financial_read_confirmed(result):
     )
 
 
-def hourly_analytics(source, directory, now):
+def analytics_scope(directory, now, *, first=None):
     pending = directory / "analytics-recorte-pendente.json"
-    candidate = directory / "analytics-pendente.sqlite3"
     # Um recorte incompleto conserva suas datas e cursor inclusive após a meia-noite.
     if pending.is_file():
         scope = json.loads(pending.read_text())
     else:
-        scope = {"inicio": (now.date() - timedelta(days=1)).isoformat(), "fim": now.date().isoformat()}
+        first = first or (now.date() - timedelta(days=1))
+        scope = {"inicio": first.isoformat(), "fim": now.date().isoformat()}
         receipt(scope, pending)
+    return scope
+
+
+def standby_period():
+    value = os.getenv("HUB_ANALYTICS_RECORTE_EM_ESPERA")
+    if not value:
+        return None
+    first, last = value.split("/")
+    period = Period(inicio=date.fromisoformat(first), fim=date.fromisoformat(last))
+    if not 0 <= (period.fim - period.inicio).days < 31:
+        raise ValueError("RECORTE_EM_ESPERA_INVALIDO")
+    return period
+
+
+def analytics_standby(directory, period):
+    return directory / f"analytics-em-espera-{period.inicio}-{period.fim}"
+
+
+def schedule_analytics_scope(directory, now, hold):
+    """Chamado com a trava da rota. Só isola o recorte explicitamente autorizado."""
+    if hold is None:
+        return analytics_scope(directory, now), False
+    held = {"inicio": hold.inicio.isoformat(), "fim": hold.fim.isoformat()}
+    marker = directory / "analytics-recorte-pendente.json"
+    archive = analytics_standby(directory, hold)
+    if marker.is_file():
+        scope = json.loads(marker.read_text())
+        if scope != held:
+            return scope, False
+        archive.mkdir(mode=0o700, exist_ok=True)
+        candidate = directory / "analytics-pendente.sqlite3"
+        if candidate.exists():
+            if (archive / candidate.name).exists() or (archive / "analytics-ultima-leitura.sqlite3").exists():
+                raise RuntimeError("CHECKPOINT_ANALYTICS_EM_CONFLITO")
+            # Fechar inclusive um journal de recuperação antes do rename no mesmo volume.
+            with closing(sqlite3.connect(candidate)) as db:
+                if db.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+                    raise RuntimeError("JOURNAL_ANALYTICS_PENDENTE")
+            candidate.rename(archive / candidate.name)
+        marker.replace(archive / marker.name)
+    first = now.date() - timedelta(days=1)
+    if first < hold.inicio == now.date():
+        scope = {"inicio": first.isoformat(), "fim": first.isoformat()}
+        receipt(scope, marker)
+        return scope, False
+    if hold.inicio <= now.date() <= hold.fim:
+        if not (archive / marker.name).exists() and not (archive / "analytics-ultima-leitura.sqlite3").exists():
+            archive.mkdir(mode=0o700, exist_ok=True)
+            receipt(held, archive / marker.name)
+        return held, True
+    if first <= hold.fim < now.date():
+        first = hold.fim + timedelta(days=1)
+    return analytics_scope(directory, now, first=first), False
+
+
+def hourly_analytics(source, directory, now):
+    scope = analytics_scope(directory, now)
+    pending = directory / "analytics-recorte-pendente.json"
+    candidate = directory / "analytics-pendente.sqlite3"
     query = HistoryQuery("FARMA", scope["inicio"], scope["fim"], 25)
     try:
         result = analytics(query, source, candidate, now)
-    except Exception:
+    except Exception as exc:
         with closing(sqlite3.connect(candidate)) as db:
             page = HistoryStore(db, "FARMA").begin(query)
-        return scope | {"estado": "parcial", "paginacao_completa": False,
-                        "proxima_pagina": page["next_page"], "motivo": "FONTE_ANALYTICS_NAO_CONFIRMADA"}
+        failure = {"estado": "parcial", "paginacao_completa": False,
+                   "proxima_pagina": page["next_page"], "motivo": "FONTE_ANALYTICS_NAO_CONFIRMADA"}
+        status = getattr(exc, "http_origem", None)
+        attempts = getattr(exc, "tentativas", None)
+        if type(status) is int and (status == 429 or 500 <= status <= 599):
+            failure.update(motivo=f"FARMALIDER_HTTP_{status}", http_origem=status)
+            if type(attempts) is int and attempts > 0:
+                failure["tentativas_na_pagina"] = attempts
+        return scope | failure
     complete = financial_read_confirmed(result)
     if complete:
         candidate.replace(directory / "analytics-ultima-leitura.sqlite3")
@@ -211,6 +279,10 @@ def hourly_analytics(source, directory, now):
         # Uma nova consulta integral permite incorporar a correção da origem.
         candidate.unlink()
     return scope | result | {"estado": "leitura_concluida" if complete else "parcial"}
+
+
+def reports_directory():
+    return Path(os.getenv("HUB_FONTES_RECIBOS_DIR", str(PRODUCTION_STATE / "agregados")))
 
 
 def create_sources_prod_app():
@@ -226,52 +298,107 @@ def create_sources_prod_app():
         raise ProbePending("CREDENCIAIS_INTERNAS_DISTINTAS_OBRIGATORIAS")
     app = FastAPI(title="FarmaLíder · Leituras horárias · Produção", docs_url=None, redoc_url=None, openapi_url=None)
 
-    def scheduled(name, authorization, execution):
+    def authorize(name, authorization):
         if not compare_digest(authorization.encode(), ("Bearer " + tokens[name]).encode()):
             raise HTTPException(401, "AUTENTICACAO_INVALIDA")
-        if not (execution.isascii() and execution.isdecimal() and len(execution) <= 20):
+
+    def scheduled(name, authorization, execution, period=None):
+        authorize(name, authorization)
+        if not source_receipts.valid_execution(execution):
             raise HTTPException(400, "EXECUCAO_N8N_INVALIDA")
         now = datetime.now(BUSINESS_TIMEZONE)
+        if period and not (0 <= (period.fim - period.inicio).days < 31 and period.fim <= now.date()):
+            raise HTTPException(422, "RECORTE_INVALIDO")
+        directory = reports_directory()
         try:
             with exclusive(name, directory=PRODUCTION_STATE):
+                initial = source_receipts.reserve(directory, name, execution, now)
+                if initial["estado"] not in {"em_execucao", "leitura_em_andamento"}:
+                    return initial
+                now = datetime.fromisoformat(initial["corte_belem"])
+                scope = {}
+                recovery = False
                 try:
                     deadline = monotonic() + 12 * 60
                     if name == "analytics":
-                        with farmalider_client_from_worker(production=True, deadline=deadline) as source:
-                            result = hourly_analytics(source, PRODUCTION_STATE, now)
+                        workdir = PRODUCTION_STATE
+                        if period:
+                            workdir = analytics_standby(PRODUCTION_STATE, period)
+                            scope = {"inicio": period.inicio.isoformat(), "fim": period.fim.isoformat()}
+                            marker = workdir / "analytics-recorte-pendente.json"
+                            if not marker.is_file() or json.loads(marker.read_text()) != scope:
+                                waiting_reason = "RECORTE_ARQUIVADO_INDISPONIVEL"
+                            else:
+                                waiting_reason = None
+                            recovery = True
+                        else:
+                            scope, waiting = schedule_analytics_scope(workdir, now, standby_period())
+                            waiting_reason = "RECORTE_ANALYTICS_EM_ESPERA" if waiting else None
+                        if waiting_reason:
+                            result = scope | {"estado": "parcial", "motivo": waiting_reason,
+                                              "paginacao_completa": False, "tentativas_na_pagina": 0}
+                        else:
+                            with farmalider_client_from_worker(production=True, deadline=deadline) as source:
+                                result = hourly_analytics(source, workdir, now)
+                            if recovery:
+                                result["reconferencia_em_espera"] = True
                     else:
                         first, last = now.date() - timedelta(days=7), now.date()
+                        if period:
+                            first, last = period.inicio, period.fim
+                        scope = {"inicio": first.isoformat(), "fim": last.isoformat()}
                         with meta_client_from_worker(production=True, deadline=deadline) as source:
                             result = meta_observation(source, first, last)
                         result.update(
                             estado="parcial", inicio=first.isoformat(), fim=last.isoformat(),
                             leitura_midia="concluida", motivo="ATRIBUICAO_FARMA_E_CAC_PENDENTES",
                         )
+                        if os.getenv("HUB_ATRIBUICAO_DSN_FILE"):
+                            try:
+                                commercial = commercial_feed.commercial_period(first, last, result, deadline, closed=period is None, checkpoint_dir=PRODUCTION_STATE)
+                                result["comercial"] = commercial
+                                if commercial["situacao"] in {"conferida", "sem_veiculacao"}:
+                                    result.update(estado="conferido")
+                                    result.pop("motivo")
+                            except commercial_feed.ClassificationPending as exc:
+                                result["motivo"] = str(exc)
+                                result["classificacoes_weni"] = exc.progress
+                            except ProbePending as exc:
+                                result["motivo"] = str(exc)
+                            except Exception:
+                                result["motivo"] = "EVIDENCIA_COMERCIAL_NAO_CONFIRMADA"
                 except Exception:
-                    result = {"estado": "parcial", "motivo": "FONTE_NAO_CONFIRMADA"}
-                report = result | {
-                    "recibo": str(uuid4()), "execucao_n8n": execution, "etapa": name,
-                    "ambiente": "producao", "segmento": "FARMA", "publicado": False,
-                    "corte_belem": now.isoformat(),
-                }
+                    result = scope | {"estado": "parcial", "motivo": "FONTE_NAO_CONFIRMADA"}
+                report = initial | result | {"confirmado_em": datetime.now(BUSINESS_TIMEZONE).isoformat()}
+                source_receipts.finish(directory, report)
                 receipt(report, PRODUCTION_STATE / (name + "-ultima-tentativa.json"))
-                if name == "analytics" and report["estado"] == "leitura_concluida":
+                if name == "analytics" and not recovery and report["estado"] == "leitura_concluida":
                     receipt(report, PRODUCTION_STATE / (name + "-ultima-leitura.json"))
                 return report
         except ProbePending as exc:
             if str(exc) == "LEITURA_EM_ANDAMENTO":
-                return {"estado": "em_andamento", "execucao_n8n": execution}
+                # Uma entrega repetida durante o processamento compartilha o recibo.
+                # A consulta seguinte distingue a rodada pulada da que possui a trava.
+                return source_receipts.reserve(directory, name, execution, now, state="leitura_em_andamento")
             raise HTTPException(503, "FONTE_NAO_CONFIRMADA") from None
         except Exception:
             raise HTTPException(503, "LEITURA_INTERROMPIDA") from None
 
+    @app.get("/v1/farma/{name}/recibos/{identifier}")
+    def find_receipt(name: Literal["analytics", "meta"], identifier: str, authorization: str = Header(default="")):
+        authorize(name, authorization)
+        report = source_receipts.lookup(reports_directory(), name, identifier)
+        if report is None:
+            raise HTTPException(404, "RECIBO_NAO_ENCONTRADO")
+        return report
+
     @app.post("/v1/farma/analytics/horario")
-    def analytics_hour(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
-        return scheduled("analytics", authorization, x_n8n_execution_id)
+    def analytics_hour(body: Period | None = None, authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
+        return scheduled("analytics", authorization, x_n8n_execution_id, body)
 
     @app.post("/v1/farma/meta/horario")
-    def meta_hour(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
-        return scheduled("meta", authorization, x_n8n_execution_id)
+    def meta_hour(body: Period | None = None, authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
+        return scheduled("meta", authorization, x_n8n_execution_id, body)
 
     return app
 

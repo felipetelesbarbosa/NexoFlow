@@ -303,6 +303,17 @@ class ConversationAuditTests(unittest.TestCase):
         self.assertEqual(complete["cac_novos_clientes_historicos"], "100")
 
 
+    def test_tied_earlier_purchases_still_prove_returning_customer(self):
+        self.add_conversation("a", "1", "77", moment(2))
+        ids = ("prior-a", "prior-b", "attributed")
+        times = (moment(1), moment(1), moment(2, 10, 30))
+        history = [historical(oid, "77", "1", when.date()) for oid, when in zip(ids, times, strict=True)]
+        orders = [order(oid, "77", "1", when) for oid, when in zip(ids, times, strict=True)]
+        result = self.run_audit(history, orders, start=2)
+        self.assertEqual(result["novos_clientes_historicos_comprovados"], 0)
+        self.assertEqual(result["compradores_por_evidencia_historica"]["compra_anterior_comprovada"], 1)
+        self.assertIsNone(result["cac_novos_clientes_historicos"])
+
     def test_official_directory_can_confirm_identity_without_a_prior_purchase(self):
         from farmalider_customers import CustomerDirectory
 

@@ -780,7 +780,7 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
   const valor = {
     conta: "101", moeda: "BRL", fuso: "America/Belem", atribuicao: "7 dias",
     investimento: "251.02", conversas: "70", pedidos: 3, receita_centavos: 46120,
-    primeiras_compras: 2, cpa_centavos: 8367, roas: "1.84", cac_centavos: 12551,
+    primeiras_compras: 2, novos_clientes_historicos: 2, cac_historico_centavos: 12551, cpa_centavos: 8367, roas: "1.84", cac_centavos: 12551,
     cobertura_parcial: true, conversas_parciais: false,
   };
   const buscas = [];
@@ -818,7 +818,7 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
   await expect(menu.locator("option")).toHaveCount(9);
   const cards = page.getByRole("region", { name: "Indicadores de anúncios" });
   for (const [label, amount] of [["Investimento", "251,02"], ["Receita atribuída", "461,20"],
-    ["Pedidos atribuídos", "3"], ["Conversas iniciadas", "70"], ["CPA", "83,67"], ["ROAS", "1,84×"], ["CAC", "125,51"]]) {
+    ["Pedidos atribuídos", "3"], ["Conversas iniciadas", "70"], ["CPA", "83,67"], ["ROAS", "1,84×"], ["CAC de novos clientes", "125,51"]]) {
     await expect(cards.locator("article").filter({ has: page.getByRole("heading", { name: label, exact: true }) })).toContainText(amount);
   }
   await expect(page.getByText(/Dados parciais/)).toBeVisible();
