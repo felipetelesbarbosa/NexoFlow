@@ -21,7 +21,7 @@ from order_history import HistoryError, HistoryQuery
 from order_history_store import HistoryStore, collect
 from pedido_utils import BUSINESS_TIMEZONE
 
-from . import commercial_feed, source_receipts
+from . import commercial_feed, source_receipts, delivery_meta
 from .farma_read_probe import farmalider_client_from_worker
 from .meta_commercial_replay import checked_json, validate_commercial_replay
 from .meta_ready import check_media_ready, reference
@@ -120,7 +120,7 @@ def observed_decimal(metrics, key):
     return parsed
 
 
-def meta_observation(client, first, last, *, ready=None):
+def meta_observation(client, first, last, *, ready=None, delivery_cutoff=None):
     account = client.account_details(ACCOUNT)
     if str(account.get("account_id")) != ACCOUNT or account.get("currency") != "BRL":
         raise ProbePending("CONTA_META_DIVERGENTE")
@@ -151,7 +151,14 @@ def meta_observation(client, first, last, *, ready=None):
         conversations.append(observed_decimal(metrics, "conversas_iniciadas_meta"))
     if ready is not None:
         return check_media_ready(client, first, last, account, payload, rows, ready)
+    delivery = {}
+    if delivery_cutoff is not None:
+        try:
+            delivery["meta_delivery"] = delivery_meta.observe(client, rows, first, last, delivery_cutoff, account["timezone_name"])
+        except Exception:
+            delivery["meta_delivery"] = {"estado": "conferencia_indisponivel"}
     return {
+        **delivery,
         "escopo": "conta_meta_sem_classificacao_por_segmento",
         "linhas_observadas": len(seen),
         "dias_com_midia_na_conta": sorted({day.isoformat() for _, day in seen}),
@@ -348,7 +355,7 @@ def create_sources_prod_app():
                             first, last = period.inicio, period.fim
                         scope = {"inicio": first.isoformat(), "fim": last.isoformat()}
                         with meta_client_from_worker(production=True, deadline=deadline) as source:
-                            result = meta_observation(source, first, last)
+                            result = meta_observation(source, first, last, delivery_cutoff=now)
                         result.update(
                             estado="parcial", inicio=first.isoformat(), fim=last.isoformat(),
                             leitura_midia="concluida", motivo="ATRIBUICAO_FARMA_E_CAC_PENDENTES",
