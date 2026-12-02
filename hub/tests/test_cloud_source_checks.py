@@ -259,3 +259,46 @@ def test_classification_checkpoint_is_bound_to_revision_cut_and_ctwa_and_expires
     with closing(sqlite3.connect(checkpoint.path)) as db, db:
         db.execute("UPDATE classificacoes SET criado=unixepoch()-86400")
     assert ClassificationCheckpoint(tmp_path, scope, events).read(0) is None
+
+
+def test_analytics_partial_receipt_records_only_observed_status_and_retries(tmp_path, monkeypatch):
+    import sys
+    from contextlib import contextmanager
+
+    import synthetic_settings
+    from fastapi.testclient import TestClient
+    from nexoflow_hub import cloud_source_checks as checks
+
+    monkeypatch.setitem(sys.modules, "secrets_config", synthetic_settings)
+    from farmalider_client import FarmaliderError
+
+    monkeypatch.setattr(checks, "require_scope", lambda **_: None)
+    monkeypatch.setattr(checks, "PRODUCTION_STATE", tmp_path)
+    monkeypatch.setattr(checks, "private_token", lambda name: name[4] * 32)
+    errors = iter([FarmaliderError("private body", http_origem=500, tentativas=4),
+                   TimeoutError("previous call had HTTP 500")])
+
+    class Source:
+        def get_pedidos_history(self, query, page):
+            assert page == 1
+            raise next(errors)
+
+    @contextmanager
+    def source(**kwargs):
+        yield Source()
+
+    monkeypatch.setattr(checks, "farmalider_client_from_worker", source)
+    route = "/v1/farma/analytics"
+    with TestClient(checks.create_sources_prod_app()) as client:
+        headers = {"Authorization": "Bearer " + "A" * 32, "X-N8N-Execution-Id": "10"}
+        first = client.post(route + "/horario", headers=headers).json()
+        assert (first["estado"], first["motivo"], first["http_origem"], first["tentativas_na_pagina"]) == (
+            "parcial", "FARMALIDER_HTTP_500", 500, 4)
+        headers["X-N8N-Execution-Id"] = "11"
+        second = client.post(route + "/horario", headers=headers).json()
+        assert second["motivo"] == "FONTE_ANALYTICS_NAO_CONFIRMADA" and "http_origem" not in second
+        assert first["proxima_pagina"] == second["proxima_pagina"] == 1
+        assert all(first[k] == second[k] for k in ("inicio", "fim"))
+        for key in ("10", first["recibo"]):
+            saved = client.get(route + "/recibos/" + key, headers=headers)
+            assert saved.json() == first and "private body" not in saved.text

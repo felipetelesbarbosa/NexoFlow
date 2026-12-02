@@ -71,8 +71,10 @@ class FarmaliderServerErrorTests(unittest.TestCase):
                 patch("farmalider_client.time.sleep"),
                 patch("farmalider_client.logging.warning") as warnings,
             ):
-                with self.assertRaises(FarmaliderError):
+                with self.assertRaises(FarmaliderError) as raised:
                     client.get_cliente_by_cpf(CPF)
+            self.assertEqual(raised.exception.http_origem, 500)
+            self.assertEqual(raised.exception.tentativas, get.call_count)
             text = _logged_messages(warnings)
             self.assertEqual(get.call_count, 4)
             self.assertGreaterEqual(text.count(expected_ref), 4)

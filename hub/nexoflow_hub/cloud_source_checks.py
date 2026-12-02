@@ -205,11 +205,18 @@ def hourly_analytics(source, directory, now):
     query = HistoryQuery("FARMA", scope["inicio"], scope["fim"], 25)
     try:
         result = analytics(query, source, candidate, now)
-    except Exception:
+    except Exception as exc:
         with closing(sqlite3.connect(candidate)) as db:
             page = HistoryStore(db, "FARMA").begin(query)
-        return scope | {"estado": "parcial", "paginacao_completa": False,
-                        "proxima_pagina": page["next_page"], "motivo": "FONTE_ANALYTICS_NAO_CONFIRMADA"}
+        failure = {"estado": "parcial", "paginacao_completa": False,
+                   "proxima_pagina": page["next_page"], "motivo": "FONTE_ANALYTICS_NAO_CONFIRMADA"}
+        status = getattr(exc, "http_origem", None)
+        attempts = getattr(exc, "tentativas", None)
+        if type(status) is int and (status == 429 or 500 <= status <= 599):
+            failure.update(motivo=f"FARMALIDER_HTTP_{status}", http_origem=status)
+            if type(attempts) is int and attempts > 0:
+                failure["tentativas_na_pagina"] = attempts
+        return scope | failure
     complete = financial_read_confirmed(result)
     if complete:
         candidate.replace(directory / "analytics-ultima-leitura.sqlite3")

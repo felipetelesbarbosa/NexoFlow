@@ -43,6 +43,11 @@ from versioning import CURRENT_VERSION
 class FarmaliderError(RuntimeError):
     """Erro base da integração FarmaLíder."""
 
+    def __init__(self, *args, http_origem: int | None = None, tentativas: int | None = None):
+        super().__init__(*args)
+        self.http_origem = http_origem
+        self.tentativas = tentativas
+
 
 class FarmaliderLookupError(FarmaliderError):
     """Resposta recebida, mas sem cadastro utilizável para o segmento atual."""
@@ -924,7 +929,8 @@ class FarmaliderClient:
                             raise FarmaliderUnavailableError(
                                 f"FarmaLíder: falhas 5xx persistentes em várias consultas "
                                 f"da rota {endpoint_label}, inclusive após redução de ritmo. "
-                                "Circuito aberto; verifique os logs do servidor."
+                                "Circuito aberto; verifique os logs do servidor.",
+                                http_origem=status, tentativas=attempt,
                             )
                     else:
                         try:
@@ -983,7 +989,8 @@ class FarmaliderClient:
                     ) from None
                 raise FarmaliderError(
                     f"FarmaLíder API retornou HTTP {response.status_code} "
-                    "após as tentativas configuradas."
+                    "após as tentativas configuradas.",
+                    http_origem=response.status_code, tentativas=attempt,
                 )
             self._sleep_before_retry(
                 attempt,
