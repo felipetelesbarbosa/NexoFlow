@@ -31,7 +31,7 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch, re
     revision = begin(store)
     finish(store, revision)
     month = "2026-11-"
-    sales = [(1, "149.00"), (6, "200.00"), (8, "112.20")]
+    sales = [(2, "149.00"), (6, "200.00"), (8, "112.20")]
     events = []
     classifications = {}
 
@@ -74,7 +74,7 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch, re
             )
         for i, (day, revenue) in enumerate(sales, 1):
             opening = month + f"{day:02}"
-            order_day = month + f"{day + 1:02}"
+            order_day = opening if i == 1 else month + f"{day + 1:02}"
             owner = 2 if replay_parcial and i == 3 else i
             uid, conv = str(UUID(int=owner)), str(UUID(int=i + 10))
             urn = "whatsapp:" + str(100000 + owner)
@@ -135,7 +135,7 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch, re
                     id=oid,
                     owner=str(owner),
                     state="valido",
-                    date=when + "T15:00:00Z",
+                    date=when + "T15:30:00Z",
                     revenue_cents=int(Decimal(value) * 100),
                 )
                 insert(
@@ -151,7 +151,7 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch, re
                     abertura=opening,
                     emissao=order_day,
                     receita=revenue,
-                    vinculo="posterior",
+                    vinculo="direto" if i == 1 else "posterior",
                 )
             )
         insert(
@@ -237,6 +237,9 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch, re
             assert result["compradores_por_evidencia_historica"] == {
                 "primeira_compra_comprovada": 0, "compra_anterior_comprovada": 1, "indeterminados": 0
             }
+            if missing:
+                assert diff["por_vinculo"]["ready"]["direto"] == {"quantidade": 1, "receita_centavos": 14900}
+                assert "direto" not in diff["por_vinculo"]["replay"]
             assert result["pedidos"] == 2 and Decimal(result["receita"]) == Decimal("312.20")
             no_new = day == 6 and cobertura_publicada == "conferida"
             assert result["cac"] is None

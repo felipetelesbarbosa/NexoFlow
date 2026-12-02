@@ -416,6 +416,15 @@ def compare_signatures(released, observed, cohort_stages):
         cents = sum((key[-1] * 100 * count for key, count in rows.items()), Decimal(0))
         return {"quantidade": rows.total(), "receita_centavos": int(cents)}
 
+    def by_link(rows):
+        result = {}
+        for (*_, value, link), count in rows.items():
+            label = link if link in {"direto", "posterior", "sem_vinculo_conversa"} else "outro"
+            bucket = result.setdefault(label, {"quantidade": 0, "receita_centavos": 0})
+            bucket["quantidade"] += count
+            bucket["receita_centavos"] += int(value * 100) * count
+        return result
+
     stages = Counter()
     for (ad, opening, _, _), count in missing_orders.items():
         seen = cohort_stages.get((ad, opening), set())
@@ -423,6 +432,7 @@ def compare_signatures(released, observed, cohort_stages):
                       if s in seen), "sem_ctwa_no_dia")
         stages[stage] += count
     return {
+        "por_vinculo": {"ready": by_link(released), "replay": by_link(observed)},
         "somente_ready": totals(missing_orders),
         "somente_replay": totals(extra_orders),
         "somente_vinculo_divergente": totals(link_changes),

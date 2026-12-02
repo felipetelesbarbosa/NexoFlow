@@ -227,6 +227,11 @@ def test_published_signatures_preserve_multiplicity_and_classify_link_changes():
         Counter({direct: 3}), Counter({direct: 1, later: 1}), {key[:2]: {"identidade", "ctwa"}}
     )
     assert result == {
+        "por_vinculo": {
+            "ready": {"direto": {"quantidade": 3, "receita_centavos": 44700}},
+            "replay": {"direto": {"quantidade": 1, "receita_centavos": 14900},
+                       "posterior": {"quantidade": 1, "receita_centavos": 14900}},
+        },
         "somente_ready": {"quantidade": 1, "receita_centavos": 14900},
         "somente_replay": {"quantidade": 0, "receita_centavos": 0},
         "somente_vinculo_divergente": {"quantidade": 1, "receita_centavos": 14900},
