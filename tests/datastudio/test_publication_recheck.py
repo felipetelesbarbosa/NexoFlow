@@ -7,6 +7,8 @@ import pytest
 from ds_backend.adapter import PostgresStore
 from ds_backend.contract import StorageError, digest
 from tests.datastudio.test_adapter import MemoryClient
+
+
 @pytest.mark.parametrize(
     "result,expected_error",
     [
