@@ -548,8 +548,12 @@ def test_service_auth_and_overlapping_tick(tmp_path, monkeypatch):
         lambda **kwargs: real_client(transport=httpx.MockTransport(rate_limited)),
     )
     headers = {"Authorization": "Bearer " + "1" * 36}
+    headers["X-N8N-Execution-Id"] = "1234"
     response = client.post(route, headers=headers)
     assert response.status_code == 200
+    with sqlite3.connect(tmp_path / "coleta.sqlite3") as db:
+        (reasons,) = db.execute("SELECT motivos FROM falhas_execucao WHERE execucao=?", ("1234",)).fetchone()
+        assert {"WENI_CONSULTA_PROJETO", "WENI_HTTP_429"} <= set(json.loads(reasons))
     assert "WENI_LIMITE_DE_CONSULTAS" in response.json()["motivos"]
     response = client.post(route, headers=headers)
     assert "WENI_AGUARDANDO_RETRY_AFTER" in response.json()["motivos"]
@@ -808,11 +812,57 @@ def test_recheck_distinguishes_http_and_timeout_without_payload(failure, reason)
     with sqlite3.connect(":memory:") as db:
         initialize(db)
         def read(start, end):
-            req = httpx.Request("GET","https://example.org/private")
+            req = httpx.Request("GET","https://flows.weni.ai/api/v2/events.json?cursor=private")
             if failure == "timeout":
                 raise httpx.ReadTimeout("private", request=req)
             httpx.Response(503,request=req).raise_for_status()
         result = collect(db, read, lambda _: None, lambda: NOW, PROJECT)
-        assert reason in result["motivos"]
+        assert {reason, "WENI_CONSULTA_EVENTOS"} <= set(result["motivos"])
         assert "private" not in str(result) and result["janelas_para_reconferir"] > 0
         assert result["confirmado_hub_ate"] is None
+
+
+@pytest.mark.parametrize(("failure", "reason"), [
+    (401, "RECEPTOR_HTTP_401"),
+    (409, "RECEPTOR_HTTP_409"),
+    (503, "RECEPTOR_HTTP_503"),
+    ("timeout", "RECEPTOR_TIMEOUT"),
+    ("connection", "RECEPTOR_TRANSPORTE"),
+    ("json", "RECEPTOR_JSON_INVALIDO"),
+    ("state", "RECEPTOR_RECIBO_NAO_CONFIRMADO"),
+    ("uuid", "RECEPTOR_UUID_INVALIDO"),
+    ("time", "RECEPTOR_HORARIO_INVALIDO"),
+])
+def test_delivery_failure_then_replay(failure, reason):
+    req = httpx.Request("POST", "http://hub.invalid/v1/webhooks/weni/farma")
+    confirmed = {"estado": "CONFIRMADO", "recibo": str(uuid4()), "recebido_em": iso(NOW)}
+    attempts = []
+
+    def read(start, end):
+        return [[event()]] if start <= NOW <= end else [[]]
+
+    def send(item):
+        attempts.append(item.copy())
+        if len(attempts) > 1:
+            return confirmed
+        if isinstance(failure, int):
+            httpx.Response(failure, request=req, text="privado").raise_for_status()
+        if failure == "connection":
+            raise httpx.ConnectError("privado", request=req)
+        if failure == "timeout":
+            raise httpx.ReadTimeout("privado", request=req)
+        if failure == "json":
+            return json.loads("privado")
+        field = {"state": "estado", "uuid": "recibo", "time": "recebido_em"}[failure]
+        return confirmed | {field: "privado"}
+
+    with sqlite3.connect(":memory:") as db:
+        initialize(db)
+        result = collect(db, read, send, lambda: NOW, PROJECT)
+        assert {reason, "ENTREGA_SEM_CONFIRMACAO"} <= set(result["motivos"])
+        assert result["entregas_pendentes"] == 1 and result["janelas_para_reconferir"] == 0
+        assert "privado" not in str(result) and TICKET not in str(result)
+        recovered = collect(db, read, send, lambda: NOW + timedelta(minutes=5), PROJECT)
+        assert recovered["entregues"] == 1 and recovered["entregas_pendentes"] == 0
+        assert attempts[0] == attempts[1] and len(attempts) == 2
+        assert db.execute("SELECT recibo FROM tickets").fetchall() == [(confirmed["recibo"],)]
