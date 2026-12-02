@@ -43,12 +43,15 @@ def private_token(variable):
 class ReadOnlySession(requests.Session):
     """Mesmo transporte requests, sem proxy herdado, redirecionamentos ou HTTP."""
 
-    def __init__(self, *, host, port, path_allowed, proxy_var, proxy_expected):
+    def __init__(
+        self, *, host, port, path_allowed, proxy_var, proxy_expected, stream_path=None
+    ):
         super().__init__()
         self.trust_env = False
         self.host = host
         self.port = port
         self.path_allowed = path_allowed
+        self.stream_path = stream_path
         proxy = os.environ.get(proxy_var, "")
         if proxy != proxy_expected:
             self.close()
@@ -85,8 +88,13 @@ class ReadOnlySession(requests.Session):
         kwargs["verify"] = True
         # Nem o cliente Windows nem o ambiente podem sobrescrever a saída.
         kwargs["proxies"] = dict(self.proxies)
+        # Somente o consumidor explícito do diretório recebe o corpo em fluxo.
+        # Todas as demais chamadas mantêm o limite original e o fechamento.
+        direct_stream = bool(kwargs.get("stream")) and parsed.path == self.stream_path
         kwargs["stream"] = True
         response = super().send(request, **kwargs)
+        if direct_stream:
+            return response
         try:
             body = bytearray()
             for chunk in response.iter_content(chunk_size=64 * 1024):

@@ -215,3 +215,62 @@ class RealReadTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run_noturno(FakeStore(), {"cenario": SCENARIO, "segmento": "PET"})
             collect.assert_not_called()
+
+
+def test_directorio_em_fluxo_respeita_formato_e_limite():
+    from io import BytesIO
+    from time import monotonic
+    from types import SimpleNamespace
+
+    import pytest
+    from nexoflow_hub.farma_read_probe import _directory_items, _DirectoryReader
+
+    class Raw:
+        def __init__(self, body):
+            self.body = BytesIO(body)
+
+        def read(self, size, *, decode_content):
+            assert decode_content
+            return self.body.read(size)
+
+    def response(body):
+        return SimpleNamespace(raw=Raw(body))
+
+    deadline = monotonic() + 10
+    assert list(_directory_items(response(b'[{"id":1},{"id":2}]'), deadline)) == [
+        {"id": 1},
+        {"id": 2},
+    ]
+    with pytest.raises(ProbePending, match="FORMATO_DO_CADASTRO_OFICIAL"):
+        list(_directory_items(response(b'{"results":[]}'), deadline))
+    with pytest.raises(ProbePending, match="CADASTRO_OFICIAL_INCOMPLETO"):
+        list(_directory_items(response(b'[{"id":1},'), deadline))
+    reader = _DirectoryReader(Raw(b"123456"), deadline)
+    reader.MAX_BYTES = 5
+    with pytest.raises(ProbePending, match="LIMITE_DE_BYTES"):
+        reader.read(6)
+
+
+def test_stream_exige_rota_de_cadastro_e_get():
+    path = "/farmalider/api/Delivery/clientes/FARMA"
+    with patch.dict(os.environ, {"P": "http://farma-fontes-egress:3128"}):
+        with ReadOnlySession(
+            host="api.farmalider.net.br",
+            port=3200,
+            path_allowed=lambda p: p == path,
+            proxy_var="P",
+            proxy_expected="http://farma-fontes-egress:3128",
+            stream_path=path,
+        ) as session:
+            with patch("requests.Session.send") as send:
+                url = "https://api.farmalider.net.br:3200" + path
+                with unittest.TestCase().assertRaises(ProbePending):
+                    session.send(requests.Request("POST", url).prepare(), stream=True)
+                send.assert_not_called()
+                result = session.send(
+                    requests.Request("GET", url).prepare(), stream=True
+                )
+                assert result is send.return_value
+                assert not send.return_value.close.called
+                assert send.call_args.kwargs["verify"] is True
+                assert send.call_args.kwargs["allow_redirects"] is False
