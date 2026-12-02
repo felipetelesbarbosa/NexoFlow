@@ -368,10 +368,10 @@ def read_ads(
         ads, ads_limited = _ads_rows(db, start, end, False, 100) if totals else ([], False)
         historical_cac = _attach_historical_cac(db, start, end, totals) if totals else False
     state = "com_veiculacao" if totals else "cobertura_incompleta"
-    feed = source_receipts.period_result(aggregates, revision["revisao"], start, end) if aggregates else None
+    if not totals and aggregates and source_receipts.confirmed_no_media(aggregates, revision["revisao"], start, end):
+        state = "sem_veiculacao"
+    feed = source_receipts.period_result(aggregates, revision["revisao"], start, end) if aggregates and totals else None
     if feed and feed["versao"] == revision["versao"]:
-        if not totals and feed["situacao"] == "sem_veiculacao":
-            state = "sem_veiculacao"
         for total in totals:
             if feed.get("grupo") != [total.conta, total.moeda, total.fuso, total.atribuicao]:
                 continue

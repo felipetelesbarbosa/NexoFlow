@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -87,30 +88,41 @@ def period_result(directory, revision, first, last):
         return None
     with closing(connection(directory, readonly=True)) as db:
         row = db.execute(
-            """SELECT documento FROM tentativas
-               WHERE etapa='meta' AND json_extract(documento,'$.comercial.revisao')=?
-               AND ((json_extract(documento,'$.comercial.inicio')=? AND json_extract(documento,'$.comercial.fim')=?)
-                 OR (json_extract(documento,'$.inicio')<=? AND json_extract(documento,'$.fim')>=?))
-               ORDER BY (json_extract(documento,'$.comercial.inicio')=? AND json_extract(documento,'$.comercial.fim')=?) DESC,rowid DESC LIMIT 1""",
-            (
-                str(revision),
-                str(first),
-                str(last),
-                str(first),
-                str(last),
-                str(first),
-                str(last),
-            ),
+            """SELECT json_extract(documento,'$.comercial') FROM tentativas
+             WHERE etapa='meta' AND json_extract(documento,'$.comercial.revisao')=?
+               AND json_extract(documento,'$.comercial.inicio')=?
+               AND json_extract(documento,'$.comercial.fim')=?
+             ORDER BY rowid DESC LIMIT 1""",
+            (str(revision), str(first), str(last)),
         ).fetchone()
-    if not row:
-        return None
-    report = json.loads(row[0])
-    commercial = report["comercial"]
-    if commercial["inicio"] == str(first) and commercial["fim"] == str(last):
-        return commercial
-    days = report.get("dias_com_midia_na_conta")
-    if isinstance(days, list) and not any(
-        str(first) <= day <= str(last) for day in days
-    ):
-        return {"versao": commercial["versao"], "situacao": "sem_veiculacao"}
-    return None
+    return json.loads(row[0]) if row else None
+
+
+def confirmed_no_media(directory, revision, first, last):
+    """Cada dia precisa de leitura completa da conta, na própria revisão."""
+    if not (directory / "recibos.sqlite3").is_file():
+        return False
+    pending = {
+        (first + timedelta(days=offset)).isoformat()
+        for offset in range((last - first).days + 1)
+    }
+    with closing(connection(directory, readonly=True)) as db:
+        for start, end, days in db.execute(
+            """
+            SELECT json_extract(documento,'$.inicio'),json_extract(documento,'$.fim'),
+                   json_extract(documento,'$.dias_com_midia_na_conta')
+              FROM tentativas WHERE etapa='meta' AND json_extract(documento,'$.comercial.revisao')=?
+               AND json_extract(documento,'$.leitura_midia')='concluida'
+               AND json_extract(documento,'$.inicio')<=? AND json_extract(documento,'$.fim')>=?
+             ORDER BY rowid DESC""",
+            (str(revision), str(last), str(first)),
+        ):
+            covered = {day for day in pending if start <= day <= end}
+            if not covered:
+                continue
+            if days is None or covered.intersection(json.loads(days)):
+                return False
+            pending -= covered
+            if not pending:
+                return True
+    return False

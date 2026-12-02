@@ -185,7 +185,11 @@ def test_ads_accepts_proof_only_for_matching_uuid_period_and_totals(source, tmp_
     source["rows"] = []
     assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).situacao_midia == "cobertura_incompleta"
     source_receipts.finish(tmp_path, record | dict(estado="conferido",inicio=str(DAY),fim=str(DAY),
-                           comercial=proof | {"situacao":"sem_veiculacao"}))
+                           leitura_midia="concluida", dias_com_midia_na_conta=[], comercial=proof | {"situacao":"sem_veiculacao"}))
     assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).situacao_midia == "sem_veiculacao"
+    later = source_receipts.reserve(tmp_path, "meta", "124", datetime.now(UTC))
+    source_receipts.finish(tmp_path, later | dict(estado="parcial", inicio=str(DAY),fim=str(DAY),
+                            leitura_midia="concluida",dias_com_midia_na_conta=[str(DAY)],comercial=proof))
+    assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).situacao_midia == "cobertura_incompleta"
     source["ready"] = {"revisao":UUID(int=7),"versao":15}
     assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).situacao_midia == "cobertura_incompleta"
