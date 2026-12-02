@@ -239,12 +239,15 @@ def test_published_signatures_preserve_multiplicity_and_classify_link_changes():
     }
 
 
-def test_classification_checkpoint_is_bound_to_revision_cut_and_ctwa_and_expires(tmp_path):
+def test_classification_checkpoint_is_bound_to_revision_cut_and_ctwa_and_expires(tmp_path, monkeypatch):
     import sqlite3
+    import sys
     from contextlib import closing
 
+    import synthetic_settings
     from nexoflow_hub.classification_checkpoint import ClassificationCheckpoint
 
+    monkeypatch.setitem(sys.modules, "secrets_config", synthetic_settings)
     scope = {"revisao": "r1", "corte": "c1"}
     events = {"e": {"ad_id": "a"}}
     checkpoint = ClassificationCheckpoint(tmp_path, scope, events)
