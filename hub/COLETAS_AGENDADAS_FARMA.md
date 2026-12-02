@@ -52,3 +52,36 @@ Na próxima atualização isolada de `weni-datalake-prod`, preserve o workflow d
 ### Fechamento das 00h10
 
 O ensaio local no publicador HML confirmou aquisição e liberação. Work deve acompanhar o [ensaio com o Windows instalado](https://github.com/felipetelesbarbosa/NexoFlow/pull/42#issuecomment-7331223412) no mesmo publicador, usando o caminho real de escrita do worker. Registre a recusa do Hub com o Windows ocupando a trava, depois a recusa do Windows com o Hub ocupando a trava, ausência de efeitos e liberação final. Concilie os recibos do mesmo ciclo de Atualização Weni, Analytics e publicação, Recompra e Analytics final. Até esse aceite mantenha o escritor atual das 00h10, as 99 admissões confirmadas e os 80 casos em revisão. Uma reversão do executor exige reconciliar a última escrita e liberar a trava antes de devolver a agenda ao escritor anterior.
+
+### Retomar a classificação Weni no replay de Anúncios
+
+No worker de fontes, cada tentativa relê os CTWAs do recorte. O checkpoint privado reutiliza consultas de classificação integralmente paginadas quando os eventos, projeto, ambiente, corte, período, revisão e manifesto são os mesmos. O primeiro contato com página incompleta é consultado desde a primeira página na tentativa seguinte. Um timeout durante a aquisição inicial dos CTWAs ainda exige repetir essa leitura. Os dados intermediários contêm posições, horários, a indicação de atendimento humano e identificadores de conversa derivados para a geração. O banco fica no volume privado do worker. O leitor da Central recebe somente agregados. A conclusão descarta o checkpoint; a próxima abertura do banco também descarta gerações iniciadas há pelo menos 24 horas.
+
+**Aceite na cópia v20.** No serviço de fontes de homologação com os leitores privados Weni, Meta e PostgreSQL HML montados, execute o trecho abaixo com o Python da imagem. Use a mesma pasta persistente de homologação entre tentativas. O caminho autenticado do worker valida o projeto e a revisão. O replay faz leituras com o mesmo orçamento de 12 minutos da rota recorrente.
+
+```python
+from datetime import date
+from time import monotonic
+
+from nexoflow_hub.cloud_source_checks import STATE, exclusive, meta_observation
+from nexoflow_hub.commercial_feed import ClassificationPending, commercial_period
+from nexoflow_hub.real_read_probe import meta_client_from_worker
+from nexoflow_hub.real_read_transport import require_scope
+
+require_scope()
+first, last = date(2026, 11, 1), date(2026, 11, 24)
+with exclusive("meta-comercial", directory=STATE):
+    deadline = monotonic() + 720
+    with meta_client_from_worker(deadline=deadline) as source:
+        media = meta_observation(source, first, last)
+    try:
+        result = commercial_period(first, last, media, deadline, checkpoint_dir=STATE)
+    except ClassificationPending as pending:
+        print(str(pending), pending.progress)
+    else:
+        print(result)
+```
+
+Se houver interrupção nas classificações, repita o recorte e confira revisão, manifesto, corte e os contadores `confirmadas`, `reaproveitadas` e `total`. A execução precisa completar todas as consultas para calcular o resultado. Repita também 06–24/11 e compare os agregados finais com o diagnóstico em lotes. Na rota recorrente, a tentativa parcial apresenta `classificacoes_weni` no recibo; ao concluir a apuração, o campo está em `comercial.classificacoes_weni`. Confira o recibo da tentativa anterior depois da retomada. Para reverter, restaure a imagem de fontes anterior e preserve o volume. O checkpoint é independente das tabelas de recibos, da READY e do cursor do Analytics.
+
+No corte de 02/12 às 06h48, a compra de 14.900 centavos em 02/11 tinha emissão confirmada e vínculo direto no pacote v20. Os sete eventos do anúncio naquele dia e a exportação de salas encontrada não comprovaram o clique da identidade oficial do pedido. Mantenha essa diferença explícita até recuperar uma evidência individual compatível com o corte original. A retomada técnica não resolve a atribuição comercial.

@@ -237,3 +237,22 @@ def test_published_signatures_preserve_multiplicity_and_classify_link_changes():
         "somente_vinculo_divergente": {"quantidade": 1, "receita_centavos": 14900},
         "etapa_observada_na_coorte_das_ausencias": {"identidade": 1},
     }
+
+
+def test_classification_checkpoint_is_bound_to_revision_cut_and_ctwa_and_expires(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from nexoflow_hub.classification_checkpoint import ClassificationCheckpoint
+
+    scope = {"revisao": "r1", "corte": "c1"}
+    events = {"e": {"ad_id": "a"}}
+    checkpoint = ClassificationCheckpoint(tmp_path, scope, events)
+    checkpoint.save(0, ())
+    assert ClassificationCheckpoint(tmp_path, scope, events).read(0) == ()
+    for change in ({"revisao": "r2"}, {"corte": "c2"}):
+        assert ClassificationCheckpoint(tmp_path, scope | change, events).read(0) is None
+    assert ClassificationCheckpoint(tmp_path, scope, {"f": {"ad_id": "a"}}).read(0) is None
+    with closing(sqlite3.connect(checkpoint.path)) as db, db:
+        db.execute("UPDATE classificacoes SET criado=unixepoch()-86400")
+    assert ClassificationCheckpoint(tmp_path, scope, events).read(0) is None

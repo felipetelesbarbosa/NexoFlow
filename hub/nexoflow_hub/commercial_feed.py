@@ -18,6 +18,7 @@ from urllib3.exceptions import ReadTimeoutError
 from pedido_utils import BUSINESS_TIMEZONE
 from publication_receipt import ready_receipt_matches
 
+from .classification_checkpoint import ClassificationCheckpoint, ClassificationPending
 from .real_read_probe import ACCOUNT
 from .real_read_transport import ProbePending, ReadOnlySession, private_token
 
@@ -171,7 +172,7 @@ def weni_source(deadline):
         yield FlowsEvents(session)
 
 
-def weni_inputs(client, first, last, cutoff):
+def weni_inputs(client, first, last, cutoff, context, checkpoint_dir):
     from meta_ads_attribution import parse_conversations
     from meta_events import event_datetime, event_message
 
@@ -203,15 +204,34 @@ def weni_inputs(client, first, last, cutoff):
             if events.setdefault(msg["id"], event) != event:
                 raise ProbePending("EVENTO_CTWA_DIVERGENTE")
         cursor = end
+    urns = sorted({event["contact_urn"] for event in events.values()})
+    checkpoint = ClassificationCheckpoint(checkpoint_dir, context, events) if checkpoint_dir is not None else None
+    progress = {key: context[key] for key in ("inicio", "fim", "corte", "revisao", "versao", "manifesto")}
+    progress.update(total=len(urns), confirmadas=0, reaproveitadas=0)
     conversations = {}
-    for urn in sorted({e["contact_urn"] for e in events.values()}):
-        conversations[urn] = parse_conversations(
-            client.list_conversation_classifications(
-                urn, after=begin, before=cutoff
-            ),
-            urn,
-        )
-    return list(events.values()), conversations
+    for index, urn in enumerate(urns):
+        entries = checkpoint.read(index) if checkpoint else None
+        if entries is None:
+            try:
+                entries = parse_conversations(
+                    client.list_conversation_classifications(urn, after=begin, before=cutoff), urn
+                )
+            except ProbePending as exc:
+                raise ClassificationPending(str(exc), progress) from None
+            except requests.RequestException:
+                raise ClassificationPending("WENI_CLASSIFICACAO_INDISPONIVEL", progress) from None
+            except (ValueError, TypeError, KeyError):
+                raise ClassificationPending("WENI_CLASSIFICACAO_INVALIDA", progress) from None
+            if checkpoint:
+                entries = checkpoint.save(index, entries)
+        else:
+            progress["reaproveitadas"] += 1
+        conversations[urn] = entries
+        progress["confirmadas"] += 1
+    if checkpoint:
+        for event in events.values():
+            event["conversation_id"] = checkpoint.alias(event["conversation_id"])
+    return list(events.values()), conversations, checkpoint, progress
 
 
 def inputs(db, events):
@@ -251,7 +271,7 @@ def inputs(db, events):
     return contacts, orders, history, raw, coverage
 
 
-def commercial_period(first, last, observation, deadline, *, closed=False):
+def commercial_period(first, last, observation, deadline, *, closed=False, checkpoint_dir=None):
     from meta_ads_attribution import audit_conversations
 
     media_first, media_last = first, last
@@ -298,7 +318,13 @@ def commercial_period(first, last, observation, deadline, *, closed=False):
     media_ads = {r["anuncio_id"] for r in media}
     cutoff = pointer["confirmado"]
     with weni_source(deadline) as source:
-        events, conversations = weni_inputs(source, first, last, cutoff)
+        generation = context | {
+            "corte": cutoff.isoformat(), "ambiente": os.environ["HUB_AMBIENTE"],
+            "projeto": os.getenv("HUB_ATRIBUICAO_WENI_PROJETO"), "formato": 1,
+        }
+        events, conversations, checkpoint, progress = weni_inputs(
+            source, first, last, cutoff, generation, checkpoint_dir
+        )
     with snapshot() as (db, current):
         if current["recibo"] != pointer["recibo"]:
             raise ProbePending("READY_ALTERADA_DURANTE_A_LEITURA")
@@ -394,6 +420,9 @@ def commercial_period(first, last, observation, deadline, *, closed=False):
         and not all(row["evidencia"].get("cobertura") == "conferida" for row in packages)
     ):
         commercial.update(novos_clientes=None, situacao_cac="historico_incompleto")
+    commercial["classificacoes_weni"] = progress
+    if checkpoint:
+        checkpoint.finish()
     return commercial
 
 

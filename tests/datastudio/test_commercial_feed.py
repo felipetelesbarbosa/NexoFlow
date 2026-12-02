@@ -251,6 +251,49 @@ def test_two_periods_on_same_published_snapshot(store, tmp_path, monkeypatch, re
         for key, target in zip(keys, expected, strict=True):
             assert Decimal(str(result[key])).quantize(Decimal(".01")) == Decimal(target)
     if not replay_parcial:
+        from hub.nexoflow_hub.classification_checkpoint import ClassificationPending
+        from hub.nexoflow_hub.real_read_transport import ProbePending
+
+        calls = []
+        ordered = sorted(classifications)
+        fail_at = ordered[1]
+
+        def interrupted(self, urn, **_kwargs):
+            calls.append(urn)
+            yield from classifications[urn]
+            if urn == fail_at:
+                raise ProbePending("LIMITE_AMOSTRA_EXCEDIDO")
+
+        def run_cached():
+            return feed.commercial_period(
+                date(2026, 11, 1), date(2026, 11, 24), {"linhas_observadas": 2}, 999,
+                checkpoint_dir=tmp_path,
+            )
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Flows, "list_conversation_classifications", interrupted)
+            with pytest.raises(ClassificationPending) as err:
+                run_cached()
+            counters = ("total", "confirmadas", "reaproveitadas")
+            assert tuple(err.value.progress[k] for k in counters) == (3, 1, 0)
+            assert err.value.progress["revisao"] == revision
+            assert calls == ordered[:2]
+            data = (tmp_path / "classificacoes-weni.sqlite3").read_bytes()
+            assert not any(u.encode() in data for u in ordered)
+            assert not any(e["metadata"]["conversation_id"].encode() in data for e in events)
+            events.reverse()
+            fail_at = None
+            calls.clear()
+            resumed = run_cached()
+            assert calls == ordered[1:]
+            assert tuple(resumed["classificacoes_weni"][k] for k in counters) == (3, 3, 1)
+            assert resumed["pedidos"] == 3 and Decimal(resumed["receita"]) == Decimal("461.20")
+            assert Decimal(resumed["cac"]) == Decimal("125.51") and resumed["pacotes_conciliados"]
+            calls.clear()
+            assert run_cached()["classificacoes_weni"]["reaproveitadas"] == 0
+            assert calls == ordered
+            events.reverse()
+    if not replay_parcial:
         # Uma classificação registrada depois das 168 horas ainda pode comprovar
         # a abertura original. A emissão continua limitada pelo horário da compra.
         late_classification = datetime.fromisoformat("2026-11-25T10:00:00+00:00")

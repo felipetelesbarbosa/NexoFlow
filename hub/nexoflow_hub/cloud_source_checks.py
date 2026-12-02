@@ -275,11 +275,14 @@ def create_sources_prod_app():
                         )
                         if os.getenv("HUB_ATRIBUICAO_DSN_FILE"):
                             try:
-                                commercial = commercial_feed.commercial_period(first, last, result, deadline, closed=period is None)
+                                commercial = commercial_feed.commercial_period(first, last, result, deadline, closed=period is None, checkpoint_dir=PRODUCTION_STATE)
                                 result["comercial"] = commercial
                                 if commercial["situacao"] in {"conferida", "sem_veiculacao"}:
                                     result.update(estado="conferido")
                                     result.pop("motivo")
+                            except commercial_feed.ClassificationPending as exc:
+                                result["motivo"] = str(exc)
+                                result["classificacoes_weni"] = exc.progress
                             except ProbePending as exc:
                                 result["motivo"] = str(exc)
                             except Exception:
