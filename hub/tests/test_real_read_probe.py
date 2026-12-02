@@ -223,8 +223,7 @@ def test_directorio_em_fluxo_respeita_formato_e_limite():
     from types import SimpleNamespace
 
     import pytest
-
-    from nexoflow_hub.farma_read_probe import _DirectoryReader, _directory_items
+    from nexoflow_hub.farma_read_probe import _directory_items, _DirectoryReader
 
     class Raw:
         def __init__(self, body):
@@ -268,7 +267,9 @@ def test_stream_exige_rota_de_cadastro_e_get():
                 with unittest.TestCase().assertRaises(ProbePending):
                     session.send(requests.Request("POST", url).prepare(), stream=True)
                 send.assert_not_called()
-                result = session.send(requests.Request("GET", url).prepare(), stream=True)
+                result = session.send(
+                    requests.Request("GET", url).prepare(), stream=True
+                )
                 assert result is send.return_value
                 assert not send.return_value.close.called
                 assert send.call_args.kwargs["verify"] is True

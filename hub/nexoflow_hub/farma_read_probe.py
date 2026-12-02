@@ -9,7 +9,12 @@ from time import monotonic
 
 from order_history import HistoryQuery, page_envelope
 
-from .real_read_transport import ProbePending, ReadOnlySession, private_token, require_scope
+from .real_read_transport import (
+    ProbePending,
+    ReadOnlySession,
+    private_token,
+    require_scope,
+)
 
 EXTERNAL = "https://api.farmalider.net.br:3200/farmalider"
 PREFIX = "/farmalider/api/Delivery/"
@@ -193,7 +198,11 @@ def farmalider_client_from_worker(*, production=False, cooldown=None):
 
     client = FarmaliderExternal(token)
     try:
-        if client.base_url != EXTERNAL or client.customer_segment != "FARMA":
+        if (
+            not isinstance(client, FarmaliderExternal)
+            or client.base_url != EXTERNAL
+            or client.customer_segment != "FARMA"
+        ):
             raise ValueError("ROTA_EXTERNA_FARMA_OBRIGATORIA")
         yield client
     finally:
