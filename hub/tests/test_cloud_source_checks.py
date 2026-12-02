@@ -164,3 +164,30 @@ def test_hourly_attempts_available_by_execution_and_receipt(tmp_path, monkeypatc
         for key in ("10", first["recibo"]):
             assert client.get(route + "/recibos/" + key, headers=headers).json() == first
         assert client.get(route + "/recibos/10").status_code == 401
+
+
+def test_commercial_events_read_flat_pages_and_official_cursor_before_confirming():
+    from types import SimpleNamespace
+
+    from nexoflow_hub.commercial_feed import FlowsEvents
+
+    class Session:
+        def __init__(self, bodies):
+            self.bodies = iter(bodies)
+            self.offsets = []
+
+        def get(self, url, *, params, **kwargs):
+            self.offsets.append(params["offset"] if params else None)
+            return SimpleNamespace(json=lambda: next(self.bodies), status_code=200)
+
+    clock = datetime.fromisoformat("2026-12-01T00:00:00-03:00")
+    for bodies, offsets in [([[{"i": 1}], [{"i": 2}], []], [0, 1, 2]),
+                            ([{"results": [{"i": 1}], "next": "?cursor=2"},
+                              {"results": [{"i": 2}], "next": None}], [0, None])]:
+        session = Session(bodies)
+        assert list(FlowsEvents(session).list_ctwa_events(after=clock, before=clock)) == [{"i": 1}, {"i": 2}]
+        assert session.offsets == offsets
+    session = Session([{"results": [], "next": "/api/v2/org.json"}])
+    with pytest.raises(ProbePending, match="CURSOR_WENI_INVALIDO"):
+        list(FlowsEvents(session).list_ctwa_events(after=clock, before=clock))
+    assert session.offsets == [0]

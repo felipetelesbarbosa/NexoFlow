@@ -43,10 +43,12 @@ def reserve(directory, name, execution, now, *, state="em_execucao"):
         if state == "em_execucao":
             # O chamador adquiriu a trava deste serviço. Uma rodada anterior
             # que ainda consta aberta foi interrompida antes de concluir.
-            db.execute("""UPDATE tentativas SET documento=json_set(documento,
+            db.execute(
+                """UPDATE tentativas SET documento=json_set(documento,
                 '$.estado','parcial','$.motivo','LEITURA_INTERROMPIDA')
                 WHERE etapa=? AND execucao<>? AND json_extract(documento,'$.estado')='em_execucao'""",
-                (name, execution))
+                (name, execution),
+            )
         return json.loads(
             db.execute(
                 "SELECT documento FROM tentativas WHERE etapa=? AND execucao=?",
@@ -89,7 +91,16 @@ def period_result(directory, revision, first, last):
                WHERE etapa='meta' AND json_extract(documento,'$.comercial.revisao')=?
                AND ((json_extract(documento,'$.comercial.inicio')=? AND json_extract(documento,'$.comercial.fim')=?)
                  OR (json_extract(documento,'$.inicio')<=? AND json_extract(documento,'$.fim')>=?))
-               ORDER BY (json_extract(documento,'$.comercial.inicio')=? AND json_extract(documento,'$.comercial.fim')=?) DESC,rowid DESC LIMIT 1""", (str(revision), str(first), str(last), str(first), str(last), str(first), str(last))
+               ORDER BY (json_extract(documento,'$.comercial.inicio')=? AND json_extract(documento,'$.comercial.fim')=?) DESC,rowid DESC LIMIT 1""",
+            (
+                str(revision),
+                str(first),
+                str(last),
+                str(first),
+                str(last),
+                str(first),
+                str(last),
+            ),
         ).fetchone()
     if not row:
         return None
@@ -98,6 +109,8 @@ def period_result(directory, revision, first, last):
     if commercial["inicio"] == str(first) and commercial["fim"] == str(last):
         return commercial
     days = report.get("dias_com_midia_na_conta")
-    if isinstance(days, list) and not any(str(first) <= day <= str(last) for day in days):
+    if isinstance(days, list) and not any(
+        str(first) <= day <= str(last) for day in days
+    ):
         return {"versao": commercial["versao"], "situacao": "sem_veiculacao"}
     return None

@@ -4,9 +4,10 @@ import os
 import re
 from collections import Counter, defaultdict
 from contextlib import contextmanager
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import urljoin
 from uuid import UUID
 
 import psycopg
@@ -53,15 +54,82 @@ def snapshot():
         yield db, pointer
 
 
+class FlowsEvents:
+    """As listas planas do Datalake usam offset; envelopes seguem o cursor da origem."""
+
+    url = "https://flows.weni.ai/api/v2/events.json"
+
+    def __init__(self, session):
+        self.session = session
+
+    def pages(self, after, before, query):
+        url = self.url
+        params = dict(
+            query,
+            date_start=after.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            date_end=before.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            limit=100,
+            offset=0,
+        )
+        previous = None
+        cursors = set()
+        while True:
+            response = self.session.get(
+                url, params=params, timeout=(5, 20), allow_redirects=False
+            )
+            if response.status_code != 200:
+                raise ProbePending(f"WENI_HTTP_{response.status_code}")
+            body = response.json()
+            rows = body.get("results") if isinstance(body, dict) else body
+            if (
+                not isinstance(rows, list)
+                or len(rows) > 100
+                or any(not isinstance(row, dict) for row in rows)
+            ):
+                raise ProbePending("PAGINA_WENI_INVALIDA")
+            if rows and previous == rows:
+                raise ProbePending("PAGINA_WENI_REPETIDA")
+            yield from rows
+            previous = rows
+            if isinstance(body, dict):
+                if "next" not in body:
+                    raise ProbePending("PAGINACAO_WENI_INCOMPLETA")
+                link = body["next"]
+                if link is None:
+                    return
+                if not isinstance(link, str) or not link.strip():
+                    raise ProbePending("CURSOR_WENI_INVALIDO")
+                url = urljoin(self.url, link)
+                if url.split("?", 1)[0] != self.url or url in cursors or "#" in url:
+                    raise ProbePending("CURSOR_WENI_INVALIDO")
+                cursors.add(url)
+                params = None
+            elif not rows:
+                return
+            elif params is None:
+                raise ProbePending("PAGINACAO_WENI_INCOMPLETA")
+            else:
+                params["offset"] += len(rows)
+
+    def list_ctwa_events(self, *, after, before):
+        return self.pages(after, before, {"event_name": "ctwa"})
+
+    def list_conversation_classifications(self, urn, *, after, before):
+        return self.pages(
+            after,
+            before,
+            {
+                "event_name": "weni_nexus_data",
+                "key": "conversation_classification",
+                "contact_urn": urn,
+            },
+        )
+
+
 @contextmanager
 def weni_source(deadline):
-    from meta_ads_evidence import ReadOnlyEvidenceClient
-
     token = private_token("HUB_ATRIBUICAO_WENI_FILE")
     project = str(UUID(os.environ["HUB_ATRIBUICAO_WENI_PROJETO"]))
-    client = ReadOnlyEvidenceClient(token, segment="FARMA")
-    headers = dict(client.session.headers)
-    client.session.close()
     with ReadOnlySession(
         host="flows.weni.ai",
         port=443,
@@ -69,18 +137,25 @@ def weni_source(deadline):
         proxy_var="HUB_ATRIBUICAO_WENI_PROXY",
         proxy_expected="http://farma-weni-egress:3128",
     ) as session:
-        session.headers.update(headers)
+        session.headers.update(
+            {"Authorization": "Token " + token, "Accept": "application/json"}
+        )
         session.deadline = deadline
-        client.session = session
-        org = client.get_org()
+        response = session.get(
+            "https://flows.weni.ai/api/v2/org.json",
+            timeout=(5, 20),
+            allow_redirects=False,
+        )
+        if response.status_code != 200:
+            raise ProbePending("PROJETO_WENI_NAO_CONFIRMADO")
+        org = response.json()
         if (org.get("uuid"), org.get("name"), org.get("timezone")) != (
             project,
             "Delivery FarmaLíder",
             "America/Belem",
         ):
             raise ProbePending("PROJETO_WENI_DIVERGENTE")
-        client._profile_verified = True
-        yield client
+        yield FlowsEvents(session)
 
 
 def weni_inputs(client, first, last, cutoff, ads):
@@ -171,7 +246,11 @@ def commercial_period(first, last, observation, deadline, *, closed=False):
         if closed:
             # O Analytics e o histórico de pedidos têm seu próprio corte. Uma
             # leitura de mídia de hoje jamais completa a janela de pedidos.
-            last = min(last - timedelta(days=1), pointer["confirmado"].astimezone(BUSINESS_TIMEZONE).date() - timedelta(days=1))
+            last = min(
+                last - timedelta(days=1),
+                pointer["confirmado"].astimezone(BUSINESS_TIMEZONE).date()
+                - timedelta(days=1),
+            )
             first = last.replace(day=1)
         media = db.execute(
             """SELECT * FROM farma.ds_fontes_midia WHERE data BETWEEN %s AND %s
@@ -186,7 +265,10 @@ def commercial_period(first, last, observation, deadline, *, closed=False):
         "fim": last.isoformat(),
     }
     if not media:
-        empty = media_first <= first <= last <= media_last and observation["linhas_observadas"] == 0
+        empty = (
+            media_first <= first <= last <= media_last
+            and observation["linhas_observadas"] == 0
+        )
         return context | {
             "situacao": "sem_veiculacao" if empty else "cobertura_incompleta",
             "investimento_brl": "0.00" if empty else None,
@@ -271,11 +353,17 @@ def commercial_period(first, last, observation, deadline, *, closed=False):
         )
         and len(packages) == len({r["anuncio_id"] for r in media})
     )
-    overlapping = [p for p in packages if p["evidencia"]["inicio"] <= context["fim"]
-                   and p["evidencia"]["fim"] >= context["inicio"]]
-    commercial["apuracao_integral"] = (report["status"] == "conferida" and
-        context["fim"] < cutoff.astimezone(BUSINESS_TIMEZONE).date().isoformat()
-        and (not overlapping or commercial["pacotes_conciliados"]))
+    overlapping = [
+        p
+        for p in packages
+        if p["evidencia"]["inicio"] <= context["fim"]
+        and p["evidencia"]["fim"] >= context["inicio"]
+    ]
+    commercial["apuracao_integral"] = (
+        report["status"] == "conferida"
+        and context["fim"] < cutoff.astimezone(BUSINESS_TIMEZONE).date().isoformat()
+        and (not overlapping or commercial["pacotes_conciliados"])
+    )
     if not commercial["pacotes_conciliados"] and not commercial["apuracao_integral"]:
         commercial.update(
             situacao="cobertura_incompleta",

@@ -280,6 +280,8 @@ def create_sources_prod_app():
                                 if commercial["situacao"] in {"conferida", "sem_veiculacao"}:
                                     result.update(estado="conferido")
                                     result.pop("motivo")
+                            except ProbePending as exc:
+                                result["motivo"] = str(exc)
                             except Exception:
                                 result["motivo"] = "EVIDENCIA_COMERCIAL_NAO_CONFIRMADA"
                 except Exception:
