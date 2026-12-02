@@ -83,11 +83,7 @@ def classify(ad, official):
     group_phone = phone((group.get("promoted_object") or {}).get("whatsapp_phone_number"))
     if not targets and group_phone and (button or dest == "WHATSAPP"):
         targets.add(group_phone)
-    if targets:
-        return ("confirmado" if targets & official else "outro"), named
-    if button or "WHATSAPP" in dest or named or not creative:
-        return "pendente", named
-    return "outro", named
+    return ("confirmado" if named or targets & official else "outro"), named
 
 
 def current_status(ad, cutoff):
@@ -131,7 +127,11 @@ def observe(client, rows, first, last, cutoff, zone):
             raise ValueError("metrica invalida")
         if not imp and not spend:
             continue
-        outcome = matches.get(row["ad_id"], "pendente")
+        outcome = matches.get(row["ad_id"])
+        if outcome is None:
+            historical = {key: {"name": row.get(key + "_name")} for key in ("adset", "campaign")}
+            historical["name"] = row.get("ad_name")
+            outcome, _ = classify(historical, official)
         day = days[row["date_start"]]
         if outcome == "confirmado":
             day["confirmados"] += 1
@@ -139,7 +139,7 @@ def observe(client, rows, first, last, cutoff, zone):
             day["investimento_centavos"] += int(spend * 100)
         elif outcome == "pendente":
             day["pendentes"] += 1
-    return {"fonte": "meta_ads", "conta": ACCOUNT, "segmento": "FARMA", "criterio": 1,
+    return {"fonte": "meta_ads", "conta": ACCOUNT, "segmento": "FARMA", "criterio": 2,
             "corte": cutoff.isoformat(), "fuso_midia": zone, "catalogo": len(matches),
             "confirmados": counts["confirmado"], "sem_nome": counts["sem_nome"],
             "destinos_pendentes": counts["pendente"], "status": dict(status), "dias": days}
