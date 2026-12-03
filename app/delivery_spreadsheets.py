@@ -12,8 +12,9 @@ from pathlib import Path
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from delivery_tickets import delivery_ticket_key, is_order_tag
+from delivery_rooms import delivery_ticket_key, order_tag_status
 from farmalider_integration import _identity_name
+from runtime_profile import PROJECT_NAMES, segment
 from urn_utils import native_contact_urns
 
 CONVERSATIONS_FILENAME = "Conversas_Delivery.xlsx"
@@ -152,11 +153,16 @@ def _tags(value):
 def read_delivery_spreadsheets(directory, *, cutoff):
     """Map Chats UUIDs to Flows UUIDs via the existing UUID/native URN link."""
     directory = Path(directory)
-    contacts, urn_index, summary, rejected = {}, defaultdict(set), Counter(), []
     contact_path, room_path = (
         directory / CONTACTS_FILENAME,
         directory / CONVERSATIONS_FILENAME,
     )
+    return read_delivery_exports(contact_path, room_path, cutoff=cutoff)
+
+
+def read_delivery_exports(contact_path, room_path, *, cutoff):
+    """Read original filenames as well as the two conventional import aliases."""
+    contacts, urn_index, summary, rejected = {}, defaultdict(set), Counter(), []
     aliases = {"Pedido Produtos": "pedido_produtos", "ID do Cliente": "id_do_cliente"}
     for _number, headers, values in _rows(
         contact_path, "Contact", {"Contact UUID", "Name", "Field:CPF", "Field:Email"}
@@ -196,16 +202,21 @@ def read_delivery_spreadsheets(directory, *, cutoff):
         contacts[uid] = contact
         for urn in urns:
             urn_index[urn].add(uid)
+    profile = segment()
+    expected_sector = _identity_name(PROJECT_NAMES[profile])
+    room_columns = ROOM_COLUMNS | {"queue__sector__name"} if profile == "PET" else ROOM_COLUMNS
     tickets, seen = [], set()
-    for number, headers, values in _rows(room_path, "rooms", ROOM_COLUMNS):
+    for number, headers, values in _rows(room_path, "rooms", room_columns):
         row = dict(zip(headers, values, strict=False))
         tags = _tags(row.get("tags_list"))
-        if not any(is_order_tag(tag) for tag in tags):
+        summary["SALAS_LIDAS"] += 1
+        tag_status = order_tag_status(tags)
+        if tag_status is None:
             continue
         summary["ATENDIMENTOS_COM_TAG"] += 1
-        reason = ""
+        reason = "" if tag_status == "CANDIDATO" else tag_status
         sector = row.get("queue__sector__name")
-        if sector and _identity_name(sector) != "delivery farmalider":
+        if (profile == "PET" or sector) and _identity_name(sector) != expected_sector:
             reason = "SETOR_DIVERGENTE"
         opened, ended = _date(row.get("created_on")), _date(row.get("ended_at"))
         if (
@@ -329,3 +340,26 @@ def validate_current_contacts(tickets, current_contacts, *, refresh_contact=None
             accepted.append(ticket)
     selected_ids = {ticket["contact_uuid"] for ticket in accepted}
     return accepted, [by_uuid[uid] for uid in sorted(selected_ids)], dict(rejected)
+
+
+def main():
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(description="Conferir os exports de salas e contatos em leitura local.")
+    parser.add_argument("--salas", required=True, type=Path)
+    parser.add_argument("--contatos", required=True, type=Path)
+    parser.add_argument("--corte", required=True, help="Data e hora com fuso, por exemplo 2026-12-03T20:30:00-03:00.")
+    args = parser.parse_args()
+    try:
+        cutoff = datetime.fromisoformat(args.corte)
+    except ValueError:
+        parser.error("Corte inválido. Use data, hora e fuso.")
+    if cutoff.tzinfo is None:
+        parser.error("Informe o fuso no corte.")
+    _, _, report = read_delivery_exports(args.contatos, args.salas, cutoff=cutoff)
+    print(json.dumps({"segmento": segment(), "corte": cutoff.isoformat(), **report["summary"]}))
+
+
+if __name__ == "__main__":
+    main()

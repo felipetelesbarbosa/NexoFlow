@@ -26,3 +26,15 @@ A primeira etapa disponibiliza receitas, pedidos, clientes e atendimento humano 
 | **Recompra D+30** | Confirmar identidade, consentimento e último pedido oficial. Conciliar histórico e exclusões e comprovar o executor único antes de habilitar admissões. Validar em homologação pelo recibo do executor e pela operação da Weni. |
 
 A promoção da leitura do Métricas tem aceite próprio. A comprovação de escrita e agenda da Recompra segue por fluxo e ambiente. Para fechar a primeira etapa, registre os versões Web/API, SHA e digest, período e horário em Belém, revisão ou recibo, valores em centavos e o que ficou parcial.
+
+## Conferência das salas marcadas como pedido
+
+No projeto Delivery Pets Líder, a etiqueta **Pedido** seleciona atendimentos para conferência com a fonte oficial. **Pedido** junto de **Cancelamento** ou **Pedido não concluído** exige revisão. Um pedido válido pode aparecer em uma sala com outra etiqueta. O fechamento percorre os pedidos da API do segmento independentemente das etiquetas.
+
+Para conferir uma exportação original em leitura local no Linux, execute na raiz do checkout com os dois caminhos privados e o instante de corte com fuso. O comando usa o mesmo leitor de planilhas da rotina Delivery e exibe somente contagens.
+
+```sh
+NEXOFLOW_PERFIL=PET python app/delivery_spreadsheets.py --contatos "$ARQUIVO_CONTATOS" --salas "$ARQUIVO_SALAS" --corte "$CORTE"
+```
+
+O leitor relaciona os identificadores de contato entre Chats e Flows a partir dos endereços nativos do canal e separa vínculos ausentes ou ambíguos. Os campos de cadastro copiados para a sala podem conter um pedido anterior. A conciliação atribui à etiqueta o papel de selecionar candidatos. A receita, o CAC e o ROAS dependem da comprovação individual da compra e do vínculo com o anúncio.

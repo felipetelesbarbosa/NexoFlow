@@ -1,10 +1,11 @@
 """Fixtures sintéticas, sem dados pessoais nem chamadas externas."""
 
+import os
 import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -102,6 +103,47 @@ class DeliverySpreadsheetsTests(unittest.TestCase):
         return read_delivery_spreadsheets(
             self.directory, cutoff=datetime.fromisoformat(NOW)
         )
+
+    @patch.dict(os.environ, {"NEXOFLOW_PERFIL": "PET"})
+    def test_pets_uses_its_sector_and_order_tag_in_export_and_chats(self):
+        self.room_rows[0][6] = "['Orçamento', ' PeDido ']"
+        self.room_rows[0][8] = "Delivery Pets Líder"
+        other_tags = ["Pedido Finalizado", "Pedido is deleted", "Pedidos", "Orçamento"]
+        for tag in other_tags:
+            row = list(self.room_rows[0])
+            row[6] = repr([tag])
+            self.room_rows.append(row)
+        self.room_rows.append(list(self.room_rows[0]))
+        for conflict in ["Cancelamento", "Pedido não concluído"]:
+            row = list(self.room_rows[0])
+            row[6] = repr(["Pedido", conflict])
+            self.room_rows.append(row)
+        tickets, _, report = self.read()
+        self.assertEqual(len(tickets), 1)
+        self.assertEqual(report["summary"]["ATENDIMENTOS_COM_TAG"], 4)
+        self.assertEqual(report["summary"]["TAGS_PEDIDO_CONFLITANTES"], 2)
+        self.assertEqual(report["summary"]["ATENDIMENTO_DUPLICADO"], 1)
+        live = fixtures.room(tags=[{"name": "Orçamento"}, {"name": "Pedido"}])
+        live["contact"]["uuid"] = CHAT
+        selected, _ = select_tickets([live, live], cutoff=datetime.fromisoformat(NOW))
+        self.assertEqual([t["ticket_uuid"] for t in selected], [tickets[0]["ticket_uuid"]])
+        live["tags"] = [{"name": "Pedido"}, {"name": "Cancelamento"}]
+        self.assertEqual(select_tickets([live], cutoff=datetime.fromisoformat(NOW)),
+                         ([], {"TAGS_PEDIDO_CONFLITANTES": 1}))
+        for tag in other_tags:
+            with self.subTest(tag=tag):
+                live["tags"] = [{"name": tag}]
+                self.assertFalse(select_tickets([live], cutoff=datetime.fromisoformat(NOW))[0])
+
+    @patch.dict(os.environ, {"NEXOFLOW_PERFIL": "PET"})
+    def test_pets_rejects_missing_or_mismatched_sector(self):
+        self.room_rows[0][6] = "['Pedido']"
+        for sector in ["Delivery FarmaLíder", "", "Delivery Pets Líder Copilot"]:
+            with self.subTest(sector=sector):
+                self.room_rows[0][8] = sector
+                tickets, _, report = self.read()
+                self.assertFalse(tickets)
+                self.assertEqual(report["summary"]["SETOR_DIVERGENTE"], 1)
 
     def test_internal_uuid_maps_to_unique_weni_native_urn(self):
         tickets, contacts, report = self.read()

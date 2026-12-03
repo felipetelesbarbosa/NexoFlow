@@ -48,7 +48,7 @@ def _archive_delivery_review(path: Path) -> Path:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Reconcilia as tags Pedido, Pedido is deleted (legada, inclusive com data de exclusão) e Pedido finalizado do Weni Chats com a FarmaLíder."
+        description="Confere os pedidos oficiais dos atendimentos marcados no Weni Chats. No Pets Líder, a etiqueta é Pedido. Na FarmaLíder, é Pedido Finalizado, com suporte às etiquetas históricas."
     )
     parser.add_argument(
         "--require-complete",

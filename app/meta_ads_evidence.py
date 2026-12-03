@@ -7,10 +7,9 @@ from typing import Any
 
 from config import WENI_EVENTS_API_URL
 from meta_events import event_datetime, event_message
+from runtime_profile import PROJECT_NAMES
 from urn_utils import native_contact_urns
 from weni_client import WeniClient
-
-PROJECT_NAMES = {"FARMA": "Delivery FarmaLíder", "PET": "Delivery Pets Líder"}
 
 
 class ReadOnlyEvidenceClient(WeniClient):
