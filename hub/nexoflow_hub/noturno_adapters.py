@@ -9,16 +9,25 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TypedDict, cast
 from urllib.parse import urlsplit
 from uuid import uuid5
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
+from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
 DB = "nexoflow_datastudio_homologacao"
 MARKER = "isolated_synthetic_only"
 GROUPS = {"g-in": "Opt-In LGPD", "g-out": "Opt-Out LGPD", "g-recompra": "Recompra D+25"}
+
+
+class ConsentGroups(TypedDict):
+    opt_in_group_name: str
+    opt_in_group_uuid: str
+    opt_out_group_name: str
+    opt_out_group_uuid: str
 
 
 def check_destination(conn):
@@ -74,7 +83,8 @@ class Adapters:
             def connect(self, *, readonly=False):
                 with super().connect(readonly=readonly) as conn:
                     check_destination(conn)
-                    yield conn
+                    # Store.connect opens the connection with row_factory=dict_row.
+                    yield cast(psycopg.Connection[DictRow], conn)
 
         self.pub = GuardedPublisher(dsn, "homologacao", "FARMA")
         self.root = Path(os.environ["HUB_NOTURNO_TEST_STATE_DIR"]) / str(task["id"])
@@ -151,10 +161,13 @@ class Adapters:
 
     def count(self, uid, action):
         with self.pub.connect(readonly=True) as conn:
-            return conn.execute(
+            row = conn.execute(
                 "SELECT count(*) AS n FROM ensaio.acoes WHERE tarefa=%s AND contato=%s AND acao=%s",
                 (self.task["id"], uid, action),
-            ).fetchone()["n"]
+            ).fetchone()
+            if row is None:
+                raise RuntimeError("CONTAGEM_TESTE_AUSENTE")
+            return row["n"]
 
     def update(self):
         import weni_update as wu
@@ -173,7 +186,7 @@ class Adapters:
         reservations = Reservas(
             "synthetic", frozenset({uid}) if reserve else frozenset()
         )
-        kwargs = dict(
+        consent_groups = ConsentGroups(
             opt_in_group_name=GROUPS["g-in"],
             opt_in_group_uuid="g-in",
             opt_out_group_name=GROUPS["g-out"],
@@ -185,14 +198,17 @@ class Adapters:
             candidate_message_ids=set(),
             farm_client=None,
             captured_at="2026-10-09T13:57:00-03:00",
-            **kwargs,
+            **consent_groups,
         )
         wu.audit_plans(
             [plan], opt_out_group_available=True, opt_in_group_available=True
         )
         if not reservations.protege(uid):
+            current_contact = self.get_contact(uuid=uid)
+            if current_contact is None:
+                raise RuntimeError("CONTATO_TESTE_AUSENTE")
             pending, conflict = wu._prepare_frozen_plan_for_apply(
-                plan, self.get_contact(uuid=uid), **kwargs
+                plan, current_contact, **consent_groups
             )
             if pending is None:
                 raise RuntimeError("PLANO_TESTE_DIVERGENTE")
