@@ -1,5 +1,7 @@
 # Operação atual do NexoFlow
 
+Para mudanças em Anúncios, Meta Ads, atribuição ou CAC no Métricas, consulte a [referência de campanhas, destinos e evidências](docs/META_CONFERENCIA_GRUPO_LIDER.md).
+
 ## Atualização operacional de 30/11/2026 (Belém)
 
 Na nuvem, use o nome **NexoFlow Incremental** para o processo antes chamado Noturno; preserve o nome histórico do Windows, identificadores técnicos `noturno`, contratos e checkpoints. O Hub e a Central têm ambientes distintos; produção é a entrada padrão quando autorizada. Padronize n8n e fluxos próprios do NexoFlow como `Segmento · Objetivo · Produção/Homologação`; use `NexoFlow` para rotinas compartilhadas. Publique apenas workflows aprovados no destino correto; preserve versões anteriores, não elimine fluxos comerciais e não duplique escritas Windows/Hub.

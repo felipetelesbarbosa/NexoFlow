@@ -1,5 +1,7 @@
 # Meta Ads no NexoFlow Analytics
 
+Para conferências de Anúncios no Métricas, use a [referência de marca, destino e atribuição](META_CONFERENCIA_GRUPO_LIDER.md).
+
 O Analytics e o Noturno consultam a Marketing API da Meta pelo cliente HTTP nativo `app/meta_ads_client.py`. O Setup 1.5.42 retira a oferta de servidor MCP local e os instaladores de Codex CLI.
 
 Use a instalação em `C:\NexoFlow`, com o Python e as dependências preparados pelo Setup. O pacote Python inclui o cliente e o módulo de configuração `app/meta_ads_settings.py`.

@@ -1,5 +1,7 @@
 # Central de Operações do NexoFlow Hub
 
+Para conferências de Anúncios no Métricas, use a [referência de marca, destino e atribuição](../docs/META_CONFERENCIA_GRUPO_LIDER.md).
+
 ## Atualização de operação e interface — 30/11/2026
 
 Versão implantada e conferida na Central de homologação e produção: `f234236dff557eb2414b30d9630c5e0b191d3299` (repasse de código privado, ainda não sincronizado neste branch). Validação: 52 testes Python, 14 frontend e 32 cenários Playwright. As imagens anteriores foram preservadas.

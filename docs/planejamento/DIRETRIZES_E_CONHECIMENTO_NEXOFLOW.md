@@ -155,6 +155,8 @@ Felipe autorizou reutilizar a mesma credencial de API do Weni Flows para leitura
 
 ## 9. Mídia e atribuição
 
+Para conferir marca, canal, telefone oferecido e compra atribuída, consulte a [referência consolidada do Grupo Líder](../META_CONFERENCIA_GRUPO_LIDER.md).
+
 [Meta nativo](../META%20ADS%20NATIVO.md), [rastreamento](../RASTREAMENTO_META.md) e [Google Ads](../GOOGLE%20ADS.md) distinguem coleta oficial e metadados de origem. O cliente Python nativo usa consultas GET com a permissão `ads_read` e exige a lista explícita de contas permitidas no JSON privado. O Setup 1.5.42 retira o servidor Meta Ads MCP local e os instaladores de Codex CLI. Google `gclid`, `gbraid` e `wbraid` não comprovam coleta autenticada de investimento ou campanhas.
 
 O projeto Weni comprova FARMA/PET, não o nome da campanha. Anúncio sem evidência permanece não classificado; anúncio compartilhado não recebe 100% do custo em cada marca. Preservar primeiro/último toque, IDs oficiais versus clique, canal, data e janela comprovada. Não somar modelos nem atribuir pedido a toque posterior. Sem evidência, manter compra sem crédito de anúncio.
