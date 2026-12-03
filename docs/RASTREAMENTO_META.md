@@ -1,5 +1,7 @@
 # Anúncios Meta: preenchimento imediato e conferência posterior
 
+Para conferências de Anúncios no Métricas, use a [referência de marca, destino e atribuição](META_CONFERENCIA_GRUPO_LIDER.md).
+
 FARMA/Lili e PET/Oscarzinho usam os mesmos campos e regras, com tokens, estados e planilhas separados. Os 16 campos de anúncio foram conferidos nos dois projetos. As duas datas são `datetime`; os demais campos são texto.
 
 ## Instruções para o IA Manager
