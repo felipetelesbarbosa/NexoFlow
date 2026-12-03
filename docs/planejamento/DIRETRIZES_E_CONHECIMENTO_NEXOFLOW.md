@@ -1,8 +1,20 @@
 # Base Mestre de Conhecimento do NexoFlow
 
-Consolidação documental em **10/11/2026**. Referência compartilhada para Codex, Work e futuros responsáveis. Este documento organiza decisões e liga os contratos especializados; não autoriza implementar o roadmap, iniciar cargas, alterar fontes comerciais, publicar agentes, implantar serviços ou gerar releases.
+Referência compartilhada para Codex, Work e futuros responsáveis. Consolidação inicial em **10/11/2026**, com estado operacional revisto em **03/12/2026**. Este documento reúne decisões e liga os contratos especializados. Mudanças de operação seguem o procedimento e a autorização do destino.
 
-## Operação vigente desde 19/11/2026
+## Auditoria operacional de 03/12/2026
+
+A distribuição Windows comprovada é a **1.5.64**. No corte de 03/12, os recibos confirmam Anúncios e Métricas FARMA em produção, a publicação READY v34 e a Recompra em nuvem com resultado parcial. A tarefa do fechamento de 00h10 e a trava entre o Windows instalado e o Hub ainda exigem comprovação operacional. [Auditoria de 03/12](../auditoria/2026-12-03/README.md)
+
+Encontre o contrato conforme a tarefa.
+
+- [Agendas, workflows e filas](../auditoria/2026-12-03/automacoes.md)
+- [Papéis, diagnóstico, contingência e reversão](../auditoria/2026-12-03/operacao.md)
+- [Métricas do Delivery, cobertura e PDF](../auditoria/2026-12-03/metricas.md)
+- [Infraestrutura, backups e lacunas de restauração](../auditoria/2026-12-03/infra.md)
+- [Índice das auditorias](../auditoria/README.md)
+
+## Registro operacional de 19/11/2026
 
 O [guia Windows, VPS e Looker](../OPERACAO_WINDOWS_VPS.md) registra o caminho comercial FARMA e o estado das fontes. O NexoFlow roda as rotinas no Windows, publica pela API privada no PostgreSQL da VPS e entrega a revisão READY ao conector do Looker pela API leitora. Os registros de 10 a 12/11 neste documento descrevem seus respectivos cortes. Para instalação, consulte o [guia atual](../README%20INSTALACAO.md).
 
@@ -16,7 +28,7 @@ O [guia Windows, VPS e Looker](../OPERACAO_WINDOWS_VPS.md) registra o caminho co
 
 Uma nota de planejamento não substitui contrato executável; uma divergência entre código, regra autorizada e documentação exige investigação, sem remover proteções para fazê-los concordar. Novas decisões devem registrar fonte, data, ambiente, segmento, corte, teste e limite da prova. Não usar memória de conversa como substituto desse registro.
 
-## 1. Estado e evidências
+## 1. Estado na consolidação inicial de 10/11/2026
 
 | Componente | Estado documentado neste corte | Limite da conclusão |
 | --- | --- | --- |
@@ -164,7 +176,8 @@ Conversas diárias por projeto/data medem o projeto: join por data não as trans
 | Indicador | Definição/condição |
 | --- | --- |
 | CPA de anúncio | Investimento comprovado / pedidos válidos únicos atribuídos no mesmo escopo; denominador zero ou custo desconhecido não gera valor fictício. |
-| CAC de mídia | Custo de mídia / compradores novos cuja aquisição foi comprovada; não trocar pedidos por clientes. |
+| CAC do período no Delivery → Anúncios | Investimento elegível dividido pelos compradores distintos com pedido atribuído no período filtrado. Cada comprador conta uma vez, incluindo quem já comprava antes. |
+| CAC de novos clientes em leitores com esse contrato | Investimento elegível dividido pelos compradores cuja primeira compra válida no histórico foi atribuída. |
 | ROAS | Receita atribuída / investimento correspondente; receita somente associada deve ter outro rótulo. |
 | Conversão | Identificar se contato→comprador, conversa→venda ou clique→pedido; denominadores e cobertura compatíveis. |
 | LTV de clientes relacionados a anúncio | Definir coorte, modelo e corte; receita vitalícia desses clientes não equivale a receita causal do anúncio. Métrica desejada não é prova de implementação. |
@@ -177,11 +190,11 @@ Baselines: [FARMA](https://datastudio.google.com/reporting/e60ba3bc-fe88-417d-8a
 | Página | Requisito a preservar/validar |
 | --- | --- |
 | Resumo / Vendas | Receita, pedidos, compradores, ticket, evolução diária/mensal e comparação coerente com período; lacuna não é zero comprovado. |
-| Meus clientes / busca | Ranking, histórico, frequência, recorrência, primeira/última compra e LTV observado do cliente oficial. |
+| Meus clientes | Receita média com frete por comprador distinto do recorte. A recorrência usa compradores com pedido válido anterior à data inicial do filtro. |
 | Pedidos por cliente | Pedido e item em grãos distintos; não multiplicar total por linhas de produto. |
 | Produtos mais vendidos | Receita, unidades e pedidos; Top 5 = receita dos cinco líderes / receita de todos os produtos elegíveis no mesmo período. |
 | Curva ABC | Receita, participação e acumulada recalculados no período; convenção 80/15/5 e fronteiras conforme contrato especializado. |
-| Público / Base | Contato, comprador, ativo e sem compra observada distintos; geografia e demografia somente comprovadas. |
+| Público / Base de clientes | Distinguir contatos, compradores, ativos e sem compra observada. O cartão LTV usa o gasto médio dos compradores em todo o histórico disponível. |
 | Anúncios / Pedidos dos anúncios | Custos, evidências, coortes e pedidos verificáveis, sem duplicar receita ou inventar CAC/ROAS. |
 | Atualização | Coleta, gravação, publicação, conciliação, conector, cache e cobertura explicitados separadamente. |
 
@@ -229,7 +242,7 @@ Antes de cada tarefa: atualizar main sem reescrever histórico; conferir release
 
 Codex mantém código, testes e documentação conforme a tarefa autorizada. Work confere ambiente, configuração visual, implantação e evidências reais quando autorizado. Ambos consultam este índice e registram mudanças nos documentos especializados, evitando edições simultâneas contraditórias. Sem memória própria persistente, usar o link do GitHub e o SHA como ponto de retomada.
 
-Nesta tarefa: somente consolidação documental, sem código, testes alterados, dependências, bancos, APIs comerciais, Sheets, Data Studio, Weni/agentes/Flows, anúncios, Jira, VPS, workflows ativados manualmente, versões, tags ou releases. O push documental pode disparar CI já existente com `[skip release]`; isso não autoriza novas automações comerciais.
+Na consolidação original de 10/11, o escopo foi documental, sem código, testes alterados, dependências, bancos, APIs comerciais, Sheets, Data Studio, Weni/agentes/Flows, anúncios, Jira, VPS, workflows ativados manualmente, versões, tags ou releases. O push documental pode disparar CI já existente com `[skip release]`; isso não autoriza novas automações comerciais.
 
 ### Histórico desta base
 

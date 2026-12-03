@@ -6,7 +6,9 @@ Esta pasta reúne o planejamento do **NexoFlow Hub**, da **Central de Operaçõe
 
 Leia a [Base Mestre permanente de conhecimento](DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md) antes de tarefas de desenvolvimento, operação ou BI. Ela liga os contratos especializados e separa implementação de ativação comercial.
 
-## Cronograma oficial
+O [índice das auditorias](../auditoria/README.md) reúne os registros de operação confirmada por data.
+
+## Cronograma de referência
 
 **[Cronograma mestre: Hub, Central de Operações e NexoFlow Métricas](CRONOGRAMA_MESTRE_HUB_METRICAS.md)**
 
@@ -19,7 +21,9 @@ O documento consolida:
 - **Etapa 7:** eventual ativação de escrita comercial, somente após coordenação segura Windows/Hub e autorização própria.
 - **Etapa 8:** evolução, escala e governança.
 
-## Produtos e situação
+## Situação dos produtos no recorte original do planejamento
+
+O estado conferido por produto e executor em 03/12/2026 está na [auditoria operacional](../auditoria/2026-12-03/README.md). A tabela abaixo registra o marco inicial.
 
 | Produto | Situação |
 | --- | --- |

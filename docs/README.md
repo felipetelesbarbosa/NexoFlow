@@ -4,7 +4,7 @@ O **NexoFlow Windows** atende **FarmaLíder e Pets Líder**, com aplicativos ope
 
 Comece pela [instalação](README%20INSTALACAO.md) e pelo [guia de operação](Documentacao%20NexoFlow.md).
 
-Para a operação atual da FARMA, consulte [Windows, PostgreSQL na VPS e Looker Studio](OPERACAO_WINDOWS_VPS.md). O guia registra o destino de cada rotina, as versões conferidas e o estado da troca das fontes.
+Para conferir o destino, a agenda e o responsável de uma rotina, abra o [índice de auditorias](auditoria/README.md). Para operar o caminho Windows → PostgreSQL → Looker, consulte o [guia do perfil FARMA](OPERACAO_WINDOWS_VPS.md).
 
 [Base Mestre de conhecimento e diretrizes](planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md): arquitetura, contratos, estados, pendências e passagem Codex/Work.
 
@@ -41,9 +41,11 @@ O código fica em `app/`, as rotinas em `comandos/` e os modelos em `configuraca
 
 ## Operação atual e planejamento
 
+Consulte a [auditoria operacional Windows, nuvem e Métricas de 03/12/2026](auditoria/2026-12-03/README.md) para estados por componente, evidências, testes e lacunas.
+
 A [integração Meta nativa](META%20ADS%20NATIVO.md) consulta as contas autorizadas diretamente no Analytics e no Noturno quando habilitada no perfil. [Webhook Weni](WENI%20WEBHOOK.md) e [webhook de pedidos](WEBHOOK%20PEDIDOS%20FUTURO.md) mantêm seus estados e requisitos específicos.
 
-O [catálogo de planejamento](planejamento/README.md) separa o **NexoFlow Hub em homologação e sua evolução planejada**, para VPS, Docker e n8n, da operação Windows distribuída. O plano de [histórico, atribuição e LTV](planejamento/HISTORICO_PEDIDOS_ATRIBUICAO_LTV.md) não representa uma integração implantada.
+Use o [catálogo de planejamento](planejamento/README.md) para cronogramas e propostas, incluindo o plano de [histórico, atribuição e LTV](planejamento/HISTORICO_PEDIDOS_ATRIBUICAO_LTV.md). O [dicionário de métricas do Delivery](auditoria/2026-12-03/metricas.md) reúne as fórmulas conferidas na interface de produção.
 
 A fonte do guia de operação é `docs/Documentacao NexoFlow.md`; seu [HTML](Documentacao%20NexoFlow.html) é gerado por `python scripts/build_documentation.py`. Edite o Markdown e regenere o HTML.
 

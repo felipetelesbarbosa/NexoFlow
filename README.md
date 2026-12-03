@@ -10,7 +10,14 @@ A partir da 1.5.48, o NexoFlow encontra o XLSX de Salas da Weni em Downloads ou 
 
 O publicador e o leitor PostgreSQL do Data Studio FARMA estão implantados na VPS comercial. Consulte o guia operacional para conferir a versão do Windows, a revisão READY ativa e a fonte efetiva de cada página do Looker. [Contrato Meta e Weni](docs/DESTINOS%20META%20WENI.md)
 
-[Base Mestre permanente de conhecimento e diretrizes](docs/planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md) — ponto de consulta compartilhado entre Codex e Work antes de novas tarefas.
+## Onde encontrar cada informação
+
+| Se você procura | Abra |
+| --- | --- |
+| Instalação, comandos e perfis do Windows | [Documentação dos aplicativos](docs/README.md#uso-dos-aplicativos) |
+| Responsáveis pelas rotinas, agendas e pendências confirmadas | [Auditorias](docs/auditoria/README.md) |
+| Regras de negócio e contratos que orientam mudanças | [Base Mestre](docs/planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md) |
+| Releases e verificação dos pacotes | [Versionamento](docs/VERSIONAMENTO.md) |
 
 ## Operação com PostgreSQL na VPS
 
@@ -33,9 +40,9 @@ O piloto de itens usa um contrato e uma visão próprios. Consulte o [guia do pi
 | **NexoFlow Recompra** | Mantém a elegibilidade da Recompra FarmaLíder D+25 e Pets Líder D+30; os envios ficam na campanha Weni. |
 | **NexoFlow Terminal** | Oferece comandos, consultas e diagnóstico pelo comando `nexo`. |
 
-## NexoFlow Hub em homologação
+## NexoFlow Hub, Central e Métricas
 
-O [núcleo Linux do Hub](hub/README.md) possui API interna, worker e PostgreSQL para tarefas sintéticas em Docker. Escrita real e implantação comercial continuam desabilitadas. O Windows permanece autônomo. Consulte o [relatório técnico](hub/RELATORIO.md).
+Em 03/12/2026, os recibos da FarmaLíder registram Anúncios e Métricas em produção e uma execução parcial da Recompra com gravações confirmadas na Weni. A [auditoria operacional](docs/auditoria/2026-12-03/README.md) registra o alcance dessas evidências, o estado do Windows e as lacunas de implantação. O [guia do Hub](hub/README.md) também preserva o procedimento do piloto Linux em Docker.
 
 ## Instalar e configurar
 
@@ -100,9 +107,9 @@ O NexoFlow **1.5.43** foi publicado em 18/11/2026, 03:11:43 (America/Fortaleza).
 
 O NexoFlow **1.5.42** foi publicado em 17/11/2026, 20:52:15 (America/Fortaleza). [Release Windows](https://github.com/felipetelesbarbosa/NexoFlow/releases/tag/v1.5.42) · [Evidências e hashes](docs/VERSIONAMENTO.md).
 
-## NexoFlow Hub: homologação e evolução paralela
+## Distribuição e responsabilidades
 
-O **NexoFlow Hub** já possui núcleo Linux em homologação para VPS, Docker, PostgreSQL e n8n; a evolução comercial e os produtos web seguem o planejamento. O Windows continua executando suas rotinas, guardas e agendamentos locais de forma autônoma. O Hub não é requisito desta distribuição. O [catálogo de planejamento](docs/planejamento/README.md) reúne o escopo e as dependências ainda pendentes; nenhuma infraestrutura Hub é implantada por este Setup.
+O Setup instala os aplicativos Windows. Para atribuir uma tarefa comercial a um executor, consulte o proprietário vigente por destino e segmento, a revisão confirmada e o último recibo. Veja a [auditoria de responsabilidades](docs/auditoria/2026-12-03/operacao.md) e o [planejamento](docs/planejamento/README.md).
 
 ## Referências
 
@@ -130,4 +137,4 @@ O Analytics e o Noturno consultam a Marketing API diretamente com o cliente nati
 
 ## Histórico paginado e LTV observado
 
-No Terminal, use `nexo historico` ou a opção 10. Consulte [operação, retomada e limites](docs/HISTORICO%20PEDIDOS.md). A coleta preserva compras oficiais sem Weni e não dispara Recompra; o vínculo com contatos exige prova de identidade. [Hub histórico](hub/HISTORICO.md) permanece exclusivamente em homologação, fora do pacote Windows.
+No Terminal, use `nexo historico` ou a opção 10. Consulte [operação, retomada e limites](docs/HISTORICO%20PEDIDOS.md). A coleta preserva compras oficiais sem Weni e não dispara Recompra; o vínculo com contatos exige prova de identidade. O [guia de histórico do Hub](hub/HISTORICO.md) descreve o contrato do ensaio em homologação. O [inventário auditado](docs/auditoria/2026-12-03/README.md) identifica os caminhos com evidências de execução.
