@@ -1,5 +1,7 @@
 # NexoFlow | Cronograma mestre: Hub, Central de Operações e Métricas
 
+O [registro operacional de 03/12/2026](../auditoria/2026-12-03/README.md) reúne ambientes, rotas observadas e recibos. O cronograma abaixo preserva as propostas e os marcos de seus respectivos cortes.
+
 **Atualização 30/11/2026:** o processo integrado na nuvem chama-se NexoFlow Incremental (antigo Noturno); o nome Windows permanece Noturno. A cadência alvo e o corte seguro estão na [Base Mestre](DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md). As agendas existentes não equivalem à ativação da cadeia completa. Nomenclatura de workflows: `Segmento · Objetivo · Produção/Homologação`; para rotinas comuns, `NexoFlow` como primeiro elemento.
 
 **Planejamento de 07/11/2026; estado da distribuição atualizado em 10/11/2026.** Consulte a [Base Mestre](DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md). Este documento registra prioridades, responsáveis, dependências e critérios de aceite. **Não autoriza implantação comercial, exposição pública ou exclusão de dados.** Datas de entrega dependem de homologação e recursos reais.

@@ -32,7 +32,7 @@ PYTHONPATH=hub:app python -m pytest -q hub/tests/test_central.py hub/tests/test_
 
 ## CI das candidatas relacionadas
 
-No PR #46, os testes Meta offline em Linux e Windows, o Chromium e o CodeQL passaram. Houve falhas em homologação do Hub, qualidade, verificação de segredos e teste do publicador. A execução do PR #47 anterior à formatação reproduziu a falha de análise em `app/recompra.py`, fora do diff da CLI. O scanner do histórico sinalizou seis ocorrências e o job bloqueou a publicação. O resultado apenas informa a necessidade de triagem. A revisão do scanner deve preservar as verificações e evitar a exposição dos valores. [CI #46](https://github.com/felipetelesbarbosa/NexoFlow/pull/46/checks) · [CI #47](https://github.com/felipetelesbarbosa/NexoFlow/pull/47/checks)
+No PR #46, os testes Meta offline em Linux e Windows, o Chromium e o CodeQL passaram. Houve falhas em homologação do Hub, qualidade, verificação de segredos e teste do publicador. A execução do PR #47 anterior à formatação reproduziu a falha de análise em `app/recompra.py`, fora do diff da CLI. O scanner local reproduziu as seis ocorrências ao incluir todas as refs remotas. A varredura isolada do histórico da `main` de referência e do diff documental passou. A triagem dos alertas das outras refs segue pendente. A revisão do scanner deve preservar as verificações e evitar a exposição dos valores. [CI #46](https://github.com/felipetelesbarbosa/NexoFlow/pull/46/checks) · [CI #47](https://github.com/felipetelesbarbosa/NexoFlow/pull/47/checks)
 
 ## Conferências operacionais que exigem acesso
 

@@ -10,7 +10,14 @@ A partir da 1.5.48, o NexoFlow encontra o XLSX de Salas da Weni em Downloads ou 
 
 O publicador e o leitor PostgreSQL do Data Studio FARMA estão implantados na VPS comercial. Consulte o guia operacional para conferir a versão do Windows, a revisão READY ativa e a fonte efetiva de cada página do Looker. [Contrato Meta e Weni](docs/DESTINOS%20META%20WENI.md)
 
-[Base Mestre permanente de conhecimento e diretrizes](docs/planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md) — ponto de consulta compartilhado entre Codex e Work antes de novas tarefas.
+## Onde encontrar cada informação
+
+| Se você procura | Abra |
+| --- | --- |
+| Instalação, comandos e perfis do Windows | [Documentação dos aplicativos](docs/README.md#uso-dos-aplicativos) |
+| Responsáveis pelas rotinas, agendas e pendências confirmadas | [Auditorias](docs/auditoria/README.md) |
+| Regras de negócio e contratos que orientam mudanças | [Base Mestre](docs/planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md) |
+| Releases e verificação dos pacotes | [Versionamento](docs/VERSIONAMENTO.md) |
 
 ## Operação com PostgreSQL na VPS
 
@@ -130,4 +137,4 @@ O Analytics e o Noturno consultam a Marketing API diretamente com o cliente nati
 
 ## Histórico paginado e LTV observado
 
-No Terminal, use `nexo historico` ou a opção 10. Consulte [operação, retomada e limites](docs/HISTORICO%20PEDIDOS.md). A coleta preserva compras oficiais sem Weni e não dispara Recompra; o vínculo com contatos exige prova de identidade. [Hub histórico](hub/HISTORICO.md) permanece exclusivamente em homologação, fora do pacote Windows.
+No Terminal, use `nexo historico` ou a opção 10. Consulte [operação, retomada e limites](docs/HISTORICO%20PEDIDOS.md). A coleta preserva compras oficiais sem Weni e não dispara Recompra; o vínculo com contatos exige prova de identidade. O [guia de histórico do Hub](hub/HISTORICO.md) descreve o contrato do ensaio em homologação. O [inventário auditado](docs/auditoria/2026-12-03/README.md) identifica os caminhos com evidências de execução.

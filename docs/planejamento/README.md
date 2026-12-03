@@ -6,7 +6,9 @@ Esta pasta reúne o planejamento do **NexoFlow Hub**, da **Central de Operaçõe
 
 Leia a [Base Mestre permanente de conhecimento](DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md) antes de tarefas de desenvolvimento, operação ou BI. Ela liga os contratos especializados e separa implementação de ativação comercial.
 
-## Cronograma oficial
+O [índice das auditorias](../auditoria/README.md) reúne os registros de operação confirmada por data.
+
+## Cronograma de referência
 
 **[Cronograma mestre: Hub, Central de Operações e NexoFlow Métricas](CRONOGRAMA_MESTRE_HUB_METRICAS.md)**
 
