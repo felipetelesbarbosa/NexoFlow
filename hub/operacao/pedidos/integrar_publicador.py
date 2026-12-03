@@ -3,9 +3,9 @@ import argparse
 import fcntl
 import hashlib
 import os
-from pathlib import Path
 import shutil
 import tempfile
+from pathlib import Path
 
 HASHES = {
     "coletar.py": "3c68715a73e3c59e5173317fde1805cd9c91615342ddfd87a2292af91e1b04c3",

@@ -1,10 +1,10 @@
 """Permite ao timer financeiro retomar janelas antigas entre recibos do n8n."""
-from pathlib import Path
-from hashlib import sha256
 import os
 import shutil
-import tempfile
 import sys
+import tempfile
+from hashlib import sha256
+from pathlib import Path
 
 p = Path(sys.argv[1])
 if sha256(p.read_bytes()).hexdigest() != "eb825de37bba272ccfaa85789e0370d48402ab7adf3503f318328ad0e80540c6":

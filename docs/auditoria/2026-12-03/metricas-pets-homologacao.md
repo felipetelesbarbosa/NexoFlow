@@ -17,3 +17,5 @@ As abas Atendimentos e Avaliações leem os agregados diários do atendimento hu
 Frontend `pets-hml-0312-5`, API `pets-hml-0312-3`. A lista de rotas web inclui as onze abas do Pets e usa a mesma proteção de acesso da Central. As telas têm filtros de período e datas, tabelas com cabeçalho e cartões com ícones. O teste no navegador confirmou o filtro entre meses, os totais dos pedidos, as consultas do atendimento humano, a grade de duas colunas com 390 px e o tema escuro.
 
 Anúncios e Pedidos dos Anúncios aguardam a importação da mídia e o vínculo entre clique, atendimento e pedido oficial em até 168 horas. A promoção comercial e o acionamento de campanhas de Recompra D+30 dependem da conclusão das respectivas validações.
+
+O [roteiro do Pets para produção](pets-promocao-metricas.md) reúne o aceite por aba, as fontes pendentes e a prova exigida no primeiro corte.
