@@ -1,4 +1,4 @@
-# NexoFlow 1.5.15 — Terminal
+# NexoFlow Windows — Terminal
 
 O **NexoFlow Terminal** é a interface de comandos do NexoFlow para uso operacional e diagnóstico. Ele foi pensado para quem não trabalha diariamente com Python, PowerShell ou APIs.
 
@@ -46,7 +46,7 @@ nexo weni planilhas
 nexo analytics planilhas
 ```
 
-Weni atualiza somente os campos de pedido dos clientes identificados. Analytics atualiza o Google Sheets com os pedidos confirmados e sua data real, sem gravar na Weni. Os comandos consultam primeiro CPFs válidos e depois inválidos. CPFs válidos dispensam comparação de nome, telefone ou e-mail; inválidos exigem primeiro nome correspondente ou número local do telefone correspondente do mesmo cliente, ignorando +55 e DDD, sem ambiguidade. Zeros à esquerda são repostos até 11 dígitos somente quando tornam o CPF matematicamente válido, sem alterar os dígitos existentes. Cada comando gera uma revisão privada e aguarda `PLANILHAS REVISADAS` antes de aplicar. Não exigem o token de integração do Chats. Veja [Carga por planilhas](README%20DELIVERY.md) para a seleção de tags, validações, configuração e limitações de atribuição.
+Weni atualiza somente os campos de pedido dos clientes identificados. Analytics publica os pedidos confirmados com a data de emissão no destino configurado para o perfil, PostgreSQL ou Sheets. A atualização do cadastro Weni tem execução própria. Os comandos consultam primeiro CPFs válidos e depois inválidos. CPFs válidos dispensam comparação de nome, telefone ou e-mail; inválidos exigem primeiro nome correspondente ou número local do telefone correspondente do mesmo cliente, ignorando +55 e DDD, sem ambiguidade. Zeros à esquerda são repostos até 11 dígitos somente quando tornam o CPF matematicamente válido, sem alterar os dígitos existentes. Cada comando gera uma revisão privada e aguarda `PLANILHAS REVISADAS` antes de aplicar. Não exigem o token de integração do Chats. Veja [Carga por planilhas](README%20DELIVERY.md) para a seleção de tags, validações, configuração e limitações de atribuição.
 
 ### Status
 

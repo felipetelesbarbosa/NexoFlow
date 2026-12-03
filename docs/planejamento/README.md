@@ -19,7 +19,9 @@ O documento consolida:
 - **Etapa 7:** eventual ativação de escrita comercial, somente após coordenação segura Windows/Hub e autorização própria.
 - **Etapa 8:** evolução, escala e governança.
 
-## Produtos e situação
+## Situação dos produtos no recorte original do planejamento
+
+O estado conferido por produto e executor em 03/12/2026 está na [auditoria operacional](../auditoria/2026-12-03/README.md). A tabela abaixo registra o marco inicial.
 
 | Produto | Situação |
 | --- | --- |

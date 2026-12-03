@@ -1,10 +1,18 @@
-# NexoFlow Hub — núcleo de homologação Linux
+# NexoFlow Hub
 
-Estado: desenvolvimento `0.1.0.dev0`, independente da versão Windows (consultar `../VERSION` e a release vigente). Não é um release operacional do Hub. API, worker e persistência são reais; as fontes comerciais são fixtures e todos os conectores de produção recusam leitura e escrita.
+## Estado operacional auditado em 03/12/2026
+
+Os recibos da FarmaLíder registram a Central e o Métricas em produção, coletores de Anúncios R6.9.4 em homologação e produção, publicação comercial READY v34 e Recompra produtiva executada pelo Hub com resultado parcial. O código instalado citado no recibo ainda precisa ser reconciliado com o GitHub. O fechamento comercial das 00h10 e a tarefa do Windows têm aceite próprio. Consulte a [auditoria operacional](../docs/auditoria/2026-12-03/README.md) para verificar cada executor, agenda e ambiente.
+
+## Referência do núcleo Linux versionado
+
+As instruções a seguir descrevem o piloto isolado da branch auditada. Use esse guia para o ensaio sintético local.
+
+O núcleo desta referência usa `0.1.0.dev0` e fontes sintéticas. O ambiente de teste disponibiliza API, worker e persistência com guardas de homologação. O Windows tem [distribuição própria](../releases/README.md).
 
 ## Central de Operações
 
-A [Central de Operações em homologação](CENTRAL.md) reúne tarefas do Hub e eventos que um fluxo envia ao webhook FARMA. O backend aplica o escopo do leitor. O frontend técnico tem acesso de consulta. O NexoFlow Métricas está desabilitado.
+A [Central de Operações em homologação](CENTRAL.md) reúne tarefas do Hub e eventos que um fluxo envia ao webhook FARMA. O backend aplica o escopo do leitor. O frontend técnico tem acesso de consulta. No Compose inicial, o Métricas vinha desabilitado por padrão. Os recortes conferidos em produção estão na auditoria acima.
 
 ## Arquitetura implementada
 

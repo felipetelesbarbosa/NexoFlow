@@ -1,5 +1,7 @@
 # Central de Operações do NexoFlow Hub
 
+A [auditoria de 03/12](../docs/auditoria/2026-12-03/README.md) registra as gerações R6.8 e R6.9, a leitura dos clientes e os recibos em produção. As seções abaixo preservam os estados de suas respectivas datas.
+
 ## Atualização de operação e interface — 30/11/2026
 
 Versão implantada e conferida na Central de homologação e produção: `f234236dff557eb2414b30d9630c5e0b191d3299` (repasse de código privado, ainda não sincronizado neste branch). Validação: 52 testes Python, 14 frontend e 32 cenários Playwright. As imagens anteriores foram preservadas.

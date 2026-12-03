@@ -2,6 +2,8 @@
 
 # Entrega: histórico paginado Windows e Hub
 
+Este relatório registra a implementação e os ensaios da versão inicial. Para o estado observado em dezembro, veja a [auditoria de 03/12/2026](auditoria/2026-12-03/README.md).
+
 ## Escopo e marcos
 
 Implementação no repositório oficial `felipetelesbarbosa/NexoFlow`, branch `main`. Windows primeiro (`465ce50`), proteção de histórico remoto (`df686b2`), depois PostgreSQL/worker Hub (`794a1e9`). Correções finais e pacote Windows 1.5.16 seguem em commits próprios. O SHA publicado identifica o conjunto final; tags anteriores são preservadas. O Hub não recebe release operacional.

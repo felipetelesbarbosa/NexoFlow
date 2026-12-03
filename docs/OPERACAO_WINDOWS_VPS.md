@@ -2,6 +2,8 @@
 
 Estado registrado em 19/11/2026. Use este guia para distinguir a versão do Windows, a publicação de dados e as fontes do Looker efetivamente ligadas ao PostgreSQL.
 
+A [auditoria de 03/12/2026](auditoria/2026-12-03/README.md) complementa os marcos históricos abaixo. Identifique o executor e a revisão vigente antes de retomar uma operação ou aplicar a contingência Windows.
+
 ## Fluxo por perfil
 
 | Etapa | Execução e destino |

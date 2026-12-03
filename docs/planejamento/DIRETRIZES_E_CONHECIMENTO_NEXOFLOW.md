@@ -2,7 +2,11 @@
 
 Consolidação documental em **10/11/2026**. Referência compartilhada para Codex, Work e futuros responsáveis. Este documento organiza decisões e liga os contratos especializados; não autoriza implementar o roadmap, iniciar cargas, alterar fontes comerciais, publicar agentes, implantar serviços ou gerar releases.
 
-## Operação vigente desde 19/11/2026
+## Auditoria operacional de 03/12/2026
+
+A [auditoria](../auditoria/2026-12-03/README.md) conecta código, versões distribuídas, configuração observável, telas e recibos. Use-a para identificar o executor de cada rotina e a evidência mínima para uma troca de responsabilidade.
+
+## Registro operacional de 19/11/2026
 
 O [guia Windows, VPS e Looker](../OPERACAO_WINDOWS_VPS.md) registra o caminho comercial FARMA e o estado das fontes. O NexoFlow roda as rotinas no Windows, publica pela API privada no PostgreSQL da VPS e entrega a revisão READY ao conector do Looker pela API leitora. Os registros de 10 a 12/11 neste documento descrevem seus respectivos cortes. Para instalação, consulte o [guia atual](../README%20INSTALACAO.md).
 

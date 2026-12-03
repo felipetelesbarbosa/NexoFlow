@@ -16,4 +16,4 @@ Para a ordem de execução e os pré-requisitos, consulte o [guia de operação]
 
 `configurar_continuacoes.bat` autoriza a criação no Meu Drive por segmento e consulta capacidade. Leia [o guia](../docs/CONTINUACOES.md) antes de migrar as fontes do Data Studio.
 
-Este diretório pertence ao **NexoFlow Windows**, que executa suas rotinas de forma autônoma. O projeto futuro NexoFlow Hub (VPS, Docker e n8n) fica no [planejamento](../docs/planejamento/README.md).
+Os BATs são entradas do **NexoFlow Windows**. A [auditoria operacional](../docs/auditoria/2026-12-03/README.md) registra quais rotinas já têm evidência de execução no Hub e quais dependem de conferir o responsável pela escrita do segmento.
