@@ -5,10 +5,14 @@ Escopo somente leitura: NexoFlow `main` f8493ec40e91d1fd61fc06b62deb76e8278521d0
 ## Resultado mais importante
 
 - O Tunnel está saudável e a VPS está em execução. Isso não comprova o estado individual da aplicação.
-- O monitor operacional publicado atualmente acusa **BACKUP_ATRASADO, BACKUP_FALHOU e DISCO_ALTO**. A amostra é de **03/12/2026 às 14h32min23s de Belém**. O timer de backup está ativo, porém `backup_failed=true` e a idade é aproximadamente 59 horas.
+- Às 14h32, o monitor operacional acusava **BACKUP_ATRASADO, BACKUP_FALHOU e DISCO_ALTO**. A amostra é de **03/12/2026 às 14h32min23s de Belém**. O timer de backup está ativo, porém `backup_failed=true` e a idade é aproximadamente 59 horas.
 - A listagem completa de metadados do R2 encontrou **1.165 objetos / 19.176.293.155 bytes / 33 objetos de snapshot Restic**, em duas páginas, sem truncamento. O snapshot mais recente é de **01/12/2026 às 03h35min38s de Belém**. Atualizações de objetos do monitor em 03/12 não são backups novos. Não foram lidos os conteúdos criptografados nem objetos comerciais.
-- O alerta de disco é por ultrapassar o limiar operacional de **60 GiB**: uso de 72.887.463.936 bytes com 35,2% do disco físico. Não é uma constatação de disco cheio. CPU 5,8% e RAM 44,1% são apenas amostras.
+- O alerta de disco observado às 14h32 correspondia ao limiar operacional de **60 GiB**: uso de 72.887.463.936 bytes com 35,2% do disco físico. Não é uma constatação de disco cheio. CPU 5,8% e RAM 44,1% são apenas amostras.
 - O backup Hostinger mais recente é de **03/12/2026 às 07h44min45s de Belém**. Esse ponto não substitui confirmação de dump PostgreSQL consistente ou restore testado.
+
+## Atualização operacional das 17h de Belém
+
+Em produção, o monitor passou a disparar `DISCO_ALTO` a partir de 100.000.000.000 bytes usados. Uma verificação da unidade instalada confirmou o limiar e o envio do estado. Foram testados 99.999.999.999 bytes, 100.000.000.000 bytes e 100.000.000.001 bytes. Somente as duas últimas leituras geraram o aviso de disco. Na amostra real de 72.844.353.536 bytes, o monitor ficou sem aviso de disco.
 
 ## Rede, ingresso e segurança
 
