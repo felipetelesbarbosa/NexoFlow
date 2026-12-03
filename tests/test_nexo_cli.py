@@ -76,7 +76,9 @@ class NexoCliTests(unittest.TestCase):
             (["8"], 2),
             (["8", "7"], 0),
         ]:
-            answers = [response for choice in choices for response in (choice, "")] + ["0"]
+            answers = [response for choice in choices for response in (choice, "")] + [
+                "0"
+            ]
             with (
                 self.subTest(choices=choices),
                 patch("builtins.input", side_effect=answers),
