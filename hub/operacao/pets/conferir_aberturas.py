@@ -183,7 +183,6 @@ def conferir(ler, org_flows, anuncios, inicio, fim, *, aberturas_ate=None):
 
 def main():
     import requests
-
     from executor import AMBIENTE, fonte, sessao
 
     parser = argparse.ArgumentParser(description=__doc__)
