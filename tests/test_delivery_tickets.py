@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from copy import deepcopy
@@ -102,6 +103,21 @@ class DeliveryTicketsTests(unittest.TestCase):
             available_fields=REQUIRED_ORDER_FIELDS,
             order_id_field=order_id_field,
         )
+
+    @patch.dict(os.environ, {"NEXOFLOW_PERFIL": "PET"})
+    def test_order_snapshot_in_multiple_pets_rooms_is_not_proof_of_sale_in_either(self):
+        tickets = selection([
+            room(custom_fields={"pedido_id": "201"}),
+            room(uuid="20000000-0000-0000-0000-000000000002", custom_fields={"pedido_id": "201"}),
+        ])
+        _, result = self.reconcile(tickets=tickets, order_id_field="pedido_id")
+        self.assertEqual(len(result["orders"]), 1)
+        self.assertEqual(len(result["tickets"]), 2)
+        self.assertTrue(all(t["vinculo_atendimento"] == "FORA_DO_PERIODO_DO_ATENDIMENTO"
+                            for t in result["tickets"]))
+        self.assertEqual(ticket_order_link(tickets[0], {"data_hora": tickets[0]["aberto_em"],
+                                                        "pedido_id": "201"}, order_id_field="pedido_id"),
+                         "COMPATIVEL_COM_PERIODO_SEM_ID")
 
     def test_exact_tags_closed_human_and_flows_external_id(self):
         rooms = [

@@ -205,6 +205,7 @@ def main():
                         "hub/tests/test_orders.py",
                         "hub/tests/test_weni_events.py",
                         "hub/tests/test_history.py",
+                        "hub/tests/test_pets_aberturas.py",
                         *(["hub/tests/test_central.py"] if args.central else []),
                         "-q",
                     ],
@@ -236,7 +237,7 @@ def main():
             # A prova entre processos começa vazia neste banco UUID descartável.
             with store.connect() as db:
                 db.execute(
-                    "TRUNCATE hub.historico_ltv,hub.historico_revisoes,hub.historico_pendencias,hub.historico_pedidos,hub.historico_recebidos,hub.historico_janelas,hub.auditoria,hub.checkpoints,hub.tentativas,hub.coordenacao,hub.tarefas,hub.cobertura"
+                    "TRUNCATE hub.api_requisicoes,hub.eventos_weni,hub.historico_ltv,hub.historico_revisoes,hub.historico_pendencias,hub.historico_pedidos,hub.historico_recebidos,hub.historico_janelas,hub.auditoria,hub.checkpoints,hub.tentativas,hub.coordenacao,hub.tarefas,hub.cobertura"
                 )
             command([*compose, "up", "-d", "api", "worker"])
             first = store.create("FARMA", "teste", "persistencia", "normal")

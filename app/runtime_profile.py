@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+PROJECT_NAMES = {"FARMA": "Delivery FarmaLíder", "PET": "Delivery Pets Líder"}
+
 
 def segment() -> str:
     value = os.environ.get("NEXOFLOW_PERFIL", "FARMA").strip().upper()

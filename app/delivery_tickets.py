@@ -7,20 +7,23 @@ import hmac
 import json
 import logging
 import os
-import re
 import tempfile
 from collections import Counter
 from copy import deepcopy
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import UUID
 
 from analytics import (
     _sales_order_is_valid,
     cpf_query_priority,
     get_fields,
     normalize_contact,
+)
+from delivery_rooms import aware_datetime, delivery_ticket_key, order_tag_status
+from delivery_rooms import (
+    is_order_tag as is_order_tag,  # compatibilidade com leitores existentes
 )
 from farmalider_client import (
     FarmaliderAuthError,
@@ -93,50 +96,6 @@ DELIVERY_ORDER_COLUMNS = [
     "quantidade_atendimentos",
     "atualizado_em",
 ]
-TAGS = {"pedido", "pedido finalizado", "pedido is deleted"}
-
-
-def is_order_tag(value):
-    """Accept exact order labels and Weni's timestamped deleted Pedido label."""
-    if not isinstance(value, str):
-        return False
-    raw = value.strip()
-    if " ".join(raw.casefold().split()) in TAGS:
-        return True
-    prefix = "pedido_is_deleted_"
-    if not raw.casefold().startswith(prefix):
-        return False
-    timestamp = raw[len(prefix) :]
-    if not re.fullmatch(
-        r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})",
-        timestamp,
-    ):
-        return False
-    return _datetime(timestamp) is not None
-
-
-def _datetime(value):
-    try:
-        result = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        return result if result.tzinfo is not None else None
-    except (TypeError, ValueError):
-        return None
-
-
-def delivery_ticket_key(chat_contact_uuid, opened, ended, *, fallback=""):
-    """Stable local key shared by XLSX and API, independent of mutable tags."""
-    try:
-        contact_id = str(UUID(str(chat_contact_uuid)))
-    except ValueError:
-        return fallback
-    dates = [_datetime(opened), _datetime(ended)]
-    if any(value is None for value in dates):
-        return fallback
-    natural = [
-        contact_id,
-        *(value.astimezone(UTC).isoformat() for value in dates if value is not None),
-    ]
-    return str(uuid5(NAMESPACE_URL, "nexoflow:delivery:" + json.dumps(natural)))
 
 
 def select_tickets(rooms, *, cutoff):
@@ -152,9 +111,13 @@ def select_tickets(rooms, *, cutoff):
         names = [
             str(tag.get("name") or "").strip() for tag in tags if isinstance(tag, dict)
         ]
-        if not any(is_order_tag(name) for name in names):
+        tag_status = order_tag_status(names)
+        if tag_status is None:
             continue
-        ended = _datetime(room.get("ended_at"))
+        if tag_status != "CANDIDATO":
+            rejected[tag_status] += 1
+            continue
+        ended = aware_datetime(room.get("ended_at"))
         if ended is None or ended > cutoff or room.get("is_active") is True:
             rejected["ENCERRAMENTO_AUSENTE_OU_FORA_DO_CORTE"] += 1
             continue
@@ -195,19 +158,27 @@ def select_tickets(rooms, *, cutoff):
     return selected, dict(rejected)
 
 
+def _ticket_order_id(ticket, field):
+    # No Pets, custom_fields traz a última compra do cadastro, inclusive em salas posteriores.
+    fields = ticket.get("custom_fields")
+    if segment() == "PET" or not field or not isinstance(fields, dict):
+        return ""
+    value = fields.get(field)
+    return str(value).strip() if type(value) in (int, str) else ""
+
+
 def ticket_order_link(ticket, order, *, order_id_field=""):
     """A tag e a proximidade de datas não comprovam qual pedido gerou o ticket."""
-    fields = ticket.get("custom_fields")
-    raw_id = fields.get(order_id_field) if isinstance(fields, dict) else None
-    if isinstance(raw_id, (str, int)) and str(raw_id).strip():
+    raw_id = _ticket_order_id(ticket, order_id_field)
+    if raw_id:
         return (
             "CONFIRMADO_POR_ID"
-            if str(raw_id).strip() == order.get("pedido_id")
+            if raw_id == order.get("pedido_id")
             else "OUTRO_PEDIDO_NO_TICKET"
         )
     opened, ended = (
-        _datetime(ticket.get("aberto_em")),
-        _datetime(ticket.get("encerrado_em")),
+        aware_datetime(ticket.get("aberto_em")),
+        aware_datetime(ticket.get("encerrado_em")),
     )
     emitted = business_order_datetime(order.get("data_hora"))
     if opened and ended and emitted:
@@ -349,13 +320,7 @@ def reconcile_tickets(
     orders, items, rows, ticket_orders = {}, {}, [], {}
     for ticket in tickets:
         order, order_items = resolved_by_uuid.get(ticket["contact_uuid"], (None, []))
-        custom = ticket.get("custom_fields")
-        explicit_id = custom.get(order_id_field) if isinstance(custom, dict) else None
-        explicit_id = (
-            str(explicit_id).strip()
-            if isinstance(explicit_id, (int, str)) and not isinstance(explicit_id, bool)
-            else ""
-        )
+        explicit_id = _ticket_order_id(ticket, order_id_field)
         # An explicit historical ID can be verified only against the customer identified in this execution.
         if (
             explicit_id.isdigit()

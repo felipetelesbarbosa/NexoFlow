@@ -1,17 +1,21 @@
 """Instala o executor PET com duas filas, destinos privados e saída limitada às fontes."""
 import json
 import os
-from pathlib import Path
 import secrets
 import subprocess
+from pathlib import Path
+
 
 def cmd(*args,data=None):
     return subprocess.run(list(args),check=True,input=data,text=True,stdout=subprocess.PIPE).stdout.strip()
 def arquivo(p,txt):
-    if p.exists() and p.read_text()!=txt:raise RuntimeError("Configuração existente divergente: "+p.name)
-    if not p.exists():p.write_text(txt)
+    if p.exists() and p.read_text()!=txt:
+        raise RuntimeError("Configuração existente divergente: "+p.name)
+    if not p.exists():
+        p.write_text(txt)
 def token(p):
-    if not p.exists():p.write_text(secrets.token_urlsafe(36))
+    if not p.exists():
+        p.write_text(secrets.token_urlsafe(36))
     return p.read_text().strip()
 def sql(db,s):
     return cmd("docker","exec","-i","nexoflow-datastudio-piloto-postgres-1","sh","-c",
@@ -53,10 +57,12 @@ coredump_dir /tmp
               "restart":"unless-stopped","networks":{"fontes":{"ipv4_address":"10.249.212.2"},"internet":{}},
               "volumes":[str(proxy)+":/config/squid.conf:ro"],"tmpfs":["/tmp"],"logging":{"options":{"max-size":"2m","max-file":"2"}}}}
     for ambiente,tag,ip in (("homologacao","hml",3),("producao","prod",4)):
-        pasta=privado/tag;pasta.mkdir(exist_ok=True)
+        pasta=privado/tag
+        pasta.mkdir(exist_ok=True)
         papel="nf_pet_coleta_"+tag
         db="nexoflow_datastudio"+("_homologacao" if tag=="hml" else "")
-        senha=token(pasta/"senha");token(pasta/"orquestrador")
+        senha=token(pasta/"senha")
+        token(pasta/"orquestrador")
         arquivo(pasta/"dsn","postgresql://"+papel+":"+senha+"@nexoflow-datastudio-piloto-postgres-1:5432/"+db+"?options=-csearch_path%3Dpet_coleta%2Cpg_catalog")
         arquivo(pasta/"fontes.json",fontes)
         sql(db,f"""BEGIN;
@@ -76,10 +82,12 @@ COMMIT;""")
         volumes=[]
         for nome in ("dsn","orquestrador","fontes.json"):
             p=pasta/nome
-            os.chown(p,0,10001);p.chmod(0o440)
+            os.chown(p,0,10001)
+            p.chmod(0o440)
             volumes.append(str(p)+":/run/pet/"+nome+":ro")
         for nome in ("executor.py","leitura_diaria.py"):
-            p=base/nome;p.chmod(0o644)
+            p=base/nome
+            p.chmod(0o644)
             volumes.append(str(p)+":/pet/"+nome+":ro")
         services["pet-"+tag]={"image":cmd("docker","inspect","-f","{{.Config.Image}}","nf-farma-rotinas-prod-farma-rotinas-prod-1"),
             "restart":"unless-stopped","user":"10001:10001","read_only":True,"cap_drop":["ALL"],"security_opt":["no-new-privileges:true"],
@@ -93,9 +101,12 @@ COMMIT;""")
     banco="nexoflow-datastudio-piloto-postgres-1"
     rede_db="nexoflow-pets_postgres"
     atuais_db=json.loads(cmd("docker","inspect","-f","{{json .NetworkSettings.Networks}}",banco))
-    if rede_db not in atuais_db:cmd("docker","network","connect","--alias",banco,rede_db,banco)
+    if rede_db not in atuais_db:
+        cmd("docker","network","connect","--alias",banco,rede_db,banco)
     rede="nexoflow-pets_orquestracao"
     atuais=json.loads(cmd("docker","inspect","-f","{{json .NetworkSettings.Networks}}","nexoflow-n8n-1"))
-    if rede not in atuais:cmd("docker","network","connect",rede,"nexoflow-n8n-1")
+    if rede not in atuais:
+        cmd("docker","network","connect",rede,"nexoflow-n8n-1")
     print("Executores privados instalados")
-if __name__=="__main__":instalar()
+if __name__=="__main__":
+    instalar()

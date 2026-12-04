@@ -4,11 +4,12 @@ import csv
 import hashlib
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
+from pathlib import Path
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
+
 
 def fetch(url, token, **params):
     req=Request(url+"?"+urlencode(params),headers={"Authorization":"Bearer "+token})
@@ -82,12 +83,15 @@ CREATE TABLE IF NOT EXISTS pet_migracao.linhas(corte text REFERENCES pet_migraca
 CREATE TEMP TABLE fonte(livro text,aba text,posicao int,dados jsonb NOT NULL) ON COMMIT DROP;
 COPY fonte FROM STDIN WITH (FORMAT csv);""")
             import shutil
-            with tabela.open("rb") as fonte:shutil.copyfileobj(fonte,f)
+            with tabela.open("rb") as fonte:
+                shutil.copyfileobj(fonte,f)
             line(r"\.")
             line("CREATE TEMP TABLE manifesto(dados jsonb) ON COMMIT DROP;")
             line("COPY manifesto FROM STDIN WITH (FORMAT csv);")
             import io
-            s=io.StringIO();csv.writer(s).writerow([json.dumps(abas,ensure_ascii=False)]);f.write(s.getvalue().encode())
+            s=io.StringIO()
+            csv.writer(s).writerow([json.dumps(abas,ensure_ascii=False)])
+            f.write(s.getvalue().encode())
             line(r"\.")
             line("""INSERT INTO pet_migracao.cortes(corte,revisao,abas) SELECT :'corte',:'rev',dados FROM manifesto ON CONFLICT DO NOTHING;
 INSERT INTO pet_migracao.linhas SELECT :'corte',f.* FROM fonte f ON CONFLICT DO NOTHING;

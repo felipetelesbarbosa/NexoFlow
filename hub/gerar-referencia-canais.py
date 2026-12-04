@@ -3,8 +3,14 @@ import argparse
 import json
 from pathlib import Path
 
-from nexoflow_hub.delivery_channels import FARMA_PAGE, PAGE_BY_SEGMENT, PET_LINHAS, destination_kind, numero_brasileiro, message_channels
-
+from nexoflow_hub.delivery_channels import (
+    FARMA_PAGE,
+    PAGE_BY_SEGMENT,
+    PET_LINHAS,
+    destination_kind,
+    message_channels,
+    numero_brasileiro,
+)
 
 # Quatro criativos conferidos no catálogo de 03/12/2026. O destino de conjunto é
 # UNDEFINED; o URL do botão e a página autora fornecem a prova do destino de tráfego.

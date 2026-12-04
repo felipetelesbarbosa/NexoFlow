@@ -1,20 +1,27 @@
 """Reconstrói pedidos PET a partir da API. Persiste evidência por página e confirma a cobertura."""
 import argparse
+import json
+import sys
+import time
 from collections import deque
 from datetime import date, datetime
 from hashlib import sha256
-import json
 from math import ceil
-import sys
-import time
 from uuid import uuid4
 
 import psycopg
+from executor import AMBIENTE, API, ZONE, fonte, segredo, sessao
 from psycopg.types.json import Jsonb
 from requests import RequestException
 
-from executor import AMBIENTE, API, ZONE, fonte, segredo, sessao
-from order_history import HistoryQuery, empty_history_envelope, identity, normalize_order, page_envelope, preserve_item_positions
+from order_history import (
+    HistoryQuery,
+    empty_history_envelope,
+    identity,
+    normalize_order,
+    page_envelope,
+    preserve_item_positions,
+)
 
 
 class OrigemIndisponivel(Exception):
@@ -34,10 +41,13 @@ def consultar(sess, consulta, pagina):
         raise OrigemIndisponivel(0) from None
     if dados is None:
         raise OrigemIndisponivel(codigo)
-    linhas, total, _ = page_envelope(dados, consulta, pagina)
+    try:
+        linhas, total, _ = page_envelope(dados, consulta, pagina)
+    except (KeyError, TypeError, ValueError):
+        raise OrigemIndisponivel(0) from None
     esperado = min(consulta.limit, max(0, total - (pagina - 1) * consulta.limit))
     if len(linhas) != esperado:
-        raise ValueError("pagina_incompleta")
+        raise OrigemIndisponivel(0)
     return linhas, total
 
 
@@ -107,13 +117,21 @@ def conferir(inicio, fim, limite_segundos):
                 db.execute("INSERT INTO recibos VALUES ('historico-pagina',%s,%s)", (lote, Jsonb({"pedidos":novos})))
             ids.extend(novos)
         unicos = set(ids)
-        completo = not pendentes and not paginas and len(unicos) == len(ids) == total and ancora(sess,inicio,fim) == (primeiro,total)
+        completo = False
+        ancora_final = "pendente"
+        if not pendentes and not paginas and len(unicos) == len(ids) == total and time.monotonic() < prazo:
+            try:
+                completo = ancora(sess, inicio, fim) == (primeiro, total)
+                ancora_final = "confirmada" if completo else "origem_alterada"
+            except OrigemIndisponivel:
+                ancora_final = "origem_indisponivel"
         observados = db.execute("SELECT count(*) FROM pedidos WHERE dia BETWEEN %s AND %s", (inicio,fim)).fetchone()[0]
         estados = dict(db.execute("SELECT registro->>'state',count(*) FROM pedidos WHERE dia BETWEEN %s AND %s GROUP BY 1",(inicio,fim)).fetchall())
         resultado = dict(execucao=str(uuid4()), ambiente=AMBIENTE, inicio=inicio, fim=fim, total_api=total,
                          distintos_lidos=len(unicos), persistidos=observados, estados_oficiais=estados,
                          cobertura_completa=completo and observados==total, pendencias_http=len(pendentes),
-                         paginas_na_fila=len(paginas), leitura=datetime.now(ZONE).isoformat())
+                         paginas_na_fila=len(paginas), ancora_final=ancora_final,
+                         leitura=datetime.now(ZONE).isoformat())
         db.execute("INSERT INTO recibos VALUES ('historico',%s,%s)", (resultado["execucao"],Jsonb(resultado)))
         print(json.dumps(resultado,ensure_ascii=False), flush=True)
         return resultado
