@@ -201,6 +201,8 @@ def test_history_collection_and_publication_against_ready_cache(
         assert publication["error"] == "DS_JANELA_INCOMPLETA"
     else:
         assert collected["status"] == "extraida"
+        coverage = store.records("BI_Cobertura_Historica")
+        assert coverage and all(int(r["pendencias"]) == int(case != "inherited") for r in coverage)
         assert publication["preserved_descriptions"] == int(case == "inherited")
         assert publication["blocking_reasons"] == (
             {} if case == "inherited" else {expected_reason: 1}
