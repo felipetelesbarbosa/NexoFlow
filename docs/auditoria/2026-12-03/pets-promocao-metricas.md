@@ -38,3 +38,18 @@ NEXOFLOW_PERFIL=PET python app/delivery_spreadsheets.py --contatos "$ARQUIVO_CON
 ```
 
 O leitor relaciona os identificadores de contato entre Chats e Flows a partir dos endereços nativos do canal e separa vínculos ausentes ou ambíguos. Os campos de cadastro copiados para a sala podem conter um pedido anterior. A conciliação atribui à etiqueta o papel de selecionar candidatos. A receita, o CAC e o ROAS dependem da comprovação individual da compra e do vínculo com o anúncio.
+
+### Aberturas de conversa originadas de anúncios
+
+Use o diagnóstico abaixo no executor Pets autorizado de homologação. Ele lê a organização e os eventos do Weni Flows pela saída privada já usada pelo executor. Informe o UUID **da organização do Flows** previamente conferido para o Pets e o catálogo PET gerado por `hub/operacao/pets/conferir_catalogo.py`. O identificador do projeto Nexus/Insights tem outra finalidade. O catálogo precisa estar acessível para leitura no contêiner, com os IDs oficiais no campo `anuncio`.
+
+No checkout da candidata, este comando executa o arquivo pela entrada padrão. O executor disponibiliza o módulo `executor` e as referências privadas de leitura em `/pet` e `/run/pet`. Defina as variáveis de acordo com o contêiner e o período conferidos.
+
+```sh
+docker exec -i -w /pet "$CONTAINER_PETS_HML" python - \
+  --org-flows "$UUID_ORG_FLOWS_PETS" --catalogo "$CATALOGO_NO_CONTAINER" \
+  --inicio "$INICIO_COM_FUSO" --fim "$FIM_EXCLUSIVO_COM_FUSO" \
+  --aberturas-ate "$CORTE_ABERTURAS_COM_FUSO" < hub/operacao/pets/conferir_aberturas.py
+```
+
+A conferência consulta os cliques no intervalo selecionado e as aberturas até o segundo limite exclusivo, que pode avançar além do fim do recorte. Uma abertura posterior pode ser recuperada com nova leitura do mesmo período. Um clique conta uma vez quando o endereço de origem, o identificador de clique, a mensagem, o anúncio e a cronologia coincidem. Os identificadores individuais ficam apenas em memória. O retorno agrega cliques do catálogo, aberturas confirmadas, aberturas pendentes e conflitos. A falha de origem ou de paginação gera um motivo e código de saída 2, sem totais incompletos. A confirmação de uma compra usa a identidade do comprador, o pedido oficial e a janela comercial de 168 horas a partir da abertura.
