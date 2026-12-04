@@ -9,8 +9,6 @@ from pathlib import Path
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-import requests
-
 BELEM = ZoneInfo("America/Belem")
 FLOWS = "https://flows.weni.ai/api/v2/"
 ABERTURA = "conversion_conversation_started"
@@ -184,6 +182,8 @@ def conferir(ler, org_flows, anuncios, inicio, fim, *, aberturas_ate=None):
 
 
 def main():
+    import requests
+
     from executor import AMBIENTE, fonte, sessao
 
     parser = argparse.ArgumentParser(description=__doc__)
