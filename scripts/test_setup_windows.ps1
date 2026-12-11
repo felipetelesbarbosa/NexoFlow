@@ -100,6 +100,7 @@ function Assert-LegacyToolsRemoved {
     foreach ($relative in $legacyToolFiles) {
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $InstallDir $relative))) "Componente antigo ainda instalado: $relative"
     }
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'connectors'))) 'Conectores legados presentes após a instalação do Windows.'
 }
 
 function Assert-Installed {
@@ -135,7 +136,6 @@ function Assert-Installed {
     }
 
     Assert-True (Test-Path -LiteralPath (Join-Path $InstallDir "importacoes") -PathType Container) "A pasta importacoes não foi instalada."
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'connectors'))) 'Conectores legados presentes na instalação do Windows.'
 
     $nightLink = Join-Path ([Environment]::GetFolderPath("CommonDesktopDirectory")) "NexoFlow Noturno.lnk"
     Assert-True (Test-Path -LiteralPath $nightLink) "Atalho Noturno ausente."
