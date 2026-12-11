@@ -307,12 +307,7 @@ def test_export_still_rejects_revision_or_manifest_changes(
         export_sheets(store, tmp_path / "changed.sqlite", "FARMA", revision, exclusions)
 
 
-def test_export_cli_accepts_reordered_existing_manifest(
-    ready_sheets, tmp_path, monkeypatch
-):
-    import run_datastudio
-    from google_sheets import GoogleSheetsStore
-
+def test_archived_export_accepts_reordered_columns_in_memory(ready_sheets, tmp_path):
     store, revision, exclusions = ready_sheets
 
     def reverse(ws, _part):
@@ -320,34 +315,24 @@ def test_export_cli_accepts_reordered_existing_manifest(
         ws.values = [list(reversed(r + [""] * (n - len(r)))) for r in ws.values]
 
     alter_headers(store, reverse)
-    monkeypatch.setattr(
-        run_datastudio,
-        "load_private_settings",
-        lambda: SimpleNamespace(GOOGLE_SPREADSHEET_ID="dashboard"),
-    )
-    monkeypatch.setattr(GoogleSheetsStore, "open_native_readonly", lambda _id: store)
-    monkeypatch.setattr(store, "close", lambda: None)
-    proof = tmp_path / "exclusoes.json"
-    proof.write_text(json.dumps(exclusions))
-    original = proof.read_bytes()
-    assert (
-        run_datastudio.run(
-            [
-                "exportar-sheets",
-                "--origem-revisao",
-                revision,
-                "--exclusoes",
-                str(proof),
-                "--exportacao",
-                str(tmp_path / "corte.sqlite"),
-                "--saida",
-                str(tmp_path / "manifesto.json"),
-            ]
-        )
-        == 0
-    )
-    assert proof.read_bytes() == original
-    assert json.loads((tmp_path / "manifesto.json").read_text())["state"] == "READY"
+    original = json.dumps(exclusions)
+    manifest = export_sheets(store, tmp_path / "corte.sqlite", "FARMA", revision, exclusions)
+    assert json.dumps(exclusions) == original
+    assert manifest["state"] == "READY"
+
+
+def test_postgres_cli_refuses_to_export_google_sheets(monkeypatch):
+    import run_datastudio
+    from google_sheets import GoogleSheetsStore
+
+    def forbidden(*_args):
+        pytest.fail("O comando aposentado não pode consultar configuração nem Google Sheets.")
+
+    monkeypatch.setattr(run_datastudio, "load_private_settings", forbidden)
+    monkeypatch.setattr(GoogleSheetsStore, "open_native_readonly", forbidden)
+    with pytest.raises(SystemExit) as error:
+        run_datastudio.run(["exportar-sheets"])
+    assert error.value.code == 2
 
 
 def test_conflicting_keys_report_both_physical_rows_without_values(
