@@ -175,6 +175,40 @@ class ValidatedReleaseTests(unittest.TestCase):
                     validate_assets(root, "1.5.33")
                 self.assertEqual(contract.call_count, 1)
 
+    def test_postgres_release_checks_both_packages_without_frozen_sheets_contract(self):
+        for defect, error in (
+            (None, None),
+            ("connectors/datastudio_api/Code.js", "Google legado"),
+            ("credentials/google_credentials.json", "Google legado"),
+            ("different-module", "Módulo de publicação divergente"),
+        ):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                checks = []
+                for setup in (False, True):
+                    kind = "-Setup" if setup else ""
+                    path = root / f"NexoFlow{kind}-1.5.65.zip"
+                    prefix = "NexoFlow Setup/payload/" if setup else "NexoFlow/"
+                    with zipfile.ZipFile(path, "w") as archive:
+                        archive.writestr(prefix + "VERSION", "1.5.65")
+                        for module in (
+                            "meta_ads_client", "meta_ads_settings", "run_meta_ads",
+                            "ds_backend/client", "ds_backend/runtime", "google_sheets",
+                        ):
+                            content = "different" if setup and defect == "different-module" else ""
+                            archive.writestr(prefix + f"app/{module}.py", content)
+                        if setup and defect and "/" in defect:
+                            archive.writestr(prefix + defect, "")
+                    checks.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")
+                (root / "SHA256SUMS-1.5.65.txt").write_text("\n".join(checks), encoding="utf-8")
+                with patch("scripts.validate_release_run.subprocess.run") as legacy:
+                    if error:
+                        with self.assertRaisesRegex(ValueError, error):
+                            validate_assets(root, "1.5.65")
+                    else:
+                        validate_assets(root, "1.5.65")
+                    legacy.assert_not_called()
+
     def test_blocks_retired_programs_in_setup_or_project_and_missing_native_meta(self):
         import io
 
