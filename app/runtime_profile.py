@@ -41,31 +41,23 @@ def select_settings(settings):
                 'Configure PERFIS["PET"]; credenciais Farma não serão reutilizadas.'
             )
         overrides = profiles["PET"]
-        for key in (
-            ("WENI_API_TOKEN", "FARMALIDER_API_TOKEN", "DATASTUDIO_CREDENTIALS_FILE")
-            if overrides.get(
-                "ARMAZENAMENTO_BACKEND",
-                getattr(settings, "ARMAZENAMENTO_BACKEND", "sheets"),
-            )
-            == "postgres"
-            else ("WENI_API_TOKEN", "FARMALIDER_API_TOKEN", "GOOGLE_SPREADSHEET_ID")
-        ):
+        backend = overrides.get(
+            "ARMAZENAMENTO_BACKEND", getattr(settings, "ARMAZENAMENTO_BACKEND", "sheets")
+        )
+        required = ("WENI_API_TOKEN", "FARMALIDER_API_TOKEN")
+        exclusive = ("WENI_API_TOKEN",)
+        if backend == "postgres":
+            required += ("DATASTUDIO_CREDENTIALS_FILE",)
+            exclusive += ("DATASTUDIO_CREDENTIALS_FILE",)
+        for key in required:
             if not str(overrides.get(key) or "").strip():
                 raise ValueError("Configuração PET ausente: " + key)
         if any(
-            overrides.get(k) == profiles.get("FARMA", {}).get(k)
-            for k in (
-                ("WENI_API_TOKEN", "DATASTUDIO_CREDENTIALS_FILE")
-                if overrides.get(
-                    "ARMAZENAMENTO_BACKEND",
-                    getattr(settings, "ARMAZENAMENTO_BACKEND", "sheets"),
-                )
-                == "postgres"
-                else ("WENI_API_TOKEN", "GOOGLE_SPREADSHEET_ID")
-            )
+            overrides.get(key) == profiles.get("FARMA", {}).get(key)
+            for key in exclusive
         ):
             raise ValueError(
-                "Weni e Dashboard precisam ser exclusivos de cada segmento."
+                "As credenciais Weni e PostgreSQL precisam ser exclusivas de cada segmento."
             )
     if (
         not isinstance(overrides, dict)

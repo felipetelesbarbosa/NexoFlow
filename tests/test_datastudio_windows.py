@@ -224,6 +224,23 @@ class DatastudioWindowsTests(unittest.TestCase):
             google.open_native_readonly.assert_not_called()
             postgres.assert_not_called()
 
+    def test_legacy_pet_profile_never_requests_google_credentials(self):
+        from ds_backend.runtime import open_store
+
+        settings = SimpleNamespace(
+            PERFIS={
+                "PET": {
+                    "ARMAZENAMENTO_BACKEND": "sheets",
+                    "WENI_API_TOKEN": "synthetic-pet",
+                    "FARMALIDER_API_TOKEN": "synthetic-api",
+                },
+            }
+        )
+        with patch.dict(os.environ, {"NEXOFLOW_PERFIL": "PET"}):
+            selected = select_settings(settings)
+            with self.assertRaisesRegex(StorageError, "DS_GOOGLE_SHEETS_DESATIVADO"):
+                open_store(selected, None)
+
     def test_retired_store_entrypoints_stop_before_credentials_or_http(self):
         from google_sheets import GoogleSheetsStore
         from run_sheets_console import run

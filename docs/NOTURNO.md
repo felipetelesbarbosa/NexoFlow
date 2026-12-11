@@ -23,7 +23,9 @@ No **Agendador de Tarefas**, crie uma tarefa com o horário desejado:
 - Em instâncias simultâneas, selecione **Não iniciar uma nova instância**.
 - Se necessário, habilite **Ativar o computador para executar esta tarefa** e mantenha-o conectado à energia e à rede. O computador precisa estar ligado; essa opção pode despertá-lo da suspensão.
 
-A rotina não solicita privilégios administrativos. Ela pode executar sem sessão interativa se a conta usada pela tarefa tiver acesso à instalação, às credenciais, às planilhas e à rota de rede. Teste a tarefa manualmente com essa conta antes de deixá-la agendada.
+A rotina não solicita privilégios administrativos. Ela pode executar sem sessão interativa se a conta usada pela tarefa tiver acesso à instalação, às credenciais Weni e PostgreSQL, aos dados locais e à rota de rede. Teste a tarefa manualmente com essa conta antes de deixá-la agendada.
+
+Na atualização para a versão 1.5.65, revise o executável, os argumentos e a conta de cada tarefa existente. Use o mesmo `InstallDir` para a ação e o diretório inicial. Tarefas antigas de configuração ou migração de Sheets devem ser desabilitadas no Agendador. O Noturno registra `DS_GOOGLE_SHEETS_DESATIVADO` quando o perfil ainda usa o backend antigo. Configure e valide o PostgreSQL do mesmo segmento e ambiente antes de retomar.
 
 ## Conferir pela manhã
 
@@ -45,7 +47,7 @@ A revisão da Recompra é renovada uma vez se atravessar a mudança de dia. Outr
 
 Desde a 1.5.5, pode executar um Noturno FARMA e outro PET ao mesmo tempo no mesmo computador. Não execute outra carga do mesmo segmento enquanto seu Noturno estiver ativo. Os executáveis e a entrada BAT usam travas por segmento, além do bloqueio próprio da rotina. Instalação e desinstalação exigem os dois segmentos parados. Os atalhos individuais continuam solicitando revisão humana.
 
-Crie duas tarefas separadas no Agendador, uma com `--perfil FARMA` e outra com `--perfil PET`. Mantenha “Não iniciar uma nova instância” em cada tarefa. Versões anteriores ainda usam trava global; atualize a instalação inteira antes de tentar paralelismo. API, proxy e quotas Google continuam compartilhando capacidade e podem reduzir a velocidade quando as cargas coincidem. Não há garantia de ganho proporcional.
+Crie duas tarefas separadas no Agendador, uma com `--perfil FARMA` e outra com `--perfil PET`. Mantenha “Não iniciar uma nova instância” em cada tarefa. Versões anteriores ainda usam trava global; atualize a instalação inteira antes de tentar paralelismo. API, proxy e PostgreSQL continuam compartilhando capacidade e podem reduzir a velocidade quando as cargas coincidem. Não há garantia de ganho proporcional.
 
 Na 1.5.6, o check-up inspeciona o launcher Weni sem iniciar uma segunda carga. Os testes de desinstalação usam cópias temporárias com travas próprias; a manutenção real continua bloqueada enquanto houver carga FARMA ou PET.
 
