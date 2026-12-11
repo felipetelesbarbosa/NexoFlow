@@ -417,7 +417,8 @@ public static class NexoFlowSetupRootLock {
     Push-Location $InstallDir
     try {
         $env:PYTHONPATH = Join-Path $InstallDir 'app'
-        & (Join-Path $InstallDir '.venv\Scripts\python.exe') -m unittest tests.test_order_history tests.test_order_history_audit tests.test_history_request_contract tests.test_history_freight_warning tests.test_history_empty_windows tests.test_history_capacity tests.test_history_publication tests.test_history_sheets_transport tests.test_sheets_setup tests.test_sheets_origin_diagnostic tests.test_sheets_provisioning tests.test_network_memory tests.test_history_conference tests.test_history_publish_cli tests.test_history_attribution_boundary tests.test_datastudio_windows -q
+        # O contrato Apps Script continua testado no checkout. No Setup, apenas o módulo legado local está presente.
+        & (Join-Path $InstallDir '.venv\Scripts\python.exe') -m unittest tests.test_order_history tests.test_order_history_audit tests.test_history_request_contract tests.test_history_freight_warning tests.test_history_empty_windows tests.test_history_capacity tests.test_history_publication tests.test_history_sheets_transport tests.test_sheets_setup.StorageSetupTests tests.test_sheets_origin_diagnostic tests.test_sheets_provisioning tests.test_network_memory tests.test_history_conference tests.test_history_publish_cli tests.test_history_attribution_boundary tests.test_datastudio_windows -q
         if ($LASTEXITCODE -ne 0) { throw 'A regressão do histórico no pacote instalado falhou.' }
     } finally {
         Pop-Location
