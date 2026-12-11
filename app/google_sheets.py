@@ -118,8 +118,10 @@ class GoogleSheetsStore:
         *,
         validate_structure: bool = False,
     ):
+        from ds_backend.contract import reject_google_sheets
         from runtime_profile import segment
 
+        reject_google_sheets()
         if segment() == "PET":
             from project_paths import load_private_settings
 
@@ -173,8 +175,10 @@ class GoogleSheetsStore:
     @classmethod
     def open_native_readonly(cls, spreadsheet_id: str):
         """Abre fontes existentes da Meta sem inicializar/migrar abas legadas."""
+        from ds_backend.contract import reject_google_sheets
         from sheets_storage import configured_storage
 
+        reject_google_sheets()
         store = cls.__new__(cls)
         store.client = gspread.service_account(filename=str(GOOGLE_CREDENTIALS_FILE))
         store.client.set_timeout(

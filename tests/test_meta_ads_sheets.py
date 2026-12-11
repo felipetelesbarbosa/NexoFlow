@@ -553,6 +553,7 @@ class NativeMetaSheetsTests(unittest.TestCase):
             "Itens_Pedidos_FarmaLider", [{"pedido_id": "42"}], headers=["pedido_id"]
         )
         with (
+            patch("ds_backend.contract.reject_google_sheets"),
             patch("google_sheets.gspread.service_account", return_value=client),
             patch(
                 "sheets_storage.configured_storage",

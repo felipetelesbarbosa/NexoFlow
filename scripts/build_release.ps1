@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.5.64",
+    [string]$Version = "1.5.65",
     [string]$CertificateThumbprint = "",
     [switch]$RequireSignature
 )
@@ -86,6 +86,7 @@ function Copy-TrackedFiles {
             if (-not $relative) { continue }
             if ($relative -like "releases/*") { continue }
             if ($relative -like "hub/*") { continue }
+            if ($relative -like "connectors/*") { continue }
             if ($relative -like "prerequisites/*") { continue }
             if ($relative -like "native_launcher/prebuilt/*") { continue }
             if ($relative -like ".github/*") { continue }
@@ -339,11 +340,11 @@ foreach ($item in @(
 }
 
 
-foreach ($relative in @("VERSION", "app/versioning.py", "app/sheets_continuation.py", "app/sheets_partitions.py", "app/sheets_provisioning.py", "app/run_sheets_continuation.py", "app/run_sheets_console.py", "app/dedup_partitions.py", "comandos/configurar_continuacoes.bat", "connectors/continuacoes/Code.js", "connectors/continuacoes/Tables.js", "connectors/continuacoes/Schemas.js")) {
+foreach ($relative in @("VERSION", "app/versioning.py", "app/sheets_continuation.py", "app/sheets_partitions.py", "app/sheets_provisioning.py", "app/run_sheets_continuation.py", "app/run_sheets_console.py", "app/dedup_partitions.py", "comandos/configurar_continuacoes.bat")) {
     Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/$relative"
     Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/$relative"
 }
-foreach ($relative in @('app/bi_postgres_client.py', 'app/bi_postgres_contract.py', 'app/run_bi_postgres.py', 'integrations/bi_itens_publisher/Dockerfile', 'integrations/bi_itens_publisher/reader.py', 'connectors/bi_itens_api/Code.js', 'connectors/bi_itens_api/Schema.js')) {
+foreach ($relative in @('app/bi_postgres_client.py', 'app/bi_postgres_contract.py', 'app/run_bi_postgres.py', 'integrations/bi_itens_publisher/Dockerfile', 'integrations/bi_itens_publisher/reader.py')) {
     Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/$relative"
     Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/$relative"
 }
@@ -373,7 +374,7 @@ foreach ($command in @("limpar_cancelados_recompra.bat", "atualizar_recompra_pet
     Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/comandos/$command"
     Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/comandos/$command"
 }
-foreach ($relative in @("integrations/datastudio/weni_daily.py", "docs/CONVERSAS DIARIAS WENI.md", "app/ds_backend/registry.json", "app/ds_backend/cache_schema.json", "app/ds_backend/adapter.py", "app/run_datastudio.py", "integrations/datastudio/002_backend.sql", "connectors/datastudio_api/Code.js", "configuracao/datastudio/publicacao.example.json")) {
+foreach ($relative in @("integrations/datastudio/weni_daily.py", "docs/CONVERSAS DIARIAS WENI.md", "app/ds_backend/registry.json", "app/ds_backend/cache_schema.json", "app/ds_backend/adapter.py", "app/run_datastudio.py", "integrations/datastudio/002_backend.sql", "configuracao/datastudio/publicacao.example.json")) {
     Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/$relative"
     Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/$relative"
 }
@@ -418,7 +419,7 @@ Extraia todo o ZIP do Setup e execute **NexoFlow Setup.exe**. A distribuição i
 
 ## Primeira execução
 
-Siga a ordem: Weni completa → Planilha, se houver exports → Analytics completo → Recompra → Analytics incremental. Revise os relatórios e confirme as aplicações solicitadas. Depois atualize o Data Studio. Para a rotina sem confirmações, use o atalho **NexoFlow Noturno** (EXE ou entrada em script validada, conforme disponibilidade); confira o resultado em `logs/noturno/` (Farma) ou `logs/PET/noturno/` (Pets). A Recompra usa pedido_data: Farma D+25 e Pets D+30.
+Siga a ordem: Weni completa → Planilha, se houver exports → Analytics completo → Recompra → Analytics incremental. Revise os relatórios e confirme as aplicações solicitadas. Confira a revisão publicada no NexoFlow Métricas. Para a rotina sem confirmações, use o atalho **NexoFlow Noturno** (EXE ou entrada em script validada, conforme disponibilidade); confira o resultado em `logs/noturno/` (Farma) ou `logs/PET/noturno/` (Pets). A Recompra usa pedido_data: Farma D+25 e Pets D+30.
 
 A arquitetura por perfis permite incluir novos departamentos e segmentos mediante registro, configuração e validação das integrações e regras próprias. Os perfis disponíveis nesta versão são FARMA e PET.
 
@@ -440,7 +441,7 @@ A publicação é validada por testes no Windows, check-up e testes de instalaç
 
 Write-Host "==> Artefatos gerados"
 Get-ChildItem -LiteralPath $DistDir -File | Select-Object Name,Length
-# NexoFlow 1.5.64
+# NexoFlow 1.5.65
 
 Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/scripts/reconhecer_rede.ps1"
 Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/scripts/reconhecer_rede.ps1"

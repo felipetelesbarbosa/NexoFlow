@@ -577,13 +577,10 @@ def check_google_sheets_retry_if_configured() -> None:
         )
 
     diagnostico_text = read("app/diagnostico.py")
-    if "validate_structure=True" not in diagnostico_text:
-        fail(
-            "app/diagnostico.py deve forçar validação completa da estrutura "
-            "do Google Sheets."
-        )
+    if "Client.from_settings(secrets)" not in diagnostico_text:
+        fail("O diagnóstico deve conferir o contrato da API PostgreSQL do perfil.")
     else:
-        ok("Diagnóstico força validação completa da estrutura do Sheets.")
+        ok("Diagnóstico confere o contrato PostgreSQL do perfil.")
 
 
 def check_windows_lifecycle() -> None:

@@ -5,7 +5,7 @@
 - Windows x64.
 - Python 3.11 ou superior, 64 bits. O Setup oferece baixar o Python 3.14.8 x64 do site oficial, com SHA-256 conferido, se não encontrar um compatível. O instalador Python não acompanha os ZIPs.
 - Credenciais da Weni e da API FarmaLíder para o segmento usado.
-- Credencial do destino de publicação do perfil. Na operação FARMA com a VPS, use a credencial da API publicadora PostgreSQL. Perfis legados em modo Sheets usam a conta de serviço Google.
+- Credencial do destino de publicação do perfil. Use a credencial da API publicadora PostgreSQL da VPS em cada segmento e ambiente.
 
 ## Instalar
 
@@ -21,7 +21,6 @@ A página da release também oferece o projeto completo e os hashes dos pacotes.
 | --- | --- |
 | Weni e FarmaLíder | Use o [modelo de configuração](../configuracao/secrets_config.example.py) para criar `C:\NexoFlow\secrets_config.py`. Preencha as credenciais em `PERFIS["FARMA"]` ou `PERFIS["PET"]` conforme a organização usada. |
 | PostgreSQL na VPS | No perfil ativo, confira `ARMAZENAMENTO_BACKEND = "postgres"`, `DATASTUDIO_AMBIENTE` e `DATASTUDIO_CREDENTIALS_FILE`. Use a credencial privada da API publicadora para o mesmo perfil e ambiente. [Guia operacional](OPERACAO_WINDOWS_VPS.md) |
-| Google Sheets legado | No perfil em modo Sheets, configure `credentials/google_credentials.json`, os três IDs de Dashboard, Operação e Histórico e a permissão de edição da conta de serviço. [Configuração Google](GOOGLE%20SETUP.md) |
 | Proxy | Se necessário, siga o [guia de rede e proxy](README%20PROXY.md). |
 
 Cada marca tem sua própria organização Weni e seu próprio perfil. O exemplo do repositório conserva os valores legados e de homologação. Confira explicitamente o destino antes de usar a instalação comercial. [Segmentos e fluxos](SEGMENTOS%20E%20FLUXOS.md)
@@ -55,7 +54,7 @@ nexo diagnostico
 
 Para um perfil PostgreSQL, rode também `nexo armazenamento postgres diagnosticar` e confira segmento, ambiente e revisão ativa, conforme o [guia operacional](OPERACAO_WINDOWS_VPS.md#conferir-o-windows-antes-de-uma-carga).
 
-Depois, siga o [guia de operação](Documentacao%20NexoFlow.md): **Weni completa → Planilha, quando houver exports → Analytics completo → Recompra → Analytics incremental**. Revise os relatórios solicitados. Finalize atualizando os dados e os campos necessários no Data Studio.
+Depois, siga o [guia de operação](Documentacao%20NexoFlow.md): **Weni completa → Planilha, quando houver exports → Analytics completo → Recompra → Analytics incremental**. Revise os relatórios solicitados. Confira a revisão e o período publicados no NexoFlow Métricas.
 
 As cargas completas oferecem **100%** ou quatro partes de **25%**. Execute as partes em ordem, separadamente para Weni e Analytics. Não avance para a parte seguinte do Analytics se a anterior terminou parcial ou com erro.
 

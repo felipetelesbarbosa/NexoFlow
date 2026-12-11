@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 def run(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Atualiza as tabelas do Data Studio a partir do armazenamento do perfil."
+        description="Atualiza os indicadores do NexoFlow Métricas no PostgreSQL."
     )
     parser.add_argument("--inicio", help="Início do período ABC, AAAA-MM-DD")
     parser.add_argument("--fim", help="Fim do período ABC, AAAA-MM-DD")
@@ -40,7 +40,7 @@ def run(argv: list[str] | None = None) -> int:
 
     store = open_store(secrets, GoogleSheetsStore, purpose="bi")
     try:
-        logging.info("Data Studio: origem e destino das tabelas: %s.", POSTGRES_LABEL)
+        logging.info("NexoFlow Métricas: origem e destino das tabelas: %s.", POSTGRES_LABEL)
         _, base, _ = store.load_base_snapshot()
         orders, items = store.load_order_records(), store.load_order_item_records()
         tables = build_looker_tables(

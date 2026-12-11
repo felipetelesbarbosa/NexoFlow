@@ -305,7 +305,7 @@ def _print_commands() -> None:
     print("  nexo analytics --historico-inicio AAAA-MM-DD --historico-fim AAAA-MM-DD")
     print("  nexo analytics --percentual 25  Limita lotes do histórico nesta carga")
     print(
-        "  nexo looker --inicio AAAA-MM-DD --fim AAAA-MM-DD  Recalcula KPIs para o Data Studio"
+        "  nexo metricas --inicio AAAA-MM-DD --fim AAAA-MM-DD  Recalcula indicadores no PostgreSQL"
     )
     print(
         "  nexo analytics planilhas     Lê os XLSX e atualiza o armazenamento do perfil"
@@ -641,8 +641,9 @@ def build_parser() -> argparse.ArgumentParser:
     pg_bi.add_argument("operacao", choices=["status", "retomar", "arquivar-encerrada"])
 
     looker = sub.add_parser(
-        "looker",
-        help="recalcula os KPIs do Data Studio usando o histórico do armazenamento do perfil",
+        "metricas",
+        aliases=["looker"],
+        help="recalcula os indicadores do NexoFlow Métricas no PostgreSQL",
     )
     looker.add_argument("--inicio", help="Início do período, AAAA-MM-DD")
     looker.add_argument("--fim", help="Fim do período, AAAA-MM-DD")
@@ -812,7 +813,7 @@ def run(argv: list[str] | None = None) -> int:
             from run_bi_postgres import run as pg_run
 
             return pg_run([args.operacao])
-        if args.command == "looker":
+        if args.command in ("metricas", "looker"):
             from run_looker import run as looker_run
 
             arguments = []

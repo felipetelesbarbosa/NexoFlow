@@ -168,9 +168,9 @@ function Assert-Installed {
 
     Assert-True (Test-Path -LiteralPath $UninstallKey) "Registro de desinstalação não foi criado."
     $installedVersion = (Get-Content -Raw -LiteralPath (Join-Path $InstallDir "VERSION")).Trim()
-    Assert-True ($installedVersion -eq "1.5.64") "Versão instalada inesperada: $installedVersion"
+    Assert-True ($installedVersion -eq "1.5.65") "Versão instalada inesperada: $installedVersion"
     $displayVersion = (Get-ItemProperty -LiteralPath $UninstallKey -Name DisplayVersion -ErrorAction Stop).DisplayVersion
-    Assert-True ($displayVersion -eq "1.5.64") "DisplayVersion inesperada: $displayVersion"
+    Assert-True ($displayVersion -eq "1.5.65") "DisplayVersion inesperada: $displayVersion"
 }
 
 Remove-TestArtifacts
@@ -185,7 +185,7 @@ try {
     $importsPayload = Join-Path $SetupDir 'payload\importacoes'
     Assert-True (Test-Path -LiteralPath $importsPayload -PathType Container) 'Pasta importacoes ausente no ZIP do Setup.'
     Assert-True (@(Get-ChildItem -LiteralPath $importsPayload -Force -Recurse).Count -eq 0) 'O pacote deve conter importacoes vazia, sem exports.'
-    $projectZip = Join-Path (Split-Path -Parent $resolvedZip) 'NexoFlow-1.5.64.zip'
+    $projectZip = Join-Path (Split-Path -Parent $resolvedZip) 'NexoFlow-1.5.65.zip'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $projectArchive = [IO.Compression.ZipFile]::OpenRead($projectZip)
     try {
@@ -230,6 +230,7 @@ public static class NexoFlowPayloadTestLock {
     $secretText = @'
 WENI_API_TOKEN = "TOKEN_TESTE_WENI"
 GOOGLE_SPREADSHEET_ID = "PLANILHA_TESTE"
+ARMAZENAMENTO_BACKEND = "sheets"
 FARMALIDER_API_ENABLED = False
 FARMALIDER_API_TOKEN = ""
 FARMALIDER_USE_HML = False
@@ -282,6 +283,8 @@ public static class NexoFlowSetupRootLock {
         Invoke-Setup "Atualização com raiz, logs, credenciais e importações bloqueados para renomeação"
     } finally { $compatibleLock.Dispose(); $secretsLock.Dispose(); $importsLock.Dispose(); $credentialsLock.Dispose(); $logsLock.Dispose(); $rootLock.Dispose() }
     Assert-LegacyToolsRemoved
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'connectors'))) 'Conectores Apps Script presentes no Windows atualizado.'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $InstallDir 'secrets_config.py') -Raw) -match 'ARMAZENAMENTO_BACKEND = "sheets"') 'Setup alterou o destino sem validar credencial.'
     Assert-True ((Get-FileHash -LiteralPath $metaCredential).Hash -eq $metaCredentialHash) 'Preserve alterou a credencial Meta nativa.'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'main.py'))) 'Módulo antigo permaneceu na raiz.'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'executar_manual.bat'))) 'Comando antigo permaneceu na raiz.'
@@ -413,7 +416,7 @@ public static class NexoFlowSetupRootLock {
     Push-Location $InstallDir
     try {
         $env:PYTHONPATH = Join-Path $InstallDir 'app'
-        & (Join-Path $InstallDir '.venv\Scripts\python.exe') -m unittest tests.test_order_history tests.test_order_history_audit tests.test_history_request_contract tests.test_history_freight_warning tests.test_history_empty_windows tests.test_history_capacity tests.test_history_publication tests.test_history_sheets_transport tests.test_sheets_setup tests.test_sheets_origin_diagnostic tests.test_sheets_provisioning tests.test_network_memory tests.test_history_conference tests.test_history_publish_cli tests.test_history_attribution_boundary -q
+        & (Join-Path $InstallDir '.venv\Scripts\python.exe') -m unittest tests.test_order_history tests.test_order_history_audit tests.test_history_request_contract tests.test_history_freight_warning tests.test_history_empty_windows tests.test_history_capacity tests.test_history_publication tests.test_history_sheets_transport tests.test_sheets_setup tests.test_sheets_origin_diagnostic tests.test_sheets_provisioning tests.test_network_memory tests.test_history_conference tests.test_history_publish_cli tests.test_history_attribution_boundary tests.test_datastudio_windows -q
         if ($LASTEXITCODE -ne 0) { throw 'A regressão do histórico no pacote instalado falhou.' }
     } finally {
         Pop-Location
@@ -421,7 +424,7 @@ public static class NexoFlowSetupRootLock {
         else { $env:PYTHONPATH = $previousPythonPath }
     }
 
-    Write-Host "[OK] Smoke test do NexoFlow Setup 1.5.64 concluído."
+    Write-Host "[OK] Smoke test do NexoFlow Setup 1.5.65 concluído."
 }
 finally {
     if ($null -eq $previousTestNetworkMode) { Remove-Item Env:NEXOFLOW_NETWORK_MODE -ErrorAction SilentlyContinue }
@@ -432,4 +435,4 @@ finally {
     Remove-TestArtifacts
     Remove-Item -LiteralPath $TempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
-# NexoFlow 1.5.64
+# NexoFlow 1.5.65

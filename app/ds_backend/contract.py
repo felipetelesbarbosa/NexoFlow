@@ -35,6 +35,14 @@ def reject_google_sheets():
     raise StorageError(GOOGLE_SHEETS_RETIRED)
 
 
+def retired_google_host(hostname: str) -> bool:
+    host = hostname.lower().rstrip(".")
+    return any(
+        host == domain or host.endswith("." + domain)
+        for domain in ("google.com", "googleapis.com", "googleusercontent.com", "appspot.com", "gserviceaccount.com")
+    )
+
+
 def digest(value):
     return hashlib.sha256(
         json.dumps(
