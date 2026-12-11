@@ -148,13 +148,9 @@ def main():
         # reviewed snapshot after reading the current state; never repeat POST.
         weni = WeniClient(secrets.WENI_API_TOKEN, retry_mutations=False)
         if args.apply:
-            spreadsheet_id = str(getattr(secrets, "GOOGLE_SPREADSHEET_ID", ""))
-
             def store_factory():
                 from ds_backend.runtime import open_store
 
-                if not postgres_enabled(secrets) and not spreadsheet_id:
-                    raise RuntimeError("ID da planilha Google não configurado.")
                 store = open_store(secrets, GoogleSheetsStore, purpose="delivery")
                 logging.info("Delivery: armazenamento aberto: %s.", backend_label(postgres_enabled(secrets)))
                 return store
