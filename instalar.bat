@@ -121,7 +121,7 @@ echo.
 if not defined NEXOFLOW_INSTALLER (
     echo Próximos passos:
     echo 1. Verifique secrets_config.py
-    echo 2. Verifique credentials\google_credentials.json
+    echo 2. Verifique credentials\datastudio\SEGMENTO\AMBIENTE\publicacao.json
     echo 3. Execute comandos\check-up.bat
     echo 4. Execute comandos\testar_conexoes.bat
     echo.

@@ -1703,22 +1703,7 @@ def diagnose_state(state_path=STATE, audit_path=AUDIT):
     }
 
 
-def apply_review(
-    review,
-    weni,
-    farm,
-    *,
-    state_path=STATE,
-    now_fn=now_local,
-    audit_path=AUDIT,
-    purchase_checks_path=None,
-    pending_report_path=None,
-    read_structure=None,
-    resolve_checked_contact=None,
-):
-    """Somente snapshots revisados; conflito ou confirmação incerta bloqueia inclusão."""
-    read_structure = read_structure or inspect_structure
-    resolve_checked_contact = resolve_checked_contact or _resolve_checked_contact
+def _validate_apply_review(review, weni, state_path, audit_path, now_fn, read_structure):
     profile = profile_for(review.get("structure", {}).get("segment", "FARMA"))
     if profile.segment == "PET" and (
         Path(state_path) == Path("logs/recompra_state.json")
@@ -1744,6 +1729,28 @@ def apply_review(
         raise RuntimeError("Aplicação bloqueada: " + "; ".join(structure["errors"]))
     if structure != review["structure"]:
         raise RuntimeError("Campanha ou campos mudaram depois da revisão.")
+    return profile, reservas, structure, now
+
+
+def apply_review(
+    review,
+    weni,
+    farm,
+    *,
+    state_path=STATE,
+    now_fn=now_local,
+    audit_path=AUDIT,
+    purchase_checks_path=None,
+    pending_report_path=None,
+    read_structure=None,
+    resolve_checked_contact=None,
+):
+    """Somente snapshots revisados; conflito ou confirmação incerta bloqueia inclusão."""
+    read_structure = read_structure or inspect_structure
+    resolve_checked_contact = resolve_checked_contact or _resolve_checked_contact
+    profile, reservas, structure, now = _validate_apply_review(
+        review, weni, state_path, audit_path, now_fn, read_structure
+    )
     summary = Counter()
     write_metrics = RecompraWriteMetrics()
     started = monotonic()

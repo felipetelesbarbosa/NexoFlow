@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexoflow"
-version = "1.5.64"
+version = "1.5.65"
 description = "Sincronização de contatos e pedidos entre Weni, a API FarmaLíder e PostgreSQL nos segmentos FarmaLíder e Pets Líder."
 requires-python = ">=3.11"
 dynamic = ["dependencies", "optional-dependencies"]

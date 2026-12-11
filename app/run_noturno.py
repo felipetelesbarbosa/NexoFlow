@@ -265,7 +265,16 @@ def execute(root: Path = ROOT, *, runner=run_step, full: bool = False, reservas_
                 summary["reservas_farma_sha256"] = reservas.sha256
                 summary["contatos_reservados"] = len(reservas.contatos)
                 print(f"Reservas FARMA ativas: {len(reservas.contatos)} contatos; exclusões adiadas.", flush=True)
-            code = run_flow()
+            if runner is run_step and not postgres:
+                from ds_backend.contract import GOOGLE_SHEETS_RETIRED
+
+                summary["motivo"] = GOOGLE_SHEETS_RETIRED
+                print(
+                    f"[ERRO] {GOOGLE_SHEETS_RETIRED}. Configure o PostgreSQL deste perfil para retomar.",
+                    flush=True,
+                )
+            else:
+                code = run_flow()
     except KeyboardInterrupt:
         code = 130
         print("[AVISO] Execução interrompida; confira os relatórios antes de retomar.")

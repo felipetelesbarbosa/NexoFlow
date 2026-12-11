@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $AppName = 'NexoFlow'
-$AppVersion = '1.5.64'
+$AppVersion = '1.5.65'
 $Publisher = 'Grupo Lider'
 $InstallDir = 'C:\NexoFlow'
 $DataDir = 'C:\NexoFlow Data'
@@ -1576,7 +1576,7 @@ try {
         exit 2
     }
     if ($selectedMode -eq 'Clean') {
-        Write-Host '[INFO] Instalação limpa: configurações, credenciais Google, logs e estado serão reiniciados; importacoes e a credencial Meta (token/contas permitidas) serão preservados.'
+        Write-Host '[INFO] Instalação limpa: configurações, credenciais locais, logs e estado serão reiniciados; importacoes e a credencial Meta (token/contas permitidas) serão preservados.'
     } else {
         Write-Host '[INFO] Atualização mantendo configurações, credenciais, logs e estado local.'
     }
@@ -1742,7 +1742,6 @@ try {
     Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
 
     $hasSecrets = Test-Path -LiteralPath (Join-Path $InstallDir 'secrets_config.py') -PathType Leaf
-    $hasGoogle = Test-Path -LiteralPath (Join-Path $InstallDir 'credentials\google_credentials.json') -PathType Leaf
     Write-Host "`n[OK] $AppName instalado com sucesso." -ForegroundColor Green
     Write-Host "`n=== Resumo da instalação ===" -ForegroundColor Cyan
     Write-Host "[OK] Programa instalado em: $InstallDir"
@@ -1750,10 +1749,11 @@ try {
     Write-Host '[INFO] Analytics e Noturno consultam Meta Ads usando o token e as contas autorizadas do segmento.'
     Write-Host '[INFO] A publicação PostgreSQL usa credentials\datastudio\<segmento>\<ambiente>\publicacao.json.'
     Write-Host '[INFO] Preserve mantém configurações, credenciais, SQLite, journals e logs. O Setup não ativa PostgreSQL nem altera a VPS.'
+    Write-Host '[INFO] Painel oficial: NexoFlow Métricas na Central. Perfis legados devem ser configurados para PostgreSQL antes de executar.'
     Write-Host '[INFO] Integridade local aprovada não confirma acesso às APIs nem ao armazenamento.'
     Write-Host '[PRÓXIMO] Execute check-up.bat e testar_conexoes.bat no segmento desejado antes da carga.'
     Write-Host "[INFO] Log desta instalação: $SetupLogPath"
-    if ($hasSecrets -and $hasGoogle) {
+    if ($hasSecrets) {
         Show-Info "NexoFlow foi instalado/atualizado com sucesso.`n`nOs atalhos NexoFlow Analytics, NexoFlow Weni, NexoFlow Recompra, NexoFlow Terminal, NexoFlow Planilha e NexoFlow Noturno foram criados na Área de Trabalho.`n`nNexoFlow Weni executa check-up, teste de conexões, dry-run/auditoria obrigatória e somente depois permite aplicar as alterações."
     } else {
         Show-Info "NexoFlow foi instalado.`n`nOs atalhos NexoFlow Analytics, NexoFlow Weni, NexoFlow Recompra, NexoFlow Terminal, NexoFlow Planilha e NexoFlow Noturno foram criados na Área de Trabalho.`n`nAntes da primeira execução, configure:`n- secrets_config.py`n- credentials\datastudio\<segmento>\<ambiente>\publicacao.json (PostgreSQL)"
@@ -1805,4 +1805,4 @@ finally {
     if ($null -eq $previousNetworkMode) { Remove-Item Env:NEXOFLOW_NETWORK_MODE -ErrorAction SilentlyContinue }
     else { $env:NEXOFLOW_NETWORK_MODE = $previousNetworkMode }
 }
-# NexoFlow 1.5.64
+# NexoFlow 1.5.65

@@ -23,6 +23,7 @@ from bi_postgres_contract import (
     validate_payload,
 )
 from config import BASE_DIR, LOG_DIR
+from ds_backend.contract import retired_google_host
 from runtime_profile import segment
 
 
@@ -136,6 +137,7 @@ class Publisher:
         if (
             parsed.scheme != "https"
             or not parsed.hostname
+            or retired_google_host(parsed.hostname)
             or parsed.username
             or parsed.password
             or parsed.query

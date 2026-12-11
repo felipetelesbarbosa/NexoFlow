@@ -1,12 +1,17 @@
 """Contrato Windows executado por unittest nas quatro combinações do CI."""
 
+import json
 import os
 import unittest
 from copy import deepcopy
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
+
+import requests
 
 from ds_backend.adapter import PostgresStore
 from ds_backend.client import Client
@@ -17,6 +22,7 @@ from ds_backend.contract import (
     digest,
     normalize,
     record_key,
+    target,
 )
 from runtime_profile import select_settings
 
@@ -217,6 +223,106 @@ class DatastudioWindowsTests(unittest.TestCase):
             google.assert_not_called()
             google.open_native_readonly.assert_not_called()
             postgres.assert_not_called()
+
+    def test_legacy_pet_profile_never_requests_google_credentials(self):
+        from ds_backend.runtime import open_store
+
+        settings = SimpleNamespace(
+            PERFIS={
+                "PET": {
+                    "ARMAZENAMENTO_BACKEND": "sheets",
+                    "WENI_API_TOKEN": "synthetic-pet",
+                    "FARMALIDER_API_TOKEN": "synthetic-api",
+                },
+            }
+        )
+        with patch.dict(os.environ, {"NEXOFLOW_PERFIL": "PET"}):
+            selected = select_settings(settings)
+            with self.assertRaisesRegex(StorageError, "DS_GOOGLE_SHEETS_DESATIVADO"):
+                open_store(selected, None)
+
+    def test_retired_store_entrypoints_stop_before_credentials_or_http(self):
+        from google_sheets import GoogleSheetsStore
+        from run_sheets_console import run
+
+        with (
+            patch("google_sheets.GOOGLE_CREDENTIALS_FILE") as credentials,
+            patch("google_sheets.gspread.service_account") as service_account,
+            patch.object(requests.Session, "request") as transport,
+        ):
+            for entry in (
+                lambda: GoogleSheetsStore("old"),
+                lambda: GoogleSheetsStore.open_native_readonly("old"),
+                lambda: run(["configurar"]),
+            ):
+                with self.assertRaisesRegex(StorageError, "DS_GOOGLE_SHEETS_DESATIVADO"):
+                    entry()
+            credentials.exists.assert_not_called()
+            service_account.assert_not_called()
+            transport.assert_not_called()
+
+    def test_profile_publication_transport_and_failures(self):
+        from ds_backend.runtime import open_store
+
+        for profile in ("FARMA", "PET"):
+            for environment in ("homologacao", "producao"):
+                with (
+                    self.subTest(profile=profile, environment=environment),
+                    TemporaryDirectory() as directory,
+                    patch.dict(os.environ, {"NEXOFLOW_PERFIL": profile}),
+                    patch.object(requests.Session, "request") as transport,
+                ):
+                    path = Path(directory) / "publicacao.json"
+                    conf = {
+                        "endpoint": "https://datastudio.test.invalid",
+                        "api_token": "synthetic",
+                        "access_client_id": "synthetic",
+                        "access_client_secret": "synthetic",
+                        "segment": profile,
+                        "environment": environment,
+                        "protocol": "nexoflow_datastudio_1",
+                    }
+                    settings = SimpleNamespace(
+                        ARMAZENAMENTO_BACKEND="postgres",
+                        DATASTUDIO_AMBIENTE=environment,
+                        DATASTUDIO_CREDENTIALS_FILE=path,
+                    )
+                    path.write_text(json.dumps(conf), encoding="utf-8")
+                    transport.return_value.status_code = 200
+                    transport.return_value.json.return_value = {
+                        "segment": profile,
+                        "environment": environment,
+                        "protocol": conf["protocol"],
+                        "target": target(environment, profile),
+                        "schema_hash": SCHEMA_HASH,
+                    }
+                    client = Client.from_settings(settings)
+                    client.close()
+                    self.assertEqual(transport.call_count, 1)
+                    transport.side_effect = requests.ConnectionError("synthetic")
+                    with self.assertRaises(StorageError):
+                        open_store(settings, None)
+                    self.assertEqual(len(transport.call_args_list), 2)
+                    for call in transport.call_args_list:
+                        self.assertEqual(call.args[1], conf["endpoint"] + "/v1/destino")
+                        self.assertFalse(call.kwargs["allow_redirects"])
+
+                    transport.reset_mock()
+                    for url in (
+                        "https://docs.google.com",
+                        "https://sheets.googleapis.com",
+                        "https://lookerstudio.google.com",
+                        "https://script.google.com",
+                        "https://script.googleusercontent.com",
+                    ):
+                        path.write_text(json.dumps({**conf, "endpoint": url}))
+                        with self.assertRaisesRegex(StorageError, "DS_ENDPOINT_INVALIDO"):
+                            Client.from_settings(settings)
+                    other_env = "producao" if environment == "homologacao" else "homologacao"
+                    path.write_text(json.dumps({**conf, "environment": other_env}))
+                    with self.assertRaisesRegex(StorageError, "DS_PERFIL_DIVERGENTE"):
+                        Client.from_settings(settings)
+                    transport.assert_not_called()
 
     def test_invalid_history_input_does_not_open_postgres_or_query_sources(self):
         import run_order_history

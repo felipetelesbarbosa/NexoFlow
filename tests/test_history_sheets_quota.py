@@ -520,7 +520,7 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual(len(server.calls), before + 1)
 
     def test_review_contract_files_remain_identical_to_public_29(self):
-        # São os dez blobs LF da release c3da63d; impedir alteração acidental de
+        # São os nove blobs LF da release c3da63d; impedir alteração acidental de
         # assinatura que prenderia a revisão comercial já parcialmente aplicada.
         hashes = {
             "history_publication.py": "da01cbc3986cf6b4539dda8e7ceec8fd0888b34dfa04489567f7f1528a29d20e",
@@ -532,7 +532,6 @@ class QuotaTests(unittest.TestCase):
             "order_history_sheets.py": "60bf5fa1e887aecf812553b0312c7d785022852ac7c01b2d2b51793d00f8f014",
             "sheets_partitions.py": "b28ad57b991f6cfbd6c5bd913f8b39815b8151983521826a4d15037d9f8b24ed",
             "sheets_provisioning.py": "8a4a54193aa7355b432b19f211889036c1860f9a85cfd157ad173bff399b9945",
-            "google_sheets.py": "834d30901ac0b0bff67b5ed746003e22a228099b38959e4fc31727311ccd9316",
         }
         root = Path(__file__).resolve().parents[1] / "app"
         for name, expected in hashes.items():

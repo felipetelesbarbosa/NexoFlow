@@ -18,6 +18,7 @@ from ds_backend.contract import (
     digest,
     identifier,
     normalize,
+    retired_google_host,
     target,
 )
 
@@ -48,7 +49,7 @@ def replay_revision_request(call, path, data):
 
 
 def backend_label(postgres: bool) -> str:
-    return POSTGRES_LABEL if postgres else "Google Sheets"
+    return POSTGRES_LABEL if postgres else "PostgreSQL não configurado"
 
 
 def enabled(settings):
@@ -75,12 +76,17 @@ class Client:
             "segment",
             "protocol",
         }
-        if set(config) != required or config["protocol"] != PROTOCOL:
+        if not isinstance(config, dict) or set(config) != required or config["protocol"] != PROTOCOL:
             raise StorageError("DS_CONFIGURACAO_INVALIDA")
+        if any(
+            not isinstance(config[k], str) or not config[k].strip() for k in required
+        ):
+            raise StorageError("DS_CREDENCIAL_INCOMPLETA")
         endpoint = urlsplit(config["endpoint"])
         if (
             endpoint.scheme != "https"
             or not endpoint.hostname
+            or retired_google_host(endpoint.hostname)
             or endpoint.username
             or endpoint.password
             or endpoint.query
@@ -88,10 +94,6 @@ class Client:
             or endpoint.path not in ("", "/")
         ):
             raise StorageError("DS_ENDPOINT_INVALIDO")
-        if any(
-            not isinstance(config[k], str) or not config[k].strip() for k in required
-        ):
-            raise StorageError("DS_CREDENCIAL_INCOMPLETA")
         self.expected_target = target(config["environment"], config["segment"])
         self.config = config.copy()
         self.session = session or requests.Session()
@@ -121,6 +123,8 @@ class Client:
             config = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             raise StorageError("DS_ARQUIVO_PRIVADO_INVALIDO") from None
+        if not isinstance(config, dict):
+            raise StorageError("DS_ARQUIVO_PRIVADO_INVALIDO")
         if config.get("segment") != segment() or config.get("environment") != getattr(
             settings, "DATASTUDIO_AMBIENTE", "homologacao"
         ):

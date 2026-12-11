@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="generator" content="pandoc" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
-  <title>NexoFlow 1.5.64 - Documentação</title>
+  <title>NexoFlow 1.5.65 - Documentação</title>
   <style>
     html {
       color: #1a1a1a;
@@ -170,14 +170,14 @@
 </head>
 <body>
 <header id="title-block-header">
-<h1 class="title">NexoFlow 1.5.64 - Documentação</h1>
+<h1 class="title">NexoFlow 1.5.65 - Documentação</h1>
 </header>
 <h1 id="nexoflow-1530--guia-de-operação">NexoFlow 1.5.30 — Guia de
 operação</h1>
 <p>O NexoFlow integra Weni e a API FarmaLíder para <strong>FarmaLíder e
 Pets Líder</strong>, mantendo dados separados por perfil. O objetivo é
-manter contatos e pedidos atualizados e alimentar o Google Sheets e os
-painéis do Data Studio.</p>
+manter contatos e pedidos atualizados e publicar no PostgreSQL privado
+da VPS para o NexoFlow Métricas.</p>
 <p>O NexoFlow identifica pedidos registrados na API
 <strong>independentemente de terem sido feitos por conversa na Weni,
 ligação telefônica ou outro atendimento externo</strong>. A rotina Weni
@@ -256,16 +256,16 @@ Consulte o <a href="DIAGNOSTICO%20ACESSOS%20HISTORICO.md">diagnóstico e
 a retomada</a>.</p>
 <h2 id="antes-de-começar">Antes de começar</h2>
 <p>Instale pelo <a
-href="https://github.com/felipetelesbarbosa/NexoFlow/releases/tag/v1.5.30">Setup
-oficial</a>, configure suas próprias credenciais e compartilhe as
-planilhas com a conta de serviço Google. O diretório padrão é
-<code>C:\NexoFlow</code>. Confira os requisitos e os campos necessários
-no <a href="README%20INSTALACAO.md">guia de instalação</a>.</p>
+href="https://github.com/felipetelesbarbosa/NexoFlow/releases/latest">Setup
+oficial</a>, configure suas próprias credenciais Weni e da API
+publicadora PostgreSQL. O diretório padrão é <code>C:\NexoFlow</code>.
+Confira os requisitos e os campos necessários no <a
+href="README%20INSTALACAO.md">guia de instalação</a>.</p>
 <p>Abra o mesmo aplicativo e escolha <strong>FarmaLíder</strong> ou
-<strong>Pets Líder</strong> antes da carga. Configure tokens Weni e três
-destinos Sheets em cada perfil. A credencial Google pode ser
-compartilhada. Veja <a href="SEGMENTOS%20E%20FLUXOS.md">configuração dos
-segmentos e fluxos</a>.</p>
+<strong>Pets Líder</strong> antes da carga. Configure tokens Weni e a
+credencial PostgreSQL específica de cada perfil e ambiente. Veja <a
+href="SEGMENTOS%20E%20FLUXOS.md">configuração dos segmentos e
+fluxos</a>.</p>
 <p>Abra <strong>NexoFlow Terminal</strong> no perfil desejado e
 execute:</p>
 <pre class="text"><code>nexo diagnostico</code></pre>
@@ -289,8 +289,8 @@ Evite executar cargas simultâneas que gravem na mesma base.</p>
 <tr class="even">
 <td>2</td>
 <td><strong>Planilha, se houver exports:</strong> opção <strong>[1]
-Atualizar Weni</strong>, depois <strong>[2] Atualizar Analytics e Google
-Sheets</strong>; revise cada destino.</td>
+Atualizar Weni</strong>, depois <strong>[2] Atualizar Analytics no
+PostgreSQL</strong>; revise cada destino.</td>
 </tr>
 <tr class="odd">
 <td>3</td>
@@ -306,7 +306,7 @@ confirme depois de conferir as pendências.</td>
 <tr class="odd">
 <td>5</td>
 <td><strong>Analytics:</strong> sincronização incremental; em seguida,
-atualize o Data Studio.</td>
+confira a revisão no NexoFlow Métricas.</td>
 </tr>
 </tbody>
 </table>
@@ -328,7 +328,7 @@ pedidos e grupos.</li>
 campanha Farma D+25 ou Pets D+30.</li>
 <li>Execute <strong>NexoFlow Analytics</strong> para refletir as
 alterações no Sheets.</li>
-<li>Atualize os dados do painel no Data Studio.</li>
+<li>Confira os dados publicados no NexoFlow Métricas.</li>
 </ol>
 <p>A atualização da Recompra após a Weni pode ser habilitada na
 configuração; confira o resultado antes de executá-la novamente. Os <a
@@ -340,7 +340,7 @@ href="README.md">guias dos aplicativos</a> detalham suas opções.</p>
 <pre class="text"><code>Conversas_Delivery.xlsx
 Contatos_Delivery.xlsx</code></pre>
 <p>Abra <strong>NexoFlow Planilha</strong>. A opção 1 atualiza a Weni; a
-opção 2 atualiza Analytics e Google Sheets. Cada destino tem relatório e
+opção 2 atualiza Analytics no PostgreSQL. Cada destino tem relatório e
 confirmação próprios. Veja <a href="README%20DELIVERY.md">Planilha e
 Delivery</a>.</p>
 <h2 id="revisão-progresso-e-pendências">Revisão, progresso e
@@ -385,33 +385,22 @@ validações.</p>
 (Farma) ou D+0 e D+30 (Pets), bloqueando recusas de marketing. O envio
 ocorre no D+25/D+30 pela campanha Weni, usando <code>pedido_data</code>
 nos dois eventos. Veja <a href="README%20RECOMPRA.md">Recompra</a>.</p>
-<h2 id="google-sheets-e-data-studio">Google Sheets e Data Studio</h2>
-<p>O Analytics alimenta as planilhas; o Data Studio lê as fontes
-conectadas a elas. Atualizar o Sheets não cria nem configura os gráficos
-automaticamente.</p>
-<p>A configuração pode separar <strong>Operação</strong>,
-<strong>Histórico</strong> e <strong>Dashboard</strong> em três
-arquivos. As abas <code>BI_*</code> ficam no arquivo de dashboard;
-confira os destinos no <a href="planilhas_separadas.md">guia de
-divisão</a>.</p>
-<p>Depois de uma atualização, confira a data da última carga, atualize
-os dados do painel e, se houver novas colunas, os campos das fontes.
-Cada segmento tem seu próprio arquivo Dashboard. Para usar o mesmo
-desenho no Pets, duplique o relatório e substitua todas as fontes pelas
-abas <code>BI_*</code> Pets correspondentes.</p>
-<p>A Weni propõe criar clientes ausentes com pedido/identidade
-validados, sem presumir consentimentos ou grupos. Pedidos completos
-observados são guardados localmente e entregues pelo Analytics ao Sheets
-por ID. Preserve os logs ao atualizar.</p>
-<p>O histórico cobre os pedidos capturados nas coletas; a API de último
-pedido não comprova todas as compras antigas. As fórmulas, fontes e
-limites dos indicadores estão no <a href="DATA%20STUDIO.md">guia do Data
-Studio</a>.</p>
+<h2 id="publicação-e-conferência-no-nexoflow-métricas">Publicação e
+conferência no NexoFlow Métricas</h2>
+<p>O Analytics publica no PostgreSQL privado da VPS. Use o NexoFlow
+Métricas na Central para conferir segmento, ambiente, revisão e corte.
+Os pedidos completos observados são preservados localmente e conciliados
+por ID na publicação. Preserve os logs e o histórico ao atualizar.</p>
+<p>Uma configuração antiga de Sheets exige a ativação explícita da
+credencial PostgreSQL correta. Rode
+<code>nexo armazenamento postgres diagnosticar</code> antes de retomar,
+e confira o último recibo se houver falha ou resposta incerta. <a
+href="https://central.nexoflowhub.com.br/">Central do NexoFlow</a></p>
 <h2 id="expansão-por-perfis">Expansão por perfis</h2>
 <p>O NexoFlow já tem arquitetura organizada por perfis para inclusão de
 novos departamentos e segmentos. A habilitação inclui registrar o novo
 perfil nos seletores e configurar organização Weni, credenciais, API
-autorizada, destinos Sheets, campos, fluxos e regras próprias, com
+autorizada, destino PostgreSQL, campos, fluxos e regras próprias, com
 validação antes de ativar. Os perfis operacionais disponíveis nesta
 versão são <strong>FARMA</strong> e <strong>PET</strong>.</p>
 <h2 id="terminal-e-referências">Terminal e referências</h2>
@@ -464,4 +453,4 @@ href="COTAS%20SHEETS%20HISTORICO%201.5.30.md">diagnóstico e os comandos
 de retomada</a>.</p>
 </body>
 </html>
-<!-- NexoFlow documentation: source-sha256=a3926526ba9de28bfbca1bde6d5d66ffa593f7dbbd1a89d665d24db835d9a4bb content-sha256=356d0be71cb702173ac4b281d1621af618311861b3ceb3b5340927dee00fcea0 -->
+<!-- NexoFlow documentation: source-sha256=11facd5865124a45140875498aff7c8b9b2936733a9d7a22366a4b53f4560af0 content-sha256=4ae9f7228064288a418a12594066a1b261897642fe91ec519ba8b5bc9e47383f -->

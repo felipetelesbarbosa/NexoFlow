@@ -47,12 +47,32 @@ class NoturnoTests(unittest.TestCase):
                 factory.return_value.close.assert_called_once()
 
     def test_relatorio_identifica_o_armazenamento_selecionado(self):
-        for postgres, name in ((True, "PostgreSQL da VPS"), (False, "Google Sheets")):
+        for postgres, name in ((True, "PostgreSQL da VPS"), (False, "PostgreSQL não configurado")):
             with self.subTest(postgres=postgres), tempfile.TemporaryDirectory() as temp:
                 with patch("ds_backend.client.configured", return_value=postgres):
                     code, _, report = self.run_flow(Path(temp))
                 self.assertEqual(code, 0)
                 self.assertEqual(report["armazenamento_configurado"], name)
+
+    def test_invocacao_instalada_bloqueia_backend_legado_sem_iniciar_etapas(self):
+        for profile in ("FARMA", "PET"):
+            for full in (False, True):
+                with (
+                    self.subTest(profile=profile, full=full),
+                    tempfile.TemporaryDirectory() as temp,
+                    patch.dict(os.environ, {"NEXOFLOW_PERFIL": profile}),
+                    patch("ds_backend.client.configured", return_value=False),
+                    patch("proxy_config.configure_proxy"),
+                    patch("subprocess.Popen") as subprocess_runner,
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    root = Path(temp)
+                    self.assertEqual(nightly.execute(root, full=full), 1)
+                    report = next(root.glob("logs/**/noturno/*/resultado.json"))
+                    payload = json.loads(report.read_text(encoding="utf-8"))
+                    self.assertEqual(payload["motivo"], "DS_GOOGLE_SHEETS_DESATIVADO")
+                    self.assertEqual(payload["etapas"], [])
+                    subprocess_runner.assert_not_called()
 
     def test_sequence_uses_its_own_reviews_and_never_forces_full_load(self):
         with tempfile.TemporaryDirectory() as temp:

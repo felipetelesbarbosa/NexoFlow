@@ -141,7 +141,7 @@ class AnalyticsResultSummaryTests(unittest.TestCase):
         return code, "\n".join(captured.output), controls, sheets
 
     def test_etapas_e_resumo_identificam_o_destino_do_perfil(self):
-        for postgres, label in ((False, "Google Sheets"), (True, "PostgreSQL da VPS")):
+        for postgres, label in ((False, "PostgreSQL não configurado"), (True, "PostgreSQL da VPS")):
             with self.subTest(label=label):
                 code, output, _, _ = self.run_pipeline(postgres=postgres)
                 self.assertEqual(code, 0, output)
@@ -188,7 +188,7 @@ class AnalyticsResultSummaryTests(unittest.TestCase):
         self.assertIn("Pedidos gravados: novos=3; atualizados=1", output)
         self.assertIn("Itens gravados: novos=5; atualizados=2", output)
         self.assertIn("Checkpoint principal: avançado", output)
-        self.assertIn("Meta Ads: estrutura pendente em Google Sheets", output)
+        self.assertIn("Meta Ads: estrutura pendente em PostgreSQL não configurado", output)
         self.assertIn("cursor próprio", output)
         self.assertNotIn("0 erro(s) em consulta", output)
         self.assertNotIn("marco incremental anterior foi mantido", output)

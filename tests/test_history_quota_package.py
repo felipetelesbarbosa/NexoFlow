@@ -5,7 +5,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from scripts.check_history_quota_contract import MODULES, PACKAGED_SIGNATURE, verify
+from scripts.check_history_quota_contract import MODULES, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,10 +53,11 @@ class PackageContractTests(unittest.TestCase):
                     with self.assertWarns(UserWarning):
                         archive.writestr(prefix + "app/" + name, body)
 
-    def test_official_bytes_project_and_setup_are_accepted(self):
+    def test_legacy_quota_verifier_rejects_current_postgres_packages(self):
         for prefix in ("NexoFlow/", "NexoFlow Setup/payload/"):
             self.package(prefix=prefix)
-            self.assertEqual(verify(self.path, prefix), PACKAGED_SIGNATURE)
+            with self.assertRaisesRegex(ValueError, "Contrato da revisão mudou"):
+                verify(self.path, prefix)
 
     def test_equivalent_lf_is_not_enough_for_installed_windows_receipt(self):
         self.package(eol=b"\n")

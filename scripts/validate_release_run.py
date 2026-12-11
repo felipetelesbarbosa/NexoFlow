@@ -122,6 +122,13 @@ def validate_assets(directory, version):
         checks[name] = digest.lower()
     if checks.keys() != expected:
         raise ValueError("Os dois pacotes precisam estar presentes.")
+    postgres_only = tuple(map(int, version.split("."))) >= (1, 5, 65)
+    publication_modules = (
+        "app/ds_backend/client.py",
+        "app/ds_backend/runtime.py",
+        "app/google_sheets.py",
+    )
+    publication_hashes = {}
     for name, digest in checks.items():
         with (directory / name).open("rb") as handle:
             if hashlib.file_digest(handle, "sha256").hexdigest() != digest:
@@ -135,20 +142,29 @@ def validate_assets(directory, version):
             if archive.read(prefix + "VERSION").decode().strip() != version:
                 raise ValueError("Versão do pacote divergente.")
             validate_meta_payload(archive, prefix)
-    subprocess.run(
-        [
-            sys.executable,
-            "scripts/check_history_quota_contract.py",
-            "--assets-dir",
-            str(directory),
-            "--version",
-            version,
-        ],
-        check=True,
-    )
-    print(
-        "[OK] Hashes, CRC, versão e contrato histórico dos mesmos pacotes conferidos."
-    )
+            if postgres_only:
+                for entry in archive.namelist():
+                    path = PurePosixPath(entry.replace("\\", "/").casefold())
+                    if "connectors" in path.parts or path.name == "google_credentials.json":
+                        raise ValueError("Componente Google legado presente no pacote.")
+                for module in publication_modules:
+                    contents = archive.read(prefix + module)
+                    fingerprint = hashlib.sha256(contents).hexdigest()
+                    if publication_hashes.setdefault(module, fingerprint) != fingerprint:
+                        raise ValueError("Módulo de publicação divergente entre os pacotes.")
+    if not postgres_only:
+        subprocess.run(
+            [
+                sys.executable,
+                "scripts/check_history_quota_contract.py",
+                "--assets-dir",
+                str(directory),
+                "--version",
+                version,
+            ],
+            check=True,
+        )
+    print("[OK] Hashes, CRC, versão e conteúdo dos dois pacotes conferidos.")
 
 
 def main():

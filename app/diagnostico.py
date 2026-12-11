@@ -90,7 +90,7 @@ def main() -> int:
             )
         else:
             warn(
-                "Token da FarmaLíder não preenchido. Weni/Google funcionarão, "
+                "Token da FarmaLíder não preenchido. As rotinas Weni poderão operar, "
                 "mas sem validação de CPF/pedido."
             )
     else:
