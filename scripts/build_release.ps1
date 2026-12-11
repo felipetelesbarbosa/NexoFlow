@@ -425,7 +425,7 @@ A arquitetura por perfis permite incluir novos departamentos e segmentos mediant
 
 ## Nesta atualização
 
-O Analytics FARMA recupera conversas confirmadas na consulta direta ao anúncio quando a Meta omite impressões. Impressões, CTR e CPM ficam indisponíveis nesses dias. A recuperação também vale quando o Analytics roda pelo Noturno.
+FarmaLíder e Pets Líder publicam somente no PostgreSQL privado da VPS. Confira os resultados no NexoFlow Métricas. Se a instalação ainda estiver configurada para Sheets, ative a credencial PostgreSQL do perfil antes de retomar. Os atalhos de Planilha continuam aceitando os XLSX locais da Weni.
 
 Instale em Preserve e confira nexo versao. O Setup conserva configurações, credenciais, SQLite, logs, checkpoints e journals. Os ZIPs não incluem instalador Python nem dados comerciais. Não substitua módulos avulsos. A publicação do software não comprova recuperação ou homologação comercial e não executa cargas.
 
