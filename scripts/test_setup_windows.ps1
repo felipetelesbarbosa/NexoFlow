@@ -85,6 +85,7 @@ function Invoke-Setup {
 $legacyToolFiles = @(
     'scripts\instalar_codex_cli.ps1',
     'scripts\instalar_meta_ads_mcp.ps1',
+    'connectors\continuacoes\Code.js',
     'connectors\meta_ads_mcp\server.py',
     'connectors\meta_ads_mcp\.venv\pyvenv.cfg'
 )
@@ -109,7 +110,7 @@ function Assert-Installed {
         "app/run_noturno_console.py",
         "app/sheets_partitions.py", "app/sheets_continuation.py",
         "app/sheets_provisioning.py", "app/run_sheets_console.py",
-        "comandos/configurar_continuacoes.bat", "connectors/continuacoes/Code.js",
+        "comandos/configurar_continuacoes.bat",
         "comandos/executar_noturno.bat",
         "assets\NexoFlow_Noturno.ico",
         "app\run_noturno.py",
@@ -134,6 +135,7 @@ function Assert-Installed {
     }
 
     Assert-True (Test-Path -LiteralPath (Join-Path $InstallDir "importacoes") -PathType Container) "A pasta importacoes não foi instalada."
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'connectors'))) 'Conectores legados presentes na instalação do Windows.'
 
     $nightLink = Join-Path ([Environment]::GetFolderPath("CommonDesktopDirectory")) "NexoFlow Noturno.lnk"
     Assert-True (Test-Path -LiteralPath $nightLink) "Atalho Noturno ausente."
@@ -283,7 +285,6 @@ public static class NexoFlowSetupRootLock {
         Invoke-Setup "Atualização com raiz, logs, credenciais e importações bloqueados para renomeação"
     } finally { $compatibleLock.Dispose(); $secretsLock.Dispose(); $importsLock.Dispose(); $credentialsLock.Dispose(); $logsLock.Dispose(); $rootLock.Dispose() }
     Assert-LegacyToolsRemoved
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'connectors'))) 'Conectores Apps Script presentes no Windows atualizado.'
     Assert-True ((Get-Content -LiteralPath (Join-Path $InstallDir 'secrets_config.py') -Raw) -match 'ARMAZENAMENTO_BACKEND = "sheets"') 'Setup alterou o destino sem validar credencial.'
     Assert-True ((Get-FileHash -LiteralPath $metaCredential).Hash -eq $metaCredentialHash) 'Preserve alterou a credencial Meta nativa.'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'main.py'))) 'Módulo antigo permaneceu na raiz.'
