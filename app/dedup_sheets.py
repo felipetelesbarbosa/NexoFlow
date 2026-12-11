@@ -261,6 +261,9 @@ class DedupSheets:
     continuity: RolloverManager | None = None
 
     def __init__(self, hub_id: str):
+        from ds_backend.contract import reject_google_sheets
+
+        reject_google_sheets()
         self.continuity = None
         self.client = gspread.service_account(
             filename=str(GOOGLE_CREDENTIALS_FILE), http_client=DedupHTTPClient

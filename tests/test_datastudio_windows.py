@@ -179,13 +179,15 @@ class DatastudioWindowsTests(unittest.TestCase):
             original = 'WENI_API_TOKEN = "synthetic-secret-retained"\nPERFIS = {"PET": {"WENI_API_TOKEN": "synthetic-pet"}}\nraise RuntimeError("não executar configuração ao editar")\n'
             path.write_bytes(original.replace("\n", "\r\n").encode("utf-8"))
             original_bytes = path.read_bytes()
-            result = configure(
-                path,
-                "FARMA",
-                "homologacao",
-                "credentials/datastudio/FARMA/homologacao/publicacao.json",
-            )
-            self.assertFalse(result["activated"])
+            with patch("ds_backend.client.Client") as client:
+                client.return_value.info = {"version": 1, "pending": False}
+                client.return_value.call.return_value = {"document": {}}
+                (path.parent / "private.json").write_text(
+                    '{"segment":"FARMA","environment":"homologacao"}', encoding="utf-8"
+                )
+                result = configure(path, "FARMA", "homologacao", "private.json", activate=True)
+                client.return_value.close.assert_called_once()
+            self.assertTrue(result["activated"])
             text = path.read_text(encoding="utf-8-sig")
             self.assertIn("synthetic-secret-retained", text)
             self.assertIn('"PET": {"WENI_API_TOKEN": "synthetic-pet"}', text)
@@ -197,6 +199,24 @@ class DatastudioWindowsTests(unittest.TestCase):
             )
             with self.assertRaises(StorageError):
                 configure(path, "FARMA", "producao", "private.json", backend="postgres")
+
+    def test_sheets_configuration_and_store_are_rejected_before_any_network(self):
+        from ds_backend.configuration import configure
+        from ds_backend.contract import GOOGLE_SHEETS_RETIRED
+        from ds_backend.runtime import open_store
+
+        with (
+            patch("google_sheets.GoogleSheetsStore") as google,
+            patch("ds_backend.client.Client.from_settings") as postgres,
+        ):
+            for readonly in (False, True):
+                with self.assertRaisesRegex(StorageError, GOOGLE_SHEETS_RETIRED):
+                    open_store(SimpleNamespace(ARMAZENAMENTO_BACKEND="sheets"), google, readonly=readonly)
+            with self.assertRaisesRegex(StorageError, GOOGLE_SHEETS_RETIRED):
+                configure("does-not-exist.py", "FARMA", "producao", "private.json", backend="sheets")
+            google.assert_not_called()
+            google.open_native_readonly.assert_not_called()
+            postgres.assert_not_called()
 
     def test_invalid_history_input_does_not_open_postgres_or_query_sources(self):
         import run_order_history

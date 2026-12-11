@@ -27,6 +27,14 @@ class StorageError(ValueError):
     """Código sanitizado; nunca contém resposta/linha/URL externa."""
 
 
+GOOGLE_SHEETS_RETIRED = "DS_GOOGLE_SHEETS_DESATIVADO"
+
+
+def reject_google_sheets():
+    """Impede a abertura de credenciais e conexões com planilhas do legado."""
+    raise StorageError(GOOGLE_SHEETS_RETIRED)
+
+
 def digest(value):
     return hashlib.sha256(
         json.dumps(

@@ -450,6 +450,7 @@ class QuotaTests(unittest.TestCase):
             return real_gate(path, **kwargs, now=self.clock.now, sleep=self.clock.sleep)
 
         with (
+            patch("ds_backend.contract.reject_google_sheets"),
             patch("gspread.service_account", return_value=client),
             patch("project_paths.ROOT", Path(self.tmp.name)),
             patch("history_sheets_quota.QuotaGate", side_effect=gate),

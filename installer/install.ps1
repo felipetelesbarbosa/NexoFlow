@@ -1748,7 +1748,7 @@ try {
     Write-Host "[OK] Programa instalado em: $InstallDir"
     Write-Host "[INFO] Modo aplicado: $selectedMode. FARMA e PET usam a mesma instalação, com configurações separadas."
     Write-Host '[INFO] Analytics e Noturno consultam Meta Ads usando o token e as contas autorizadas do segmento.'
-    Write-Host '[INFO] Credencial Google Sheets é exigida apenas no backend Sheets; PostgreSQL usa credentials\datastudio\<segmento>\<ambiente>\publicacao.json.'
+    Write-Host '[INFO] A publicação PostgreSQL usa credentials\datastudio\<segmento>\<ambiente>\publicacao.json.'
     Write-Host '[INFO] Preserve mantém configurações, credenciais, SQLite, journals e logs. O Setup não ativa PostgreSQL nem altera a VPS.'
     Write-Host '[INFO] Integridade local aprovada não confirma acesso às APIs nem ao armazenamento.'
     Write-Host '[PRÓXIMO] Execute check-up.bat e testar_conexoes.bat no segmento desejado antes da carga.'
@@ -1756,7 +1756,7 @@ try {
     if ($hasSecrets -and $hasGoogle) {
         Show-Info "NexoFlow foi instalado/atualizado com sucesso.`n`nOs atalhos NexoFlow Analytics, NexoFlow Weni, NexoFlow Recompra, NexoFlow Terminal, NexoFlow Planilha e NexoFlow Noturno foram criados na Área de Trabalho.`n`nNexoFlow Weni executa check-up, teste de conexões, dry-run/auditoria obrigatória e somente depois permite aplicar as alterações."
     } else {
-        Show-Info "NexoFlow foi instalado.`n`nOs atalhos NexoFlow Analytics, NexoFlow Weni, NexoFlow Recompra, NexoFlow Terminal, NexoFlow Planilha e NexoFlow Noturno foram criados na Área de Trabalho.`n`nAntes da primeira execução, configure:`n- secrets_config.py`n- credentials\google_credentials.json (backend Sheets) ou credentials\datastudio\<segmento>\<ambiente>\publicacao.json (backend PostgreSQL)"
+        Show-Info "NexoFlow foi instalado.`n`nOs atalhos NexoFlow Analytics, NexoFlow Weni, NexoFlow Recompra, NexoFlow Terminal, NexoFlow Planilha e NexoFlow Noturno foram criados na Área de Trabalho.`n`nAntes da primeira execução, configure:`n- secrets_config.py`n- credentials\datastudio\<segmento>\<ambiente>\publicacao.json (PostgreSQL)"
     }
     try { Stop-Transcript | Out-Null } catch { }
     exit 0

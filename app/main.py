@@ -281,7 +281,6 @@ def _apply_request_metrics(
 
 def validate_configuration() -> None:
     weni_token = str(getattr(secrets, "WENI_API_TOKEN", "")).strip()
-    spreadsheet_id = str(getattr(secrets, "GOOGLE_SPREADSHEET_ID", "")).strip()
 
     if not weni_token or weni_token == TOKEN_PLACEHOLDER:
         raise RuntimeError(
@@ -289,12 +288,10 @@ def validate_configuration() -> None:
         )
     from ds_backend.client import enabled as postgres_enabled
 
-    if not postgres_enabled(secrets) and (
-        not spreadsheet_id or spreadsheet_id == SHEET_PLACEHOLDER
-    ):
-        raise RuntimeError(
-            "Cole o ID da planilha Google em secrets_config.py antes de executar."
-        )
+    if not postgres_enabled(secrets):
+        from ds_backend.contract import reject_google_sheets
+
+        reject_google_sheets()
 
 
 def load_farmalider_settings() -> FarmaliderSettings:

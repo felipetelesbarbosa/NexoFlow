@@ -1,4 +1,4 @@
-"""Seleção explícita por perfil, preservando o transporte Sheets legado."""
+"""Armazenamento PostgreSQL isolado por perfil."""
 
 from __future__ import annotations
 
@@ -18,12 +18,9 @@ class WeniCompletion(IntEnum):
 def open_store(settings, google_factory, *, purpose="analytics", readonly=False):
     global CURRENT_STORE
     if not enabled(settings):
-        identifier = str(getattr(settings, "GOOGLE_SPREADSHEET_ID", "") or "").strip()
-        return (
-            google_factory.open_native_readonly(identifier)
-            if readonly
-            else google_factory(identifier)
-        )
+        from ds_backend.contract import reject_google_sheets
+
+        reject_google_sheets()
     from ds_backend.adapter import PostgresStore
 
     client = Client.from_settings(settings)

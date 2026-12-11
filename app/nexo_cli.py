@@ -684,7 +684,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     storage = sub.add_parser(
-        "armazenamento", help="continuações de planilhas e fontes Data Studio"
+        "armazenamento", help="configuração e diagnóstico do PostgreSQL da VPS"
     )
     storage.add_argument("storage_args", nargs=argparse.REMAINDER)
 
@@ -867,20 +867,13 @@ def run(argv: list[str] | None = None) -> int:
                 from run_datastudio import run as postgres_run
 
                 return postgres_run(args.storage_args[1:])
-            from ds_backend.client import enabled as postgres_enabled
-            from project_paths import load_private_settings
+            if args.storage_args == ["status"]:
+                from run_datastudio import run as postgres_run
 
-            if postgres_enabled(load_private_settings()):
-                if args.storage_args == ["status"]:
-                    from run_datastudio import run as postgres_run
-
-                    return postgres_run(["diagnosticar"])
-                raise ValueError(
-                    "Backend PostgreSQL: use nexo armazenamento postgres --help. Nenhum fallback para Sheets."
-                )
-            from run_sheets_continuation import run as storage_run
-
-            return storage_run(args.storage_args)
+                return postgres_run(["diagnosticar"])
+            raise ValueError(
+                "Google Sheets desativado. Use nexo armazenamento postgres --help."
+            )
         if args.command == "logs":
             path = _log_path(args.tipo)
             if args.seguir:

@@ -1,6 +1,6 @@
 # NexoFlow 1.5.64
 
-O **NexoFlow Windows** integra Weni e a API FarmaLíder nos segmentos FarmaLíder e Pets Líder. O Analytics prepara os dados para o Data Studio e publica no **PostgreSQL privado da VPS** quando esse destino está ativado no perfil. O Looker Studio lê as revisões confirmadas pela API leitora via conector Apps Script.
+O **NexoFlow Windows** integra Weni e a API FarmaLíder nos segmentos FarmaLíder e Pets Líder. O **NexoFlow Métricas** consulta os dados dos dois segmentos no **PostgreSQL privado da VPS**. Os relatórios operacionais do Looker Studio foram descontinuados em 10/12/2026.
 
 O NexoFlow identifica pedidos registrados na API **independentemente de terem sido feitos por conversa na Weni, ligação telefônica ou outro atendimento externo**. A rotina Weni faz a correspondência com os contatos e retroalimenta a base com os dados disponíveis, propondo criar os cadastros ausentes com identidade e pedido validados. Nos aplicativos individuais, a aplicação segue a revisão solicitada; no Noturno, ela é automática. O canal específico da compra só é informado quando há evidência: estar na API não prova que o pedido veio da Weni ou de uma ligação.
 
@@ -8,7 +8,7 @@ O NexoFlow identifica pedidos registrados na API **independentemente de terem si
 
 A partir da 1.5.48, o NexoFlow encontra o XLSX de Salas da Weni em Downloads ou em `importacoes` e lê as datas dos atendimentos. O Analytics e o Noturno FARMA também podem usar a API Weni Flows quando o arquivo está indisponível. Atualize o Windows escolhendo **Atualizar mantendo dados**. [Release oficial](https://github.com/felipetelesbarbosa/NexoFlow/releases/tag/v1.5.64) · [Configuração da atribuição comercial](docs/META%20ADS%20NATIVO.md#m%C3%A9tricas-da-p%C3%A1gina-an%C3%BAncios-em-produ%C3%A7%C3%A3o)
 
-O publicador e o leitor PostgreSQL do Data Studio FARMA estão implantados na VPS comercial. Consulte o guia operacional para conferir a versão do Windows, a revisão READY ativa e a fonte efetiva de cada página do Looker. [Contrato Meta e Weni](docs/DESTINOS%20META%20WENI.md)
+O publicador e o leitor PostgreSQL FARMA estão implantados na VPS. Consulte o guia operacional para conferir a versão do Windows e a revisão READY ativa. [Contrato Meta e Weni](docs/DESTINOS%20META%20WENI.md)
 
 ## Onde encontrar cada informação
 
@@ -21,9 +21,7 @@ O publicador e o leitor PostgreSQL do Data Studio FARMA estão implantados na VP
 
 ## Operação com PostgreSQL na VPS
 
-Consulte o [estado operacional e roteiro Windows → VPS → Looker](docs/OPERACAO_WINDOWS_VPS.md) antes de alterar perfil, instalar uma versão ou trocar uma fonte. A publicação Windows e a leitura do Looker têm credenciais e destinos próprios. A carga no PostgreSQL, a ativação por perfil e a troca das fontes do relatório são etapas independentes. O modo Sheets permanece disponível para instalações legadas e reversão explícita. Veja o [contrato de armazenamento](docs/MIGRACAO%20WINDOWS%20POSTGRESQL%20DATA%20STUDIO.md) e o [mapa PostgreSQL](docs/ESTRUTURA%20POSTGRESQL%20DATA%20STUDIO.md).
-
-O [inventário real e roteiro do relatório FARMA](docs/ROTEIRO%20INVENTARIO%20FARMA%20POSTGRESQL.md) preservam as 37 fontes e cinco mesclagens; registram os aliases ainda sem substituição direta e a conferência de TOTAL/MES/ANO, anúncios e moeda. Não confundir disponibilidade do armazenamento com migração das fontes do painel.
+Configure a credencial privada do publicador para o segmento e ambiente corretos. Google Sheets está desativado como fonte, publicação e contingência. A importação de XLSX local permanece disponível para os exports da Weni. Consulte o [contrato PostgreSQL](docs/MIGRACAO%20WINDOWS%20POSTGRESQL%20DATA%20STUDIO.md) e a [Central](https://central.nexoflowhub.com.br/).
 
 ## Referência do piloto BI_Itens FARMA
 
@@ -48,16 +46,16 @@ Em 03/12/2026, os recibos da FarmaLíder registram Anúncios e Métricas em prod
 
 1. Baixe e extraia todo o ZIP do instalador. Execute **NexoFlow Setup.exe**.
 2. Configure suas credenciais em `C:\NexoFlow\secrets_config.py` usando [o modelo](configuracao/secrets_config.example.py).
-3. Para a VPS, configure a credencial privada da API publicadora do perfil e do ambiente conforme o [guia operacional](docs/OPERACAO_WINDOWS_VPS.md). Para instalações que mantêm o modo Sheets, siga a [configuração Google](docs/GOOGLE%20SETUP.md).
+3. Para a VPS, configure a credencial privada da API publicadora do perfil e do ambiente conforme o [guia operacional](docs/OPERACAO_WINDOWS_VPS.md).
 4. Abra **NexoFlow Terminal** e execute `nexo diagnostico` antes das cargas.
 
 Requer Windows x64 e Python 3.11 ou superior, 64 bits. O Setup reutiliza o Python compatível existente e oferece download oficial com SHA-256 quando necessário. Veja [instalação e primeira configuração](docs/README%20INSTALACAO.md).
 
 ## Escolher o segmento
 
-Abra o mesmo executável Weni, Analytics, Recompra, Planilha ou Noturno e escolha **[1] FarmaLíder** ou **[2] Pets Líder**. No Noturno, depois escolha incremental ou completa. O Terminal também permite selecionar a marca. Ambos executam a mesma sequência de conexão, auditoria e aplicação; credenciais, planilhas, revisões e estado permanecem separados. Para agendamentos, use `--perfil FARMA` ou `--perfil PET`; o Noturno também aceita `--incremental` ou `--full`.
+Abra o mesmo executável Weni, Analytics, Recompra, Planilha ou Noturno e escolha **[1] FarmaLíder** ou **[2] Pets Líder**. No Noturno, depois escolha incremental ou completa. O Terminal também permite selecionar a marca. Ambos executam a mesma sequência de conexão, auditoria e aplicação; credenciais, revisões e estado permanecem separados. Para agendamentos, use `--perfil FARMA` ou `--perfil PET`; o Noturno também aceita `--incremental` ou `--full`.
 
-Preencha `PERFIS["FARMA"]` e `PERFIS["PET"]` no arquivo local. Cada perfil tem seu próprio destino de publicação. Para a operação FARMA na VPS, siga o [checklist PostgreSQL](docs/OPERACAO_WINDOWS_VPS.md#conferir-o-windows-antes-de-uma-carga). No modo Sheets legado, configure os três IDs (Dashboard, Operação e Histórico) e confira o mapa `NexoFlow_Arquivos` de cada Dashboard. O NexoFlow recusa destinos Pets divergentes e token de outra organização. [Guia dos segmentos e fluxos](docs/SEGMENTOS%20E%20FLUXOS.md)
+Preencha `PERFIS["FARMA"]` e `PERFIS["PET"]` no arquivo local. Cada perfil tem seu próprio destino de publicação. Para a operação FARMA na VPS, siga o [checklist PostgreSQL](docs/OPERACAO_WINDOWS_VPS.md#conferir-o-windows-antes-de-uma-carga). O NexoFlow recusa destinos Pets divergentes e token de outra organização. [Guia dos segmentos e fluxos](docs/SEGMENTOS%20E%20FLUXOS.md)
 
 Pets usa `logs/PET/`, `importacoes/PET/`, `compra_recente` e `opt_in_marketing` com Sim/Não. Não exige maioridade. A Recompra usa **pedido_data D+30**; FarmaLíder usa **pedido_data D+25**. O filtro humano permanece exclusivo da FarmaLíder; pedidos Pets exigem segmento PET comprovado pela listagem ou pela consulta individual por CPF.
 
@@ -75,7 +73,7 @@ Execute nesta ordem, revisando e confirmando os relatórios solicitados:
 2. **Planilha, quando houver exports:** siga o menu do importador e confira o perfil e o destino do Analytics antes de aplicar.
 3. **Analytics:** carga completa em `comandos/executar_carga_completa.bat`.
 4. **Recompra:** gere a revisão, confira as pendências e confirme a aplicação.
-5. **Analytics:** sincronização incremental; depois atualize os dados no Data Studio.
+5. **Analytics:** sincronização incremental; depois confira os dados no NexoFlow Métricas.
 
 Para percorrer essa sequência com os exports, coloque `Conversas_Delivery.xlsx` e `Contatos_Delivery.xlsx` em `importacoes/` (Farma) ou `importacoes/PET/` (Pets) e execute `comandos/atualizar_tudo.bat`. As confirmações continuam sendo solicitadas durante o fluxo.
 
@@ -90,12 +88,8 @@ Na rotina diária, use os atalhos Weni, Recompra e Analytics conforme necessári
 - O histórico é acumulado nas coletas dos dois segmentos, inclusive pedidos de clientes ainda ausentes na Weni. Pedidos observados ficam guardados localmente até a entrega idempotente ao destino configurado. O último pedido da API não comprova todas as compras anteriores nem compras intermediárias não observadas.
 - A rotina Weni propõe criar clientes da API com pedido validado e identidade única, preenchendo nome, telefone e campos disponíveis. Sem telefone, o cadastro pode ficar sem canal de contato. CPF inválido sem vínculo independente, conflito cadastral e resposta incerta ficam pendentes; não são criados consentimentos nem inclusões em grupos.
 - A Weni mantém o pedido mais recente. O histórico de pedidos distintos alimenta o dashboard pelo destino do perfil. Um pedido vindo da API não comprova que foi feito pelo WhatsApp ou pela Weni.
-- Na operação FARMA com a VPS, o Windows publica os dados de operação, histórico e dashboard pela API privada. O Looker Studio lê as fontes migradas pelo conector Apps Script. Os perfis em modo legado podem usar [três arquivos do Sheets](docs/planilhas_separadas.md).
+- A publicação Windows usa a API privada do PostgreSQL no perfil configurado.
 - Nos atalhos individuais, revise as propostas de Weni, Planilha e Recompra antes de aplicar. Carga parcial exige conferir o log e as pendências antes de prosseguir.
-
-## Capacidade das planilhas no modo legado
-
-As continuações automáticas no Meu Drive exigem autorização Google local. O Data Studio precisa do conector privado e de uma troca inicial de fontes para somar as partes. Veja [configuração e limites](docs/CONTINUACOES.md); a instalação não muda o dashboard automaticamente.
 
 ## Versões e atualizações
 

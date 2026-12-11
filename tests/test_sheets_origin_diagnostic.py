@@ -4,11 +4,10 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from gspread.exceptions import APIError
 from requests import Response, Timeout
@@ -207,47 +206,30 @@ class OriginTests(unittest.TestCase):
             self.assertNotIn("SECRET_TOKEN_SYNTHETIC", json.dumps(report))
             self.assertTrue(all(b.writes == 0 for b in books.values()))
 
-    def test_cli_readonly_has_no_oauth_no_setup_no_lease_and_returns_pending(self):
-        for allowed in (True, False):
-            client = Mock()
-            with (
-                patch("proxy_config.configure_proxy"),
-                patch("gspread.service_account", return_value=client) as auth,
-                patch(
-                    "run_sheets_continuation.diagnose_origins",
-                    return_value={"origens_compativeis": allowed},
-                ),
-                patch("run_sheets_continuation.StorageSetup") as setup,
-                patch("sheets_provisioning.authorize_user") as oauth,
-                redirect_stdout(io.StringIO()),
-            ):
-                self.assertEqual(run(["diagnosticar-origens"]), 0 if allowed else 3)
-            self.assertTrue(
-                all(
-                    scope.endswith("readonly")
-                    for scope in auth.call_args.kwargs["scopes"]
-                )
-            )
-            oauth.assert_not_called()
-            setup.assert_not_called()
-            client.http_client.session.close.assert_called_once()
+    def test_legacy_cli_is_blocked_before_any_google_authentication(self):
+        from ds_backend.contract import GOOGLE_SHEETS_RETIRED, StorageError
 
-    def test_terminal_routes_the_diagnostic_to_the_real_parser(self):
+        with (
+            patch("gspread.service_account") as auth,
+            patch("sheets_provisioning.authorize_user") as oauth,
+        ):
+            for operation in ("configurar", "diagnosticar-origens"):
+                with self.assertRaisesRegex(StorageError, GOOGLE_SHEETS_RETIRED):
+                    run([operation])
+            auth.assert_not_called()
+            oauth.assert_not_called()
+
+    def test_terminal_reports_retirement_without_opening_the_legacy_command(self):
         import nexo_cli
 
-        client = Mock()
         with (
-            patch("proxy_config.configure_proxy"),
-            patch("gspread.service_account", return_value=client),
-            patch(
-                "run_sheets_continuation.diagnose_origins",
-                return_value={"origens_compativeis": True},
-            ) as read,
+            patch("run_sheets_continuation.run") as read,
             patch("sys.argv", ["nexo", "armazenamento", "diagnosticar-origens"]),
-            redirect_stdout(io.StringIO()),
+            patch("sys.stderr", new_callable=io.StringIO) as error,
         ):
-            self.assertEqual(nexo_cli.main(), 0)
-        read.assert_called_once()
+            self.assertEqual(nexo_cli.main(), 1)
+            self.assertIn("Google Sheets desativado", error.getvalue())
+            read.assert_not_called()
 
     @unittest.skipUnless(
         (

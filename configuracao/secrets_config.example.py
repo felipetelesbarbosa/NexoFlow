@@ -13,9 +13,6 @@ WENI_CHATS_API_TOKEN = ""
 # Campo estruturado do ticket que contém o ID oficial do pedido, quando disponível.
 WENI_CHATS_ORDER_ID_FIELD = ""  # Somente um campo comprovadamente específico do ticket.
 
-GOOGLE_SPREADSHEET_ID = "COLE_O_ID_DA_PLANILHA_GOOGLE_AQUI"
-
-
 # ============================================================
 # FARMALÍDER API
 # ============================================================
@@ -81,18 +78,12 @@ PERFIS = {
         "WENI_FLOWS_ORG_UUID": "",  # Opcional, UUID de org.json do workspace FARMA.
         "WENI_INSIGHTS_START_DATE": "",
         "WENI_API_TOKEN": WENI_API_TOKEN,
-        "GOOGLE_SPREADSHEET_ID": GOOGLE_SPREADSHEET_ID,
-        "GOOGLE_OPERATIONS_SPREADSHEET_ID": "",
-        "GOOGLE_HISTORY_SPREADSHEET_ID": "",
         "FARMALIDER_API_ENABLED": FARMALIDER_API_ENABLED,
         "FARMALIDER_API_TOKEN": FARMALIDER_API_TOKEN,
         "FARMALIDER_USE_HML": FARMALIDER_USE_HML,
     },
     "PET": {
         "SEGMENTO": "PET",
-        "GOOGLE_SPREADSHEET_ID": "",
-        "GOOGLE_OPERATIONS_SPREADSHEET_ID": "",
-        "GOOGLE_HISTORY_SPREADSHEET_ID": "",
         "WENI_API_TOKEN": "",
         "FARMALIDER_API_ENABLED": True,
         "FARMALIDER_API_TOKEN": "",
@@ -105,21 +96,21 @@ PERFIS = {
 }
 
 # Publicação BI_Itens FARMA via API privada (não é conexão PostgreSQL direta).
-# Manter sheets até homologar API/Access. PET não participa desta integração.
+# Configuração histórica do piloto. A operação usa o backend PostgreSQL por perfil.
 PERFIS["FARMA"].update(
     {
-        "BI_ITENS_DESTINO": "sheets",  # depois: postgres
+        "BI_ITENS_DESTINO": "postgres",
         "BI_ITENS_POSTGRES_MODO": "simular",  # depois da conferência: aplicar
         "BI_ITENS_POSTGRES_CREDENTIALS_FILE": "credentials/bi_itens_farma_publicador.json",
     }
 )
 
 # Backend definitivo Data Studio; independente dos contratos do piloto BI_Itens.
-# O padrão permanece Sheets até o corte autorizado e conferido pelo Work.
+# Google Sheets foi desativado. Configure a credencial privada por ambiente.
 for _segmento in ("FARMA", "PET"):
     PERFIS[_segmento].update(
         {
-            "ARMAZENAMENTO_BACKEND": "sheets",  # postgres após migração READY
+            "ARMAZENAMENTO_BACKEND": "postgres",
             "DATASTUDIO_AMBIENTE": "homologacao",  # depois: producao
             "DATASTUDIO_CREDENTIALS_FILE": f"credentials/datastudio/{_segmento}/homologacao/publicacao.json",
             "FARMALIDER_HISTORY_STORAGE_ENABLED": False,

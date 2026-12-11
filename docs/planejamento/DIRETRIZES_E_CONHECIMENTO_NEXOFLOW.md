@@ -136,7 +136,11 @@ O NexoFlow Incremental mantém a ordem check-up → Weni → Analytics e Anúnci
 
 Esta é a cadência alvo da migração, não confirmação de que todos os workflows já estejam implementados ou publicados. Manter o coletor e as agendas existentes de produção e preservar os recibos da Recompra (checkpoint v199) até a validação operacional e a transferência segura das responsabilidades comerciais. Homologar de forma isolada e ativar cada novo fluxo após os testes, verificando a primeira execução, o agendamento e a reversão. Não duplicar o processamento comercial no Windows e no Hub.
 
-## 7. Sheets, continuações e publicador
+## 7. Armazenamento e publicação
+
+Desde 10/12/2026, o PostgreSQL da VPS é o destino do NexoFlow em FARMA e PET. As referências seguintes a Looker Studio e Google Sheets documentam etapas anteriores da migração. Use o NexoFlow Métricas para acompanhar os dois segmentos.
+
+### Histórico de Sheets, continuações e publicador
 
 [Publicador histórico](../PUBLICADOR%20HISTORICO%20SQLITE%20SHEETS.md), [continuações](../CONTINUACOES.md) e [três papéis](../planilhas_separadas.md) são os contratos especializados. Cada segmento tem Dashboard, Operação e Histórico próprios, organizados nas subpastas da marca. Conferir IDs, pasta, permissões, origens e manifesto; ID/nome isolado não autoriza sobrescrever marcador. Visões OAuth e conta de serviço têm autoridades diferentes.
 

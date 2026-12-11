@@ -168,7 +168,7 @@ class BIPreflightTests(unittest.TestCase):
         store.close = Mock()
         before = copy.deepcopy(store._continuity.index.values())
         with (
-            patch("google_sheets.GoogleSheetsStore", return_value=store),
+            patch("ds_backend.runtime.open_store", return_value=store),
             patch("proxy_config.configure_proxy"),
             patch("logging_config.configure_logging"),
             patch("looker_bi.build_looker_tables", return_value=tables),

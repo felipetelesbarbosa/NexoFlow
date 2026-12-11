@@ -190,7 +190,6 @@ def _real(args):
                 "Revisão incompatível com o perfil ou intervalo solicitado."
             )
         expected = review["schema_manifest"]
-    dashboard = str(getattr(settings, "GOOGLE_SPREADSHEET_ID", "") or "").strip()
     from ds_backend.client import Client as PostgresClient
     from ds_backend.client import backend_label
     from ds_backend.client import enabled as postgres_enabled
@@ -198,10 +197,6 @@ def _real(args):
     uses_postgres = postgres_enabled(settings)
     if args.auditoria_pedidos and not uses_postgres:
         raise ValueError("A auditoria por pedido requer PostgreSQL no perfil FARMA.")
-    if not uses_postgres and not dashboard:
-        raise ValueError("Dashboard do perfil não configurado.")
-    # Ao contrário do construtor operacional, esta abertura não cria ou migra
-    # nenhuma aba, mesmo durante simulações com fontes reais.
     from ds_backend.adapter import PostgresStore
     from ds_backend.contract import StorageError
     from ds_backend.runtime import complete, open_store

@@ -9,11 +9,11 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ds_backend.contract import StorageError
+from ds_backend.contract import StorageError, reject_google_sheets
 
 
 def configure(
-    path, segment, environment, credential_path, *, backend="sheets", activate=False
+    path, segment, environment, credential_path, *, backend="postgres", activate=False
 ):
     from ds_backend.client import Client
 
@@ -23,8 +23,8 @@ def configure(
         or backend not in ("sheets", "postgres")
     ):
         raise StorageError("DS_CONFIGURACAO_INVALIDA")
-    if activate and backend != "postgres":
-        raise StorageError("DS_ATIVACAO_EXIGE_BACKEND_POSTGRES")
+    if backend == "sheets":
+        reject_google_sheets()
     if backend == "postgres" and not activate:
         raise StorageError("DS_ATIVACAO_EXIGE_FLAG_EXPLICITA")
     path = Path(path)

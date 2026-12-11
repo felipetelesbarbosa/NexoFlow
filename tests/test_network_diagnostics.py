@@ -133,8 +133,8 @@ class NetworkDiagnosticTests(unittest.TestCase):
             ),
             patch.object(
                 diagnostico.secrets,
-                "GOOGLE_SPREADSHEET_ID",
-                "synthetic-sheet",
+                "ARMAZENAMENTO_BACKEND",
+                "postgres",
                 create=True,
             ),
             patch.object(
@@ -146,14 +146,9 @@ class NetworkDiagnosticTests(unittest.TestCase):
             patch.object(
                 diagnostico.secrets, "FARMALIDER_API_ENABLED", True, create=True
             ),
-            patch.object(
-                diagnostico,
-                "GOOGLE_CREDENTIALS_FILE",
-                Mock(**{"exists.return_value": True}),
-            ),
             patch.object(diagnostico, "WeniClient") as weni,
             patch.object(diagnostico, "FarmaliderClient") as farm,
-            patch.object(diagnostico, "GoogleSheetsStore"),
+            patch("ds_backend.client.Client.from_settings"),
             patch("builtins.print") as output,
         ):
             weni.return_value.test_connection.return_value = {"sample_count": 0}

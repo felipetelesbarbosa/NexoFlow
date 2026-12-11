@@ -23,7 +23,6 @@ def run(argv=None):
             "capacidade",
             "configurar",
             "extrair-exclusoes",
-            "exportar-sheets",
             "auditar-exportacao",
             "diagnosticar",
             "preparar",
@@ -39,7 +38,7 @@ def run(argv=None):
     )
     parser.add_argument("--ambiente", choices=("homologacao", "producao"))
     parser.add_argument("--credencial", type=Path)
-    parser.add_argument("--backend", choices=("sheets", "postgres"), default="sheets")
+    parser.add_argument("--backend", choices=("postgres",), default="postgres")
     parser.add_argument("--ativar", action="store_true")
     parser.add_argument("--exportacao", type=Path)
     parser.add_argument("--origem-revisao")
@@ -126,37 +125,12 @@ def run(argv=None):
             )
             print(json.dumps(result, ensure_ascii=False))
             return 0
-        if args.operacao in ("exportar-sheets", "auditar-exportacao", "manifesto"):
+        if args.operacao in ("auditar-exportacao", "manifesto"):
             if args.saida is None:
                 parser.error("Informe --saida privada para os totais.")
             if args.exportacao is None:
                 parser.error("Informe --exportacao privada.")
-            if args.operacao == "exportar-sheets":
-                if not args.origem_revisao:
-                    parser.error("Informe --origem-revisao READY conferida.")
-                from ds_backend.sheets_export import export_sheets
-                from google_sheets import GoogleSheetsStore
-                from runtime_profile import segment
-
-                if args.exclusoes is None:
-                    parser.error("Informe --exclusoes geradas da revisão publicada.")
-                exclusions = json.loads(args.exclusoes.read_text(encoding="utf-8-sig"))
-                from history_sheets_quota import google_store_type
-
-                google = google_store_type(GoogleSheetsStore).open_native_readonly(
-                    settings.GOOGLE_SPREADSHEET_ID
-                )
-                try:
-                    result = export_sheets(
-                        google,
-                        args.exportacao,
-                        segment(),
-                        args.origem_revisao,
-                        exclusions,
-                    )
-                finally:
-                    google.close()
-            elif args.operacao == "manifesto":
+            if args.operacao == "manifesto":
                 from contextlib import closing
 
                 from ds_backend.migration import Export

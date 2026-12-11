@@ -476,11 +476,13 @@ def run(argv=None):
     import os
 
     from config import GOOGLE_CREDENTIALS_FILE
+    from ds_backend.contract import reject_google_sheets
     from project_paths import load_private_settings
     from proxy_config import configure_proxy
     from runtime_profile import segment
     from sheets_provisioning import MyDriveProvisioner, authorize_user
 
+    reject_google_sheets()
     configure_proxy()
     settings = load_private_settings()
     client = setup = provider = None

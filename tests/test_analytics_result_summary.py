@@ -96,9 +96,10 @@ class AnalyticsResultSummaryTests(unittest.TestCase):
             stack.enter_context(
                 patch.dict(os.environ, {"FORCE_FULL_SYNC": "", "FULL_SYNC_QUARTER": ""})
             )
+            if not isinstance(runtime.open_store, Mock):
+                stack.enter_context(patch.object(runtime, "open_store", return_value=sheets))
             if postgres:
                 stack.enter_context(patch("ds_backend.client.enabled", return_value=True))
-                stack.enter_context(patch.object(runtime, "open_store", return_value=sheets))
                 stack.enter_context(patch("weni_insights.enabled", return_value=False))
                 stack.enter_context(patch("order_history_store.analytics_history", return_value=([], [], None)))
             for target, value in (

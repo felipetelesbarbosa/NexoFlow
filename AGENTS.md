@@ -1,5 +1,9 @@
 # Operação atual do NexoFlow
 
+## Diretriz vigente desde 10/12/2026 (Belém)
+
+FarmaLíder e Pets Líder usam o NexoFlow Métricas e o PostgreSQL da VPS. Google Sheets está desativado como fonte, destino e opção de contingência. Os dois relatórios operacionais do Looker Studio foram retirados de circulação. Os guias antigos de Looker e Sheets servem como registro histórico. O importador de arquivos XLSX locais continua disponível.
+
 ## Auditoria operacional de 03/12/2026 (Belém)
 
 Use a [auditoria de 03/12](docs/auditoria/2026-12-03/README.md) para identificar a distribuição Windows, evidência por executor e revisão comercial. O recibo confirma gravações da Recompra FARMA na nuvem, com resultado parcial. Para o Noturno e a contingência, confira a tarefa instalada, o responsável pela escrita e os recibos do ciclo. Use as orientações da operação de 30/11 como contexto do respectivo corte.
@@ -10,7 +14,7 @@ Na nuvem, use o nome **NexoFlow Incremental** para o processo antes chamado Notu
 
 A Central exibe consumo de APIs instrumentadas e um catálogo de integrações (Nuvem e Windows) sem estatísticas inventadas. Mantenha a documentação OpenAPI/Swagger de Hub e Central separada por ambiente, somente leitura. Pendências recuperáveis são `Sucesso*`, não incidentes graves. A Central implantada em 30/11 foi validada no SHA `f234236dff557eb2414b30d9630c5e0b191d3299` (repasse privado; código da revisão de implantação ainda não está sincronizado com este branch). O processo Incremental integral continua em homologação; não interprete a cadência alvo como agendas já ativas. Conservar Recompra v199 e a regra de único escritor; conferir estado real antes de publicar. Detalhes: [Central](hub/CENTRAL.md) e [Base Mestre](docs/planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md).
 
-Comece em [Operação Windows, VPS e Looker](docs/OPERACAO_WINDOWS_VPS.md) e no [guia de instalação](docs/README%20INSTALACAO.md). O fluxo comercial FARMA usa Windows → API publicadora privada → PostgreSQL na VPS → API leitora → Apps Script → Looker Studio. A distribuição Windows oferece Weni, Analytics, Recompra e Noturno. Use a matriz auditada para verificar qual executor responde pela rotina no ambiente atual. No modo PostgreSQL do perfil, use a credencial privada do destino. Google Sheets é opção legada e ainda atende componentes do relatório pendentes de troca.
+Comece em [Operação Windows, VPS e Looker](docs/OPERACAO_WINDOWS_VPS.md) e no [guia de instalação](docs/README%20INSTALACAO.md). O fluxo comercial FARMA usa Windows → API publicadora privada → PostgreSQL na VPS → API leitora → Apps Script → Looker Studio. A distribuição Windows oferece Weni, Analytics, Recompra e Noturno. Use a matriz auditada para verificar qual executor responde pela rotina no ambiente atual. No modo PostgreSQL do perfil, use a credencial privada do destino. Em 30/11, o Google Sheets ainda atendia componentes legados do relatório.
 
 Confirme separadamente `VERSION`, release, versão instalada no PC, perfil, ambiente, estado da publicação READY e fonte dos componentes no Looker oficial. Preserve a separação FARMA/PET e homologação/produção. As entradas de release abaixo registram estados históricos.
 

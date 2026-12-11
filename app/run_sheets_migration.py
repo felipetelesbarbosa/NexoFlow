@@ -48,7 +48,10 @@ def run(argv: list[str] | None = None) -> int:
         )
     if args.retirar_originais and not args.aplicar:
         parser.error("A retirada dos originais exige --aplicar.")
+    from ds_backend.contract import reject_google_sheets
     from project_paths import load_private_settings
+
+    reject_google_sheets()
 
     secrets = load_private_settings()
     from google_sheets import GoogleSheetsStore

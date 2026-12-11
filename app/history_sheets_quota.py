@@ -259,6 +259,19 @@ def google_store_type(base: type | None = None):
         base = base_store_type()
 
     class HistoryQuotaStore(base):
+        def __init__(self, *args, **kwargs):
+            from ds_backend.contract import reject_google_sheets
+
+            reject_google_sheets()
+            super().__init__(*args, **kwargs)
+
+        @classmethod
+        def open_native_readonly(cls, spreadsheet_id):
+            from ds_backend.contract import reject_google_sheets
+
+            reject_google_sheets()
+            return super().open_native_readonly(spreadsheet_id)
+
         def _read_with_retry(self, description, func):
             session = self.client.http_client.session
             prefix = "https://sheets.googleapis.com/"

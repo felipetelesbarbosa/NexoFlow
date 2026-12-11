@@ -104,7 +104,7 @@ class NativeMetaCliTests(unittest.TestCase):
         ):
             self.assertEqual(run_meta_ads.run(["--perfil", "PET"]), 3)
 
-    def test_real_uses_readonly_factory_and_never_operational_constructor(self):
+    def test_real_rejects_sheets_before_loading_or_synchronizing_ads(self):
         store = Mock()
         store.native_meta_inputs.return_value = {
             "contacts": [],
@@ -136,18 +136,14 @@ class NativeMetaCliTests(unittest.TestCase):
             confirm_schema=False,
             auditoria_pedidos=None,
         )
+        from ds_backend.contract import GOOGLE_SHEETS_RETIRED, StorageError
+
         with patch.dict(sys.modules, modules):
-            result = run_meta_ads._real(args)
-        self.assertFalse(result["partial"])
+            with self.assertRaisesRegex(StorageError, GOOGLE_SHEETS_RETIRED):
+                run_meta_ads._real(args)
         sheets.assert_not_called()
-        sheets.open_native_readonly.assert_called_once_with("authorized")
-        self.assertFalse(sync.call_args.kwargs["apply"])
-        self.assertEqual(sync.call_args.args[1].META_ADS_START_DATE, "2026-10-01")
-        self.assertEqual(
-            sync.call_args.args[1].PERFIS["PET"]["META_ADS_START_DATE"],
-            "2026-10-01",
-        )
-        store.close.assert_called_once()
+        sheets.open_native_readonly.assert_not_called()
+        sync.assert_not_called()
 
     def test_external_error_message_does_not_leak_private_data(self):
         output = io.StringIO()

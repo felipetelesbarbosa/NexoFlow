@@ -35,21 +35,12 @@ def run(argv: list[str] | None = None) -> int:
     from logging_config import configure_logging
 
     configure_logging()
-    spreadsheet_id = str(getattr(secrets, "GOOGLE_SPREADSHEET_ID", "") or "").strip()
-    from ds_backend.client import backend_label
-    from ds_backend.client import enabled as postgres_enabled
-
-    if not postgres_enabled(secrets) and (
-        not spreadsheet_id or "COLE_" in spreadsheet_id
-    ):
-        raise ValueError(
-            "Configure o ID da planilha Google antes de atualizar o Data Studio."
-        )
+    from ds_backend.client import POSTGRES_LABEL
     from ds_backend.runtime import complete, open_store
 
     store = open_store(secrets, GoogleSheetsStore, purpose="bi")
     try:
-        logging.info("Data Studio: origem e destino das tabelas: %s.", backend_label(postgres_enabled(secrets)))
+        logging.info("Data Studio: origem e destino das tabelas: %s.", POSTGRES_LABEL)
         _, base, _ = store.load_base_snapshot()
         orders, items = store.load_order_records(), store.load_order_item_records()
         tables = build_looker_tables(

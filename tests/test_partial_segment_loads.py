@@ -117,7 +117,7 @@ class PartialSegmentLoadsTests(unittest.TestCase):
                     ("main.configure_logging", None),
                     ("main.validate_configuration", None),
                     ("main.open_farmalider_client", farm),
-                    ("main.GoogleSheetsStore", sheets),
+                    ("ds_backend.runtime.open_store", sheets),
                     ("main.WeniClient", weni),
                 ):
                     stack.enter_context(patch(target, return_value=value))
