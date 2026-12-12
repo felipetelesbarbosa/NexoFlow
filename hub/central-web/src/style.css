@@ -222,6 +222,14 @@ nav svg {
   padding: 0 3px;
   color: var(--heading);
 }
+.brand-link {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+}
 .brand img {
   object-fit: contain;
   flex-shrink: 0;
@@ -835,7 +843,7 @@ td {
     position: fixed;
     left: 0;
     top: 0;
-    width: 230px;
+    width: min(264px, calc(100% - 32px));
     z-index: 5;
     display: none;
   }
@@ -848,8 +856,23 @@ td {
   .collapse {
     display: none;
   }
-  .brand .mobile {
-    margin-left: auto;
+  .brand > .brand-link {
+    flex: 1 1 auto;
+    gap: 8px;
+  }
+  .brand-link img {
+    width: 30px;
+    height: 30px;
+  }
+  .brand-link span {
+    font-size: 18px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .brand > .mobile {
+    flex: 0 0 44px;
+    min-width: 44px;
+    min-height: 44px;
   }
   .scrim {
     display: block;

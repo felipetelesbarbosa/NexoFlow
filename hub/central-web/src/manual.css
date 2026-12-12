@@ -1,0 +1,212 @@
+.nexo-manual {
+  max-width: 920px;
+  margin: 0 auto;
+  color: var(--heading);
+  line-height: 1.55;
+}
+
+.nexo-manual :is(h2, h3, h4) {
+  margin: 0 0 .6em;
+  line-height: 1.2;
+}
+
+.nexo-manual :is(p, ol, ul, table) {
+  margin: 0 0 1em;
+}
+
+.nexo-manual a {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: .14em;
+}
+
+.manual-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.manual-toolbar > * {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  font: inherit;
+}
+
+.manual-cover {
+  position: static;
+  display: block;
+  height: auto;
+  padding: clamp(16px, 5vw, 34px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.manual-cover h2 {
+  font-size: clamp(1.8rem, 5vw, 2.65rem);
+}
+
+.manual-cover .manual-edition {
+  margin: 0;
+  color: var(--muted);
+  font-size: .9em;
+}
+
+.manual-index {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 14px 0 28px;
+}
+
+.manual-index a {
+  width: auto;
+  min-height: 44px;
+  padding: 5px 0;
+  line-height: 1.3;
+}
+
+.manual-chapter {
+  padding: 22px 0;
+  border-top: 1px solid var(--line);
+}
+
+.manual-chapter h3 {
+  font-size: clamp(1.35rem, 4vw, 1.8rem);
+  scroll-margin-top: 5rem;
+}
+
+.manual-chapter h4 {
+  margin-top: 1.15em;
+  font-size: 1.08em;
+}
+
+.manual-chapter :is(ol, ul) {
+  padding-inline-start: 1.45em;
+}
+
+.manual-chapter .manual-flow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.manual-flow li,
+.manual-note {
+  margin: 0 0 .75em;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.manual-flow strong {
+  display: block;
+}
+
+.manual-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.manual-table :is(th, td) {
+  padding: 9px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.manual-table th:first-child {
+  width: 32%;
+}
+
+.manual-table thead {
+  background: var(--panel);
+}
+
+.manual-table tbody th {
+  font-weight: 650;
+}
+
+.manual-reference {
+  font-size: .9em;
+}
+
+.nexo-manual details {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.nexo-manual summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.nexo-manual details p {
+  margin: 8px 0 0;
+}
+
+@media print {
+  body:has(.nexo-manual) :is(.sidebar, .workspace > header, .skip, .docs-tabs, .docs-links, .manual-toolbar),
+  body:has(.nexo-manual) section[aria-labelledby="docs-title"] > .title-row {
+    display: none !important;
+  }
+
+  body:has(.nexo-manual) :is(.shell, .workspace, main) {
+    display: block;
+    height: auto;
+    min-height: 0;
+    width: auto;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+    background: white;
+  }
+
+  .nexo-manual {
+    --heading: #121c2a;
+    --muted: #415064;
+    --blue: #164ca4;
+    --panel: #f4f6fa;
+    --line: #c5cfdc;
+    max-width: none;
+    font-size: 10pt;
+    print-color-adjust: exact;
+  }
+
+  .manual-index {
+    gap: 2px 12px;
+    margin-bottom: 14px;
+  }
+
+  .manual-index a {
+    min-height: 0;
+    padding: 1px 0;
+  }
+
+  .manual-chapter {
+    padding: 14px 0;
+  }
+
+  .manual-chapter :is(h3, h4) {
+    break-after: avoid;
+  }
+
+  .manual-chapter :is(tr, .manual-note, .manual-flow, details) {
+    break-inside: avoid;
+  }
+}

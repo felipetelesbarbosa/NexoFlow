@@ -351,10 +351,10 @@ function App() {
       {skip}
       <aside id="navegacao" className={`sidebar ${menu ? "opened" : ""}`}>
         <div className="brand">
-          <img src="/nexoflow.ico" alt="" width="36" height="36" />
-          <span>
-            NexoFlow <b>Hub</b>
-          </span>
+          <a href="/" className="brand-link" aria-label="NexoFlow Hub, página inicial">
+            <img src="/nexoflow.ico" alt="" width="36" height="36" />
+            <span>NexoFlow <b>Hub</b></span>
+          </a>
           <button
             className="mobile plain"
             ref={closeMenuButton}

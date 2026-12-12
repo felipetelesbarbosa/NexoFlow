@@ -27,6 +27,45 @@ const summary = {
   ],
 };
 
+test("menu móvel reserva um espaço independente para a marca e o botão de fechar", async ({ page }) => {
+  await page.route("**/api/central/v1/resumo", (route) => route.fulfill({ json: summary }));
+  for (const width of [320, 375, 390, 768]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/");
+    const openMenu = page.getByRole("button", { name: "Abrir menu" });
+    await openMenu.click();
+    const brand = page.getByRole("link", { name: "NexoFlow Hub, página inicial" });
+    const closeMenu = page.getByRole("button", { name: "Fechar menu" });
+    await expect(brand).toBeVisible();
+    await expect(closeMenu).toBeVisible();
+    const brandBounds = await brand.boundingBox();
+    const closeBounds = await closeMenu.boundingBox();
+    expect(brandBounds.x + brandBounds.width).toBeLessThan(closeBounds.x);
+    expect(closeBounds.width).toBeGreaterThanOrEqual(44);
+    expect(closeBounds.height).toBeGreaterThanOrEqual(44);
+    expect(closeBounds.x + closeBounds.width).toBeLessThan(width);
+    expect(await brand.locator("span").evaluate((text) => text.scrollWidth <= text.clientWidth)).toBe(true);
+    await closeMenu.click();
+    await expect(openMenu).toBeFocused();
+  }
+});
+
+test("manual disponibiliza o guia de falhas de API a partir do índice", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.route("**/api/central/v1/resumo", (route) => route.fulfill({ json: summary }));
+  await page.route("**/api/central/v1/documentacao/openapi.json?*", (route) => route.fulfill({ json: { paths: {} } }));
+  await page.goto("/#documentacao");
+  await page.getByRole("button", { name: "Manual do NexoFlow", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Manual do NexoFlow", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Monitoramento de erros e falhas de API" }).click();
+  await expect(page.getByRole("heading", { name: "Monitoramento de erros e falhas de API" })).toBeFocused();
+  await expect(page.getByRole("table", { name: "Códigos HTTP e falhas de transporte" })).toContainText("502 / 503 / 504");
+  await expect(page.getByRole("link", { name: "Baixar PDF" })).toHaveAttribute("download", "manual-nexoflow.pdf");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.getByRole("button", { name: "API do Hub" }).click();
+  await expect(page.getByRole("textbox", { name: "Buscar rotas da API" })).toBeVisible();
+});
+
 test("Central mostra as etapas do Noturno e onde a execução parou", async ({ page }) => {
   await page.route("**/api/central/v1/resumo", (route) =>
     route.fulfill({ json: {

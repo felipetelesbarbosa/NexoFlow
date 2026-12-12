@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowUpRight, BookOpen, Search } from "lucide-react";
+import { ManualNexoFlow } from "./manual";
 
 type Api = "hub" | "central";
 type Route = {
@@ -47,6 +48,7 @@ function routesFrom(value: unknown): Route[] {
 
 export function Documentation() {
   const [api, setApi] = useState<Api>("hub");
+  const [manual, setManual] = useState(false);
   const [search, setSearch] = useState("");
   const [routes, setRoutes] = useState<Route[] | null>(null);
   const [error, setError] = useState("");
@@ -99,14 +101,15 @@ export function Documentation() {
       <div className="title-row">
         <div><h1 id="docs-title">Documentação da API</h1>
           <p className="updated">Rotas, autenticação e exemplos do NexoFlow Hub.</p></div>
-        <div className="docs-links">
+        {!manual && <div className="docs-links">
           <a className="docs-action" href={swagger} target="_blank" rel="noopener noreferrer"><BookOpen size={16} /> Abrir Swagger</a>
           <a href={schema}>OpenAPI (JSON) <ArrowUpRight size={14} /></a>
-        </div>
+        </div>}
       </div>
       <div className="docs-tabs" aria-label="APIs disponíveis">
         {(Object.keys(definitions) as Api[]).map((key) => (
-          <button key={key} type="button" aria-pressed={api === key} onClick={() => {
+          <button key={key} type="button" aria-pressed={!manual && api === key} onClick={() => {
+            setManual(false);
             if (key === api) return;
             setRoutes(null);
             setError("");
@@ -114,7 +117,9 @@ export function Documentation() {
             setApi(key);
           }}>{definitions[key].label}</button>
         ))}
+        <button type="button" aria-pressed={manual} onClick={() => setManual(true)}>Manual do NexoFlow</button>
       </div>
+      {manual ? <ManualNexoFlow /> : <>
       <div className="docs-access">
         <h2>Autenticação</h2>
         <p>{definitions[api].authentication}</p>
@@ -149,6 +154,7 @@ export function Documentation() {
             ))}</ul>
           </section>
         ))}
+      </>}
     </section>
   );
 }
