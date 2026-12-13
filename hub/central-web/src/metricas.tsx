@@ -75,8 +75,8 @@ function feriadosMoveis(ano: number) {
 
 type Faixa = "fechado" | "domingo" | "semVenda" | "pendente" | "corrente" | "futuro";
 const estilos: Record<Faixa, { nome: string; cor: string }> = {
-  fechado: { nome: "Delivery fechado", cor: "#8761ce" },
-  domingo: { nome: "Domingo · fechamento previsto", cor: "#9670d3" },
+  fechado: { nome: "Feriado · Delivery fechado", cor: "#8761ce" },
+  domingo: { nome: "Domingo · Delivery fechado", cor: "#9670d3" },
   semVenda: { nome: "Sem vendas", cor: "#428495" },
   pendente: { nome: "Sem confirmação", cor: "#b78232" },
   corrente: { nome: "Dia em andamento", cor: "#5d819e" },
@@ -95,9 +95,9 @@ function serie(report: Vendas, indicador: Indicador) {
     const dia = dias.get(data);
     const leitura = cobertura.get(data);
     const ano = date.getUTCFullYear();
-    const feriado = feriadosFixos.has(data.slice(5)) ||
-      (ano >= 2024 && data.endsWith("-11-20")) || feriadosMoveis(ano).includes(instante);
     const domingo = date.getUTCDay() === 0;
+    const feriado = !domingo && (feriadosFixos.has(data.slice(5)) ||
+      (ano >= 2024 && data.endsWith("-11-20")) || feriadosMoveis(ano).includes(instante));
     const venda = dia && (dia.pedidos > 0 || (dia.faturamento_centavos != null && dia.faturamento_centavos !== 0));
     const semPendencia = !leitura?.quantidade_desconhecida && !leitura?.pedidos_pendentes;
     const zero = semPendencia && (leitura ? leitura.situacao === "completo" :
@@ -106,11 +106,10 @@ function serie(report: Vendas, indicador: Indicador) {
     let detalhe = "";
     if (!venda) {
       if (data > hoje) faixa = "futuro";
-      else if (data === hoje) faixa = domingo && !feriado ? "domingo" : "corrente";
-      else if (zero) faixa = domingo || feriado ? "fechado" : "semVenda";
-      else faixa = domingo && !feriado ? "domingo" : "pendente";
-      if (faixa === "fechado") detalhe = feriado ? "Feriado" : "Domingo";
-      if (faixa === "domingo") detalhe = data === hoje ? "Dia em andamento" : "Vendas sem confirmação";
+      else if (domingo) faixa = "domingo";
+      else if (data === hoje) faixa = "corrente";
+      else if (zero) faixa = feriado ? "fechado" : "semVenda";
+      else faixa = "pendente";
       if (faixa === "pendente" && feriado) detalhe = "Feriado";
     }
     const valor = dia?.[indicador];
@@ -196,8 +195,12 @@ function GraficoVendas({ report, indicador }: { report: Vendas; indicador: Indic
       const intervalo = (right - left) / Math.max(1, pontos.length - 1);
       pontos.forEach(({ faixa, data }, index) => {
         if (!faixa) return;
-        const inicio = pontos.length === 1 ? left : Math.max(left, x(index) - intervalo / 2);
-        const fim = pontos.length === 1 ? right : Math.min(right, x(index) + intervalo / 2);
+        // Faixas vizinhas dividem o intervalo. Junto à venda, deixe só uma margem curta.
+        const margem = Math.min(4, intervalo * 0.1);
+        const inicio = index === 0 ? left : pontos[index - 1].faixa
+          ? x(index) - intervalo / 2 : x(index - 1) + margem;
+        const fim = index === pontos.length - 1 ? right : pontos[index + 1].faixa
+          ? x(index) + intervalo / 2 : x(index + 1) - margem;
         const cor = estilos[faixa].cor;
         ctx.save();
         ctx.fillStyle = cor;
