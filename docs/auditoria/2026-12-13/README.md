@@ -44,3 +44,25 @@ Para o calendário, a interface aceita `cobertura.dias` opcional, com data ISO, 
 - **A19.** No histórico, o comando de vínculo consome o iterador de contatos e adota observações ainda ausentes usando o índice de segmento e pedido. O Hub de referência recalcula o LTV dos titulares afetados em lote. No ensaio de 500 pedidos novos com clientes distintos, as chamadas SQL do registro de uma página passaram de 3.514 para 2.516, incluindo o recálculo de LTV de 1.000 para 2. Todas as 500 vendas e os 4.000.000 de centavos foram preservados. Repetir com a versão integral antes de estimar ganho na operação.
 
 O diretório de Operações tem verificadores separados para inventário de pendências, totais das telas, sinais por camada e recibos de reversão. Uma comparação local não atesta os serviços em execução. Registrar o ambiente de cada ensaio, preservando apenas resultados agregados.
+
+## Regressões do retorno operacional de 13/12
+
+O segundo corte substitui a candidata inicial para os testes abaixo. Antes de qualquer troca, conferir o SHA dos testes, o código existente no alvo e o caminho de reversão. Não misturar arquivos de revisão ou ZIPs de duas compilações 1.5.66.
+
+### Vendas e impressão
+
+O componente `RelatorioVendas` usa o relatório já lido e não consulta outra revisão ao imprimir. A página de referência permanece restrita à sua rota FARMA de homologação. Para integrar no código completo, passar o ambiente e o segmento da sessão autorizada, com a resposta do respectivo leitor normalizada e conferida por `lerVendas`. Preservar a autenticação e o vínculo do banco. Para PET, o adaptador deve identificar o leitor como `postgresql_pet`, usar a revisão original, por exemplo `incremental:1234`, e passar versão nula. Esses são campos do modelo de apresentação. Não são prova de cobertura por si sós. Não inventar um UUID, um horário de leitura ou um expediente por dia da semana.
+
+- O SVG mantém um único sistema de coordenadas no papel. Uma data com movimento mostra o valor e a linha do dia. Um intervalo sem leitura omite o gráfico e mantém os indicadores em análise. Zero requer leitura completa. As lacunas interrompem a linha.
+- O cabeçalho da tabela identifica marca, ambiente, período e revisão nas folhas de continuação. A síntese e os dados diários devem fechar em centavos. O relatório usa A4 com 16 mm laterais. Conferir também a opção de impressão completa na versão que efetivamente oferece as outras abas.
+- Para reproduzir, na pasta hub/central-web, executar `npm run build` e `npm run test:browser -- pdf-vendas`. A variável opcional `NF_PDF_TEST_DIR` conserva os PDFs sintéticos do ensaio. Conferir o texto e a escala na saída física. O teste não cria rotas, não dá acesso ao segundo segmento e não prova a versão instalada.
+
+### Histórico e gravações
+
+- A retomada da fila do Hub de referência preserva a tarefa e o último cursor quando o GET sofre erro transitório de rede, 408, 429 ou 5xx. A espera usa a política existente e respeita Retry-After. O limite de tentativas e a trava de posse permanecem em vigor. Nenhuma outra rotina recebe essa política automaticamente.
+- A extração de uma janela e a resolução de cada pedido são independentes. Testar uma janela com pendência cuja paginação já terminou e outra íntegra. A ausência de resposta ou de um pedido na releitura não comprova resolução.
+- Uma revisão Weni sem par íntegro requer nova prévia. Preservar versões privadas. Simular falha do relatório, queda antes da ativação, perda de integridade e escrita concorrente. Não liberar a aplicação pelas cópias antigas. Conferir permissões da estação e a operação do perfil instalado antes de qualquer aplicação acompanhada.
+
+### CAC do período
+
+O produtor e a consulta de atribuição v2 trabalham em conjunto. Compradores distintos com pedido atribuído entram mesmo após uma venda orgânica. Preservar o dia do clique no fuso da conta, comprar após a abertura e até 168 horas inclusivas do clique, inclusive em conversa direta e virada de mês. A base legada sem essa evidência permanece em conferência. Não sobrescrever uma revisão READY. O leitor da Central da linha do PR 44 tem uma candidata independente. A implantação exige comparar os dois contratos e a origem do painel ativo, preservando o leitor anterior até o aceite.

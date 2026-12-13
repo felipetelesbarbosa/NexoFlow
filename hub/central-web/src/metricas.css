@@ -152,7 +152,20 @@
 .metricas-section h2 { margin: 0; color: var(--heading); font-size: 1.1rem; line-height: 1.25; }
 .metricas-graph-head { justify-content: space-between; }
 .metricas-graph-controls { gap: 5px; font-size: .83rem; }
-.metricas-chart { display: block; width: 100%; height: 236px; }
+.metricas-chart { width: 100%; container-type: inline-size; }
+.metricas-chart svg {
+  display: block; width: 100%; height: auto; max-height: 310px;
+  fill: var(--muted); font: 500 12px Inter, sans-serif; font-variant-numeric: tabular-nums;
+}
+.metricas-chart .nf-curva-compacta, .nf-edicao-impressa { display: none; }
+@media screen {
+  @container (max-width: 455px) {
+    .metricas-chart .nf-curva { display: none; }
+    .metricas-chart .nf-curva-compacta { display: block; }
+  }
+}
+.nf-valor-dia { display: grid; gap: 8px; padding: 14px 0; color: var(--muted); margin: 0; }
+.nf-valor-dia strong { color: var(--heading); font-size: 1.4em; overflow-wrap: anywhere; }
 .metricas-unit { margin: 9px 0 0; color: var(--muted); font-size: .82rem; }
 .metricas-breakdown { margin: 16px 0 0; display: grid; gap: 16px; }
 .metricas-breakdown > div { display: grid; gap: 5px 12px; grid-template-columns: 1fr auto; }
@@ -170,7 +183,7 @@
 .metricas-foot { margin: 0; font-size: .78rem; overflow-wrap: anywhere; }
 .metricas-empty { margin: 0; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 
-@page relatorio-vendas { size: A4 portrait; margin: 12mm; }
+@page relatorio-vendas { size: A4 portrait; margin: 14mm 16mm; }
 @media print {
   html:has(.metricas) { page: relatorio-vendas; color-scheme: light; background: #fff !important; }
   :root:has(.metricas), :root[data-tema="grafite"]:has(.metricas) {
@@ -195,7 +208,7 @@
   html:has(.metricas) body, html:has(.metricas) #root { background: #fff; margin: 0; padding: 0; }
   .metricas-page:has(.metricas) main { width: 100%; max-width: none; margin: 0; padding: 0; }
   .metricas-kicker .metricas-print-name { display: inline; padding: 0; font-size: inherit; background: none; }
-  .metricas { display: block; width: 100%; max-width: 100%; print-color-adjust: exact; }
+  .metricas { display: block; width: 178mm; max-width: 100%; margin-inline: auto; print-color-adjust: exact; }
   .metricas-heading h1 { font-size: 24pt; }
   .metricas-source { overflow-wrap: anywhere; }
   .metrica-card { padding: 9px; }
@@ -212,10 +225,19 @@
   .metricas-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .metricas-graphs { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
   .metricas-kpis, .metricas-graphs, .metricas-table tr { break-inside: avoid; }
-  .metricas-chart { height: 160px; }
+  .metricas-chart { container-type: normal; }
+  .metricas-chart .nf-curva { display: block; height: auto; max-height: none; }
+  .metricas-chart .nf-curva-compacta { display: none; }
+  .nf-edicao-impressa { display: table-row; }
+  .metricas-table .nf-edicao-impressa th { background: white; padding-block: 5px; }
+  .nf-edicao-impressa span { display: block; font-size: 8pt; color: var(--muted); }
+  .metricas-detail { border: none; padding: 0; overflow: visible; }
+  .metricas-detail .metricas-table-wrap { margin-top: 0; }
+  .metricas-foot { display: none; }
+  .nf-valor-dia { padding-bottom: 0; }
   .metricas-table-wrap { overflow: visible; }
   .metricas-detail h2 { break-after: avoid; }
-  .metricas-table thead { display: table-header-group; }
+  .metricas-table thead { display: table-header-group; break-inside: avoid; break-after: avoid; }
 }
 
 .nf-dias {display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:var(--item-space,16px);min-width:0;container-type:inline-size}

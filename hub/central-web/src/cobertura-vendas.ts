@@ -26,7 +26,9 @@ export function estadoDia(data: string, hoje: string, venda: boolean, leitura?: 
 
   let estado = funcionamento === "programado" ? "Operação programada" :
     funcionamento === "fechado" ? "Fechado" : funcionamento === "aberto" ? "Aberto" : "";
-  if (conflito) estado = "Funcionamento em análise";
+  if (!venda && leitura?.situacao === "sem_cobertura" && funcionamento === "fechado") {
+    estado = "Expediente não confirmado";
+  } else if (conflito) estado = "Funcionamento em análise";
   else if (venda && !estado) estado = "Com vendas";
   else if (!venda && !situacao && funcionamento === "aberto") estado = "Aberto sem vendas";
   else if (!venda && !situacao && !estado) estado = "Sem vendas";

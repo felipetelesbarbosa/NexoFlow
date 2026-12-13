@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Banknote, CalendarDays, Package, Printer, ShoppingBag, Truck } from "lucide-react";
 import { dataLocal } from "./resumo";
 import { estadoDia, type CoberturaDia } from "./cobertura-vendas";
@@ -12,11 +12,12 @@ type Totais = {
 };
 type Dia = Totais & { data: string };
 type Periodo = { inicio: string; fim: string };
-type Vendas = Periodo & {
-  segmento: "FARMA";
-  fonte: "data_studio_producao";
+type Segmento = "FARMA" | "PET";
+export type Vendas = Periodo & {
+  segmento: Segmento;
+  fonte: string;
   revisao: string;
-  versao: number;
+  versao: number | null;
   totais: Totais;
   dias: Dia[];
   cobertura?: { dias?: CoberturaDia[] };
@@ -31,24 +32,32 @@ const dinheiro = (centavos: number) => reais.format(centavos / 100);
 const dataBr = (data: string) => data.split("-").reverse().join("/");
 const umDia = 86400000;
 
-function lerVendas(data: Vendas, periodo: Periodo) {
+// A rota de referência continua restrita à Farma. O componente de apresentação
+// recebe os dados já autorizados e normalizados do leitor de cada segmento.
+export function lerVendas(data: Vendas, periodo: Periodo, segmento: Segmento = "FARMA") {
+  const dataValida = (dia: string) => /^\d{4}-\d{2}-\d{2}$/.test(dia) &&
+    Number.isFinite(Date.parse(dia)) && new Date(dia).toISOString().startsWith(dia);
+  const publicacao = segmento === "FARMA"
+    ? data?.fonte === "data_studio_producao" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(data.revisao) &&
+      data.versao !== null && Number.isSafeInteger(data.versao) && data.versao >= 1
+    : data?.fonte === "postgresql_pet" && /^(?:incremental|noturno):[0-9]+$/.test(data.revisao) && data.versao === null;
   const valido = (row: Totais) =>
     Number.isSafeInteger(row?.pedidos) && row.pedidos >= 0 &&
     Number.isSafeInteger(row.produtos_centavos) && Number.isSafeInteger(row.frete_centavos) &&
     Number.isSafeInteger(row.faturamento_centavos) &&
     row.produtos_centavos + row.frete_centavos === row.faturamento_centavos;
-  if (data?.segmento !== "FARMA" || data.fonte !== "data_studio_producao" ||
+  if (data?.segmento !== segmento || !publicacao || typeof data.revisao !== "string" ||
       data.inicio !== periodo.inicio || data.fim !== periodo.fim ||
-      typeof data.revisao !== "string" || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(data.revisao) ||
-      !Number.isSafeInteger(data.versao) || data.versao < 1 ||
+      !dataValida(data.inicio) || !dataValida(data.fim) || data.fim < data.inicio ||
+      Date.parse(data.fim) - Date.parse(data.inicio) >= 366 * umDia ||
       !valido(data.totais) || !Array.isArray(data.dias) || data.dias.length > 366 ||
-      data.dias.some((dia, i) => !valido(dia) || !/^\d{4}-\d{2}-\d{2}$/.test(dia.data) ||
+      data.dias.some((dia, i) => !valido(dia) || !dataValida(dia.data) ||
         dia.data < data.inicio || dia.data > data.fim || (i > 0 && data.dias[i - 1].data >= dia.data))) {
     throw new Error("A fonte devolveu uma resposta incompatível.");
   }
   const leituras = data.cobertura?.dias;
   if (leituras != null && (!Array.isArray(leituras) || leituras.length > 366 ||
-      leituras.some(dia => !dia || typeof dia.data !== "string" || dia.data < data.inicio || dia.data > data.fim ||
+      leituras.some(dia => !dia || !dataValida(dia.data) || dia.data < data.inicio || dia.data > data.fim ||
         typeof dia.situacao !== "string" ||
         [dia.pedidos_pendentes, dia.vinculos_pendentes].some(n => n != null && (!Number.isSafeInteger(n) || n < 0))) ||
       new Set(leituras.map(dia => dia.data)).size !== leituras.length)) {
@@ -102,7 +111,7 @@ function serie(report: Vendas, indicador: Indicador) {
     const venda = !!dia && (dia.pedidos > 0 || dia.faturamento_centavos !== 0);
     const estado = estadoDia(data, hoje, venda, leitura);
     const valor = dia?.[indicador];
-    const total = !venda || valor == null ? null : indicador === "pedidos" ? valor : valor / 100;
+    const total = !venda || valor == null ? (estado.zero ? 0 : null) : indicador === "pedidos" ? valor : valor / 100;
     const cor = evento === "Feriado" ? "#da791d" : evento ? "#64748b" : estado.completo ? "#428495" : "#a9543b";
     pontos.push({ data, dia, total, evento, cor, ...estado });
   }
@@ -204,141 +213,65 @@ function CalendarioGrafico({ pontos }: { pontos: ReturnType<typeof serie> }) {
   </div>;
 }
 
-function GraficoVendas({ report, indicador }: { report: Vendas; indicador: Indicador }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const node = canvas.current;
-    const ctx = node?.getContext("2d");
-    if (!node || !ctx) return;
-    const pontos = serie(report, indicador);
-    const grupos: { index: number; total: number }[][] = [];
-    let anterior = -2;
-    pontos.forEach(({ total }, index) => {
-      if (total === null) return;
-      if (index !== anterior + 1) grupos.push([]);
-      grupos[grupos.length - 1].push({ index, total });
-      anterior = index;
-    });
-    const valores = grupos.flatMap((grupo) => grupo.map(({ total }) => total));
-    function draw() {
-      if (!node || !ctx) return;
-      const { width, height } = node.getBoundingClientRect();
-      if (!width || !height) return;
-      const scale = Math.min(window.devicePixelRatio || 1, 3);
-      node.width = Math.round(width * scale);
-      node.height = Math.round(height * scale);
-      ctx.scale(scale, scale);
-      const vars = getComputedStyle(node);
-      const printing = window.matchMedia("print").matches;
-      const ink = printing ? "#344253" : vars.getPropertyValue("--muted").trim();
-      const grid = printing ? "#cbd4df" : vars.getPropertyValue("--chart-grid").trim();
-      const accent = printing ? "#0051fa" : vars.getPropertyValue("--accent").trim();
-      const left = 50, right = width - 28, top = 16, bottom = height - 48;
-      const min = Math.min(0, ...valores);
-      const max = Math.max(1, ...valores);
-      const isolados = new Set(grupos.filter(grupo => grupo.length === 1).map(grupo => grupo[0].index));
-      const inicioIsolado = isolados.has(0) ? 0.5 : 0;
-      const fimIsolado = isolados.has(pontos.length - 1) ? 0.5 : 0;
-      const intervalo = (right - left) / Math.max(1, pontos.length - 1 + inicioIsolado + fimIsolado);
-      const x = (index: number) => pontos.length === 1
-        ? (left + right) / 2 : left + (index + inicioIsolado) * intervalo;
-      const y = (value: number) => bottom - (bottom - top) * (value - min) / (max - min);
-      ctx.font = "11px Inter, sans-serif";
-      ctx.fillStyle = ink;
-      ctx.strokeStyle = grid;
-      ctx.textAlign = "right";
-      for (let i = 0; i <= 4; i++) {
-        const total = min + (max - min) * i / 4;
-        const pos = y(total);
-        ctx.beginPath();
-        ctx.moveTo(left, pos);
-        ctx.lineTo(right, pos);
-        ctx.stroke();
-        if (indicador !== "pedidos" || max - min >= 4 || Number.isInteger(total)) {
-          ctx.fillText(abreviado.format(total), left - 8, pos + 4);
-        }
-      }
-      const grafite = !printing && document.documentElement.dataset.tema === "grafite";
-      // O valor isolado ocupa a largura do próprio dia, sem avançar sobre a faixa vizinha.
-      const inicioLinha = (i: number) => isolados.has(i) ? Math.max(left, x(i) - intervalo / 2) : x(i);
-      const fimLinha = (i: number) => isolados.has(i) ? Math.min(right, x(i) + intervalo / 2) : x(i);
-      const todos = intervalo >= 44;
-      const markers = todos ? pontos.map((_, i) => i) :
-        [...new Set([0, Math.floor((pontos.length - 1) / 2), pontos.length - 1])];
-      markers.forEach((index, i) => {
-        if (!todos && width < 350 && i > 0 && i < markers.length - 1) return;
-        ctx.textAlign = "center";
-        ctx.fillStyle = ink;
-        ctx.fillText(dataBr(pontos[index].data).slice(0, 5), Math.max(20, Math.min(width - 20, x(index))), bottom + 17);
-      });
-      pontos.forEach(({ evento, total, completo, cor: corDia }, index) => {
-        if (!evento && total != null && completo) return;
-        const domingo = evento === "Domingo";
-        const cor = domingo ? (grafite ? "#cad5e5" : "#43546c") :
-          evento ? (grafite ? "#ffcc74" : "#894509") : corDia;
-        const largura = Math.min(96, Math.max(1, intervalo - 3));
-        const centro = Math.max(largura / 2, Math.min(width - largura / 2, x(index)));
-        const legenda = largura >= 67 ? evento : largura >= 29 ? evento.slice(0,3) : "";
-        ctx.save();
-        ctx.fillStyle = cor;
-        ctx.globalAlpha = legenda ? .14 : .9;
-        ctx.beginPath();
-        ctx.roundRect(centro - largura / 2, bottom + 23, largura, legenda ? 20 : 4, 5);
-        ctx.fill();
-        if (legenda) {
-          ctx.globalAlpha = 1;
-          ctx.font = "600 11px Inter, sans-serif";
-          ctx.textAlign = "center";
-          ctx.fillText(legenda, centro, bottom + 37);
-        }
-        ctx.restore();
-      });
-      for (const grupo of grupos) {
-        ctx.fillStyle = accent;
-        const primeiro = grupo[0];
-        const inicio = inicioLinha(primeiro.index);
-        const fim = fimLinha(grupo[grupo.length - 1].index);
-        ctx.beginPath();
-        ctx.moveTo(inicio, y(primeiro.total));
-        if (grupo.length === 1) ctx.lineTo(fim, y(primeiro.total));
-        for (const { index, total } of grupo.slice(1)) ctx.lineTo(x(index), y(total));
-        ctx.strokeStyle = accent;
-        ctx.lineWidth = 2.2;
-        ctx.lineJoin = "round";
-        ctx.stroke();
-        if (intervalo > 15 && grupo.length > 1) {
-          for (const ponto of grupo) {
-            ctx.beginPath();
-            ctx.arc(x(ponto.index), y(ponto.total), 3.4, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-      }
-    }
-    const resize = new ResizeObserver(draw);
-    resize.observe(node);
-    const theme = new MutationObserver(draw);
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-tema"] });
-    window.addEventListener("beforeprint", draw);
-    window.addEventListener("afterprint", draw);
-    draw();
-    return () => {
-      resize.disconnect();
-      theme.disconnect();
-      window.removeEventListener("beforeprint", draw);
-      window.removeEventListener("afterprint", draw);
-    };
-  }, [report, indicador]);
+// A geometria da curva, os eixos e o texto usam a mesma unidade. O papel
+// nunca reutiliza as dimensões do telefone nem a densidade da tela.
+function Curva({ pontos, indicador, compacto }: {
+  pontos: PontoDia[]; indicador: Indicador; compacto: boolean;
+}) {
+  const largura = compacto ? 320 : 520, altura = compacto ? 190 : 202;
+  const inicio = 66, fim = largura - 24, topo = 18, base = altura - 32;
+  const valores = pontos.flatMap(p => p.total == null ? [] : [p.total]);
+  const menor = Math.min(0, ...valores);
+  const maior = Math.max(0, ...valores);
+  const x = (i: number) => inicio + (fim - inicio) * i / (pontos.length - 1);
+  const y = (n: number) => base - (base - topo) * (n - menor) / (maior - menor);
+  const divisoes = indicador === "pedidos" ? Math.min(4, maior - menor) : 4;
+  const marcas = Array.from({ length: divisoes + 1 }, (_, i) => {
+    const v = menor + (maior - menor) * i / divisoes;
+    return indicador === "pedidos" ? Math.round(v) : v;
+  });
+  const n = Math.min(pontos.length - 1, compacto ? 4 : 7);
+  const datas = Array.from({ length: n + 1 }, (_, i) => Math.round((pontos.length - 1) * i / n));
+  const curva = pontos.map(({ total }, i) => total == null ? "" :
+    (pontos[i - 1]?.total == null ? "M" : "L") + x(i) + " " + y(total)).join(" ");
+  return <svg className={compacto ? "nf-curva-compacta" : "nf-curva"}
+      aria-hidden="true" viewBox={`0 0 ${largura} ${altura}`} preserveAspectRatio="xMidYMid meet">
+    {marcas.map(v => <g key={v}>
+      <line x1={inicio} x2={fim} y1={y(v)} y2={y(v)} stroke="var(--line)" />
+      <text x={inicio - 8} y={y(v) + 4} textAnchor="end">{abreviado.format(v)}</text>
+    </g>)}
+    {datas.map(i => <text key={i} x={x(i)} y={base + 21} textAnchor="middle">
+      {dataBr(pontos[i].data).slice(0, 5)}
+    </text>)}
+    <path d={curva} stroke="var(--accent)" strokeWidth="2.4" strokeLinejoin="round" fill="none" />
+    {pontos.map(({ total, data }, i) => total == null ||
+      (pontos.length > 34 && (pontos[i - 1]?.total != null || pontos[i + 1]?.total != null)) ? null :
+      <circle key={data} cx={x(i)} cy={y(total)} r={3} fill="var(--accent)" />)}
+  </svg>;
+}
 
-  return (
-    <>
-    <canvas ref={canvas} className="metricas-chart" role="img"
-      aria-label={indicador === "pedidos"
-        ? "Pedidos válidos por dia. Os valores estão na tabela de vendas por dia."
-        : "Faturamento em reais por dia. Os valores estão na tabela de vendas por dia."} />
-    <CalendarioGrafico pontos={serie(report, indicador)} />
-    </>
-  );
+function GraficoVendas({ report, indicador }: { report: Vendas; indicador: Indicador }) {
+  const pontos = serie(report, indicador);
+  const observados = pontos.filter(p => p.total != null);
+  if (!observados.length) return null;
+  const primeiro = observados[0];
+  const pedidos = indicador === "pedidos";
+  const desenhar = observados.length > 1 && observados.some(p => p.total !== 0);
+  return <>
+    <div className="metricas-chart" role="img"
+        aria-label={(pedidos ? "Pedidos válidos" : "Faturamento em reais") +
+          " por dia. Os valores estão na tabela de vendas por dia."}>
+      {desenhar ? <>
+        <Curva pontos={pontos} indicador={indicador} compacto={false} />
+        <Curva pontos={pontos} indicador={indicador} compacto />
+      </> : <p className="nf-valor-dia">
+        <span>{observados.length === 1 ? dataBr(primeiro.data) : "Nos dias conferidos"}</span>
+        <strong>{pedidos ? numeros.format(primeiro.dia?.pedidos ?? 0) :
+          dinheiro(primeiro.dia?.faturamento_centavos ?? 0)}</strong>
+      </p>}
+    </div>
+    <CalendarioGrafico pontos={pontos} />
+  </>;
 }
 
 export function Metricas() {
@@ -348,7 +281,6 @@ export function Metricas() {
   });
   const [consulta, setConsulta] = useState<Periodo>(filtros);
   const [vendas, setVendas] = useState<Vendas>();
-  const [indicador, setIndicador] = useState<Indicador>("faturamento_centavos");
   const [busy, setBusy] = useState(true);
   const [erro, setErro] = useState("");
   const [filtroErro, setFiltroErro] = useState("");
@@ -381,34 +313,7 @@ export function Metricas() {
     };
   }, [consulta]);
 
-  const totals = vendas?.totais;
-  const pontos = vendas ? serie(vendas, "faturamento_centavos") : [];
-  const semLeitura = !pontos.some(p => p.total != null || p.zero || p.completo);
-  const incompletos = pontos.filter(p => !p.completo).length;
-  const kpis = totals && [
-    { title: "Faturamento", value: dinheiro(totals.faturamento_centavos), icon: Banknote, primary: true },
-    { title: "Pedidos válidos", value: numeros.format(totals.pedidos), icon: ShoppingBag },
-    { title: "Receita de produtos", value: dinheiro(totals.produtos_centavos), icon: Package },
-    { title: "Frete", value: dinheiro(totals.frete_centavos), icon: Truck },
-  ];
-  return (
-    <div className="metricas">
-      <header className="metricas-heading">
-        <div>
-          <p className="metricas-kicker"><span className="metricas-print-name">NexoFlow Métricas</span><span>FarmaLíder</span></p>
-          <h1>Vendas</h1>
-          <p>Homologação · Dados da VPS</p>
-        </div>
-        <div className="metricas-export">
-          <button className="metricas-secondary" disabled={!vendas || busy} onClick={() => window.print()}>
-            <Printer size={16} aria-hidden="true" /> Imprimir
-          </button>
-          <button className="refresh" title="Abra a impressão e selecione Salvar como PDF" disabled={!vendas || busy}
-            onClick={() => window.print()}>
-            Exportar PDF <ArrowUpRight size={16} aria-hidden="true" />
-          </button>
-        </div>
-      </header>
+  return <RelatorioVendas segmento="FARMA" ambiente="homologacao" vendas={vendas} busy={busy}>
       <form className="metricas-filter" onSubmit={(event) => {
         event.preventDefault();
         const intervalo = Date.parse(filtros.fim) - Date.parse(filtros.inicio);
@@ -429,11 +334,75 @@ export function Metricas() {
       {filtroErro && <p role="alert">{filtroErro}</p>}
       {busy && <p className="waiting" role="status">Consultando a publicação de vendas…</p>}
       {erro && <div className="error-panel" role="alert"><div><h2>Vendas indisponíveis</h2><p>{erro}</p></div></div>}
+  </RelatorioVendas>;
+}
+
+type Contexto = {
+  segmento: Segmento;
+  ambiente: "producao" | "homologacao";
+  vendas?: Vendas;
+  busy?: boolean;
+  children?: ReactNode;
+};
+
+export function RelatorioVendas({ vendas, segmento, ambiente, busy, children }: Contexto) {
+  const [indicador, setIndicador] = useState<Indicador>("faturamento_centavos");
+  const [preparando, preparar] = useState(false);
+  const marca = segmento === "FARMA" ? "FarmaLíder" : "Pets Líder";
+  const origem = ambiente === "producao" ? "Produção" : "Homologação";
+  const relatorio = useRef<HTMLDivElement>(null);
+  const impressao = useRef(false);
+  async function imprimir() {
+    if (impressao.current || !vendas || busy) return;
+    const alvo = relatorio.current;
+    const revisao = alvo?.dataset.edicao;
+    impressao.current = true;
+    preparar(true);
+    try {
+      await document.fonts.ready;
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      if (alvo?.isConnected && revisao && alvo.dataset.edicao === revisao) window.print();
+    } finally {
+      impressao.current = false;
+      preparar(false);
+    }
+  }
+  if (vendas && vendas.segmento !== segmento) return <p role="alert">Confira o segmento do relatório.</p>;
+  const edicao = vendas && !busy ? [ambiente, segmento, vendas.inicio, vendas.fim, vendas.revisao, indicador].join("|") : undefined;
+  const totals = vendas?.totais;
+  const pontos = vendas ? serie(vendas, "faturamento_centavos") : [];
+  const semLeitura = !pontos.some(p => p.total != null || p.zero || p.completo);
+  const incompletos = pontos.filter(p => !p.completo).length;
+  const kpis = totals && [
+    { title: "Faturamento", value: dinheiro(totals.faturamento_centavos), icon: Banknote, primary: true },
+    { title: "Pedidos válidos", value: numeros.format(totals.pedidos), icon: ShoppingBag },
+    { title: "Receita de produtos", value: dinheiro(totals.produtos_centavos), icon: Package },
+    { title: "Frete", value: dinheiro(totals.frete_centavos), icon: Truck },
+  ];
+  return (
+    <div className="metricas" ref={relatorio} data-edicao={edicao}>
+      <header className="metricas-heading">
+        <div>
+          <p className="metricas-kicker"><span className="metricas-print-name">NexoFlow Métricas</span><span>{marca}</span></p>
+          <h1>Vendas</h1>
+          <p>{origem} · Delivery</p>
+        </div>
+        <div className="metricas-export">
+          <button className="metricas-secondary" disabled={!vendas || busy || preparando} onClick={imprimir}>
+            <Printer size={16} aria-hidden="true" /> Imprimir
+          </button>
+          <button className="refresh" title="Abra a impressão e selecione Salvar como PDF" disabled={!vendas || busy || preparando}
+            onClick={imprimir}>
+            Exportar PDF <ArrowUpRight size={16} aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+      {children}
       {vendas && totals && kpis && (
         <>
           <div className="metricas-source">
             <span>{dataBr(vendas.inicio)} a {dataBr(vendas.fim)} · Belém</span>
-            <span title={vendas.revisao}>Revisão publicada v{vendas.versao}</span>
+            <span title={vendas.revisao}>{vendas.versao == null ? "Revisão " + vendas.revisao : "Revisão publicada v" + vendas.versao}</span>
           </div>
           <section className="metricas-kpis" aria-label="Indicadores de vendas">
             {kpis.map(({ title, value, icon: Icon, primary }) => (
@@ -452,10 +421,10 @@ export function Metricas() {
           ) : totals.pedidos === 0 && (
             <p className="metricas-empty" role="status">Sem vendas registradas na revisão para este período.</p>
           )}
-          <div className="metricas-graphs">
+          {!semLeitura && <div className="metricas-graphs">
               <section className="panel metricas-section" aria-labelledby="metricas-evolucao">
                 <div className="metricas-graph-head">
-                  <h2 id="metricas-evolucao">Evolução diária</h2>
+                  <h2 id="metricas-evolucao">{pontos.length === 1 ? "Vendas do dia" : "Evolução diária"}</h2>
                   <div className="metricas-graph-controls" role="group" aria-label="Indicador do gráfico">
                     <button className="metricas-secondary" aria-pressed={indicador === "faturamento_centavos"}
                       onClick={() => setIndicador("faturamento_centavos")}>Faturamento</button>
@@ -465,7 +434,7 @@ export function Metricas() {
                 </div>
                 <p className="metricas-unit">
                   {indicador === "pedidos" ? "Pedidos válidos" : "Faturamento em reais"}
-                  {vendas.dias.length < 1 + (Date.parse(vendas.fim) - Date.parse(vendas.inicio)) / umDia &&
+                  {pontos.some(p => p.total == null) &&
                     " · Dias sem registro ficam sem ponto no gráfico"}
                 </p>
                 <GraficoVendas report={vendas} indicador={indicador} />
@@ -487,14 +456,19 @@ export function Metricas() {
                     })}
                 </dl>
               </section>
-            </div>
+            </div>}
           <CalendarioVendas report={vendas} />
           {pontos.length > 0 && (
             <section className="panel metricas-section metricas-detail" aria-labelledby="metricas-dias">
               <h2 id="metricas-dias"><span className="nf-titulo-impresso">Vendas por dia</span><span className="nf-titulo-detalhe">Detalhamento financeiro diário</span></h2>
               <div className="metricas-table-wrap" tabIndex={0} role="region" aria-labelledby="metricas-dias">
                 <table className="metricas-table">
-                  <thead><tr><th scope="col">Data</th><th scope="col">Pedidos</th><th scope="col">Produtos</th>
+                  <thead>
+                      <tr className="nf-edicao-impressa"><th colSpan={5}>
+                        <span>{marca} · {origem} · {dataBr(vendas.inicio)} a {dataBr(vendas.fim)}</span>
+                        <span>Revisão {vendas.revisao}</span>
+                      </th></tr>
+                      <tr><th scope="col">Data</th><th scope="col">Pedidos</th><th scope="col">Produtos</th>
                     <th scope="col">Frete</th><th scope="col">Faturamento</th></tr></thead>
                   <tbody>{pontos.map(p => {
                     const valor = p.total != null ? p.dia : undefined;
@@ -510,7 +484,7 @@ export function Metricas() {
               </div>
             </section>
           )}
-          <p className="metricas-foot">Fonte PostgreSQL da VPS · FarmaLíder · Revisão {vendas.revisao}</p>
+          <p className="metricas-foot">Fonte PostgreSQL da VPS · {marca} · Revisão {vendas.revisao}</p>
         </>
       )}
     </div>
