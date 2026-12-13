@@ -14,6 +14,20 @@ O executor abre uma conexão PostgreSQL direta e exclusiva por requisição. A t
 
 Um timeout recuperável preserva o progresso disponível e gera recibo parcial. Outra execução com novo ID pode retomar a leitura. Se a resposta da gravação se perder, consultar primeiro o recibo do mesmo ID. A rota LGPD continua com sua transação e sua trava próprias.
 
+## Diagnóstico por janela
+
+O campo `dias[data].falhas` registra a rota fixa `GET pedidos/pet`, etapa (`controle_inicial`, `pagina` ou `controle_final`), limite, página, motivo, classe técnica e HTTP observado. A lista conserva inclusive falhas recuperadas pela subdivisão. O estado final continua dependendo da conferência da janela. O recibo dispensa URL completa, parâmetros de autenticação, corpo e texto bruto da exceção.
+
+| Falha sintética | Motivo | Classe | HTTP |
+|---|---|---|---|
+| Tempo de leitura excedido antes de obter resposta | FALHA_TRANSPORTE | ReadTimeout | nulo |
+| Servidor retornou 500 | ORIGEM_HTTP | HTTPError | 500 |
+| Resposta 200 com JSON indecodificável | JSON_INVALIDO | JSONDecodeError | 200 |
+| Resposta 200 com envelope inconsistente | PAGINA_INCOMPLETA | ValueError | 200 |
+| Limite da API | LIMITE_ORIGEM | HTTPError | 429 |
+
+O HTTP 200 identifica o transporte quando houve resposta. A decodificação ou a validação pode falhar em seguida. Um novo recibo após a retomada registra as falhas daquela tentativa. Preservar os monitores privados e as rotas de leitura humana no porte. Verificar a projeção da Central pela chave de materialização da mesma rotina e execução, inclusive nos parciais.
+
 ## Repasse e retomada
 
 - A unidade de repasse é uma janela diária. O Noturno inclui ontem e hoje, o Incremental inclui hoje. Cada rotina pode acrescentar até duas outras janelas abertas. Após a espera da fonte, a janela interrompida por HTTP 429 vem primeiro. No Incremental, as vagas adicionais priorizam os repasses por momento e ordem de encaminhamento. As demais seguem a tentativa mais antiga, com desempate por data.
@@ -56,7 +70,12 @@ Exemplo com dados fictícios para dois repasses e três posições. O par de cad
 }
 ```
 
-O contrato aceito é o da candidata. No recibo privado, `noturno` do mapa aponta para a execução de origem. Conferir `segmento`, `ambiente`, `rotina`, `execucao`, `leitura`, `dias[data].id`, `dias[data].fechado` e a lista ordenada `encaminhadas_ao_incremental`. Se o formato real divergir, manter a ativação bloqueada e validar um adaptador de leitura com os fontes do alvo. Preservar os recibos originais. O mapa fornece os dados de tentativa, geração e primeira observação quando ausentes do recibo. A conferência desses campos exige a evidência histórica do Work. Nas janelas sem repasse, a chave local é estável, `atualizado_legado` conserva o horário disponível e a primeira observação desta revisão começa na primeira tentativa.
+O Work encontrou oito janelas abertas, sete com `progresso._nf_fila`. O anexo identifica a chave. Os tipos e nomes internos da VPS ainda precisam ser confrontados com o executor instalado. A migração aceita dois caminhos de prova na cópia de teste.
+
+- **Fila embutida.** Na representação sintética testada, `_nf_fila` é objeto com `id`, `geracao`, `tentativas` e `primeira_observacao`. Quando há prioridade, exige `repasse` com `execucao`, `ordem` e `instante`. Se houver `espera`, exige `segmento`, `dia`, `geracao`, `limite`, `pagina` e `retomar_em`. O mapa precisa concordar com o controle e as posições pendentes. O ID e o prazo da fila são preservados mesmo sem um recibo de origem no formato da candidata. Uma janela declarada sem repasse conserva a chave já existente. Somente uma janela sem repasse e sem controle legado recebe chave local.
+- **Recibo da candidata.** O campo `noturno` do mapa aponta para a execução de origem. Conferir `segmento`, `ambiente`, `rotina`, `execucao`, `leitura`, `dias[data].id`, `dias[data].fechado` e a lista ordenada `encaminhadas_ao_incremental`. O mapa fornece os dados de tentativa, geração e primeira observação quando ausentes do recibo. A conferência desses campos exige a evidência histórica do Work.
+
+Se o formato real divergir, manter a ativação bloqueada e validar um adaptador de leitura com os fontes do alvo. Preservar os recibos originais. Comparar os IDs privados, a prioridade e a espera, incluindo as filas sem repasse, antes da liberação. O exemplo acima ilustra quatro dias e pode ser ampliado para cobrir todas as janelas abertas sem controle.
 
 ```bash
 python hub/operacao/pets/migrar_repasses.py --dsn-arquivo "$DSN_ARQUIVO" --mapa "$MAPA" --conferir
@@ -73,6 +92,8 @@ Antes da primeira coleta, com a cópia parada, a reversão abaixo aceita apenas 
 ```bash
 python hub/operacao/pets/migrar_repasses.py --dsn-arquivo "$DSN_ARQUIVO" --mapa "$MAPA" --reverter "$SHA256"
 ```
+
+Na retomada de uma janela parcial o executor atualiza também `progresso._nf_fila` na mesma transação do controle e do recibo. O repasse consumido sai das duas representações. Se a origem renovar a espera, ambas guardam o mesmo prazo e página. Campos auxiliares da fila permanecem privados. Se o leitor anterior alterar ID, geração, tentativa, repasse ou prazo em uma única representação, o executor bloqueia a leitura. A janela conferida descarta o checkpoint de páginas.
 
 Após avanço de qualquer janela do mapa, conservar a coluna e o estado mais recente. O comando rejeita o mapa antigo para evitar rearmar um repasse consumido. Interromper acionamentos e reconciliar IDs, prazos, gerações e saldos antes de restaurar um par de código e imagem comprovadamente compatível com o mesmo serviço. Manter a agenda suspensa se a versão anterior ignorar uma espera ou um repasse. Conferir saúde e reapresentar um ID já processado para demonstrar a reutilização do recibo.
 

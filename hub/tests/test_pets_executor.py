@@ -214,7 +214,10 @@ def test_resumes_from_pending_final_check_without_duplicating_rows(pet):
         return response(kw["params"])
 
     pet.session.get.side_effect = final_timeout
-    assert pet.run()["estado"] == "parcial"
+    parcial = pet.run()
+    assert parcial["estado"] == "parcial"
+    falha = next(iter(parcial["dias"].values()))["falhas"][0]
+    assert falha["etapa"] == "controle_final" and falha["http"] is None
     progress = pet.observer.execute("SELECT progresso FROM janelas").fetchone()[0]
     assert len(progress["lidos"]) == 1 and progress["fila"] == []
     assert pet.run("2")["estado"] == "concluida"
@@ -601,3 +604,54 @@ def test_retry_after_in_split_keeps_children_and_valid_orders(pet, clock):
     assert pet.run("2")["estado"] == "concluida"
     assert calls[4:] == [(1, 1), (1, 2), (1, 3), (1, 1)]
     assert pet.observer.execute("SELECT count(*) FROM pedidos").fetchone() == (3,)
+
+
+@pytest.mark.parametrize(
+    "cause,reason,kind,http",
+    [
+        ("timeout", "FALHA_TRANSPORTE", "ReadTimeout", None),
+        ("500", "ORIGEM_HTTP", "HTTPError", 500),
+        ("json", "JSON_INVALIDO", "JSONDecodeError", 200),
+        ("envelope", "PAGINA_INCOMPLETA", "ValueError", 200),
+    ],
+)
+def test_diagnostico_do_controle_inicial_sem_conteudo_privado(
+    pet, clock, cause, reason, kind, http
+):
+    private = "https://privado.invalid/?token=nao-divulgar"
+
+    def get(url, **kw):
+        if cause == "timeout":
+            raise requests.ReadTimeout(private)
+        if cause == "500":
+            return SimpleNamespace(status_code=500, text=private)
+        if cause == "envelope":
+            return SimpleNamespace(status_code=200, json=lambda: {"privado": private})
+        return SimpleNamespace(
+            status_code=200,
+            json=MagicMock(
+                side_effect=requests.exceptions.JSONDecodeError(private, private, 0)
+            ),
+        )
+
+    pet.session.get.side_effect = get
+    receipt = pet.run()
+    assert receipt["estado"] == "parcial"
+    resumo = receipt["dias"]["2026-12-13"]
+    assert resumo["informados"] is None and resumo["lidos"] == 0
+    assert resumo["falhas"] == [
+        dict(
+            rota="GET pedidos/pet",
+            etapa="controle_inicial",
+            motivo=reason,
+            classe=kind,
+            http=http,
+            pagina=1,
+            limite=1,
+        )
+    ]
+    assert "privado" not in json.dumps(receipt) and "token" not in json.dumps(receipt)
+    assert pet.run() == receipt and pet.session.get.call_count == 1
+    pet.session.get.side_effect = lambda url, **kw: response(kw["params"])
+    ok = pet.run("depois")
+    assert ok["estado"] == "concluida" and ok["dias"]["2026-12-13"]["falhas"] == []

@@ -63,20 +63,45 @@ def org(sess):
         raise ValueError("organização divergente")
 
 
+def conferir_fila_legada(controle, legado):
+    if legado is None:
+        return
+    erro = HTTPException(503, "Controle PET divergente da fila legada")
+    if not isinstance(legado, dict) or any(
+        legado.get(k) != controle.get(k) for k in ("id", "geracao", "tentativas")
+    ):
+        raise erro
+    for campo, prazo in (("repasse", "instante"), ("espera", "retomar_em")):
+        anterior, atual = legado.get(campo), controle.get(campo)
+        if anterior is None and atual is None:
+            continue
+        if not isinstance(anterior, dict) or not isinstance(atual, dict):
+            raise erro
+        if any(anterior.get(k) != v for k, v in atual.items() if k != prazo):
+            raise erro
+        try:
+            if datetime.fromisoformat(anterior[prazo]) != datetime.fromisoformat(
+                atual[prazo]
+            ):
+                raise erro
+        except (ValueError, KeyError, TypeError):
+            raise erro from None
+
+
 def corte_pedidos(db, hoje, noturno, recebidos=()):
     obrigatorios = [hoje - timedelta(days=1), hoje] if noturno else [hoje]
     # A prioridade de uma janela fora das duas vagas também pode mudar o corte.
-    fila = {
-        dia: (atualizado, controle or {}, versao, fechado)
-        for dia, atualizado, controle, versao, fechado in db.execute(
-            """SELECT dia,atualizado,controle_pet,xmin::text,fechado FROM janelas
-               WHERE NOT fechado OR dia=ANY(%s) ORDER BY atualizado,dia""",
-            (obrigatorios,),
-        )
-    }
-
-    if any(not isinstance(c, dict) for _, c, _, _ in fila.values()):
-        raise HTTPException(503, "Controle PET incompatível")
+    fila = {}
+    for dia, atualizado, controle, versao, fechado, legado in db.execute(
+        """SELECT dia,atualizado,controle_pet,xmin::text,fechado,progresso->'_nf_fila'
+           FROM janelas WHERE NOT fechado OR dia=ANY(%s) ORDER BY atualizado,dia""",
+        (obrigatorios,),
+    ):
+        if controle is not None and not isinstance(controle, dict):
+            raise HTTPException(503, "Controle PET incompatível")
+        if not fechado:
+            conferir_fila_legada(controle or {}, legado)
+        fila[dia] = (atualizado, controle or {}, versao, fechado)
 
     def prioridade(dia):
         _, controle, _, _ = fila[dia]
@@ -130,9 +155,24 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes):
     espera = None
     fim = monotonic() + 24
     chamadas = 0
+    falhas = []
+    motivo = classe = ""
+
+    def relatar(etapa, limite, pagina, status):
+        falhas.append(
+            dict(
+                rota="GET pedidos/pet",
+                etapa=etapa,
+                motivo=motivo,
+                classe=classe,
+                http=status or None,
+                pagina=pagina,
+                limite=limite,
+            )
+        )
 
     def ler(q, p):
-        nonlocal chamadas, espera
+        nonlocal chamadas, espera, motivo, classe
         chamadas += 1
         try:
             r = sess.get(
@@ -147,23 +187,50 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes):
                 timeout=(4, 9),
                 allow_redirects=False,
             )
-            if r.status_code == 429:
-                espera = dict(
-                    segmento="PET",
-                    dia=stamp,
-                    limite=q.limit,
-                    pagina=p,
-                    retomar_em=prazo_429(r.headers.get("Retry-After")).isoformat(),
+        except requests.RequestException as erro:
+            motivo = "FALHA_TRANSPORTE"
+            classe = next(
+                tipo.__name__
+                for tipo in (
+                    requests.ReadTimeout,
+                    requests.ConnectTimeout,
+                    requests.Timeout,
+                    requests.ConnectionError,
+                    requests.RequestException,
                 )
-                return 429, None
-            return (
-                r.status_code,
-                r.json()
-                if r.status_code == 200
-                else empty_history_envelope(r.status_code, r.text, p, q.limit),
+                if isinstance(erro, tipo)
             )
-        except (requests.RequestException, ValueError):
             return 0, None
+
+        codigo = r.status_code
+        motivo, classe = "PAGINA_INCOMPLETA", "ValueError"
+        if codigo == 429:
+            espera = dict(
+                segmento="PET",
+                dia=stamp,
+                limite=q.limit,
+                pagina=p,
+                retomar_em=prazo_429(r.headers.get("Retry-After")).isoformat(),
+            )
+            motivo, classe = "LIMITE_ORIGEM", "HTTPError"
+            return codigo, None
+        if codigo != 200:
+            dados = empty_history_envelope(codigo, r.text, p, q.limit)
+            if dados is None:
+                motivo, classe = "ORIGEM_HTTP", "HTTPError"
+            return codigo, dados
+        try:
+            return codigo, r.json()
+        except ValueError as erro:
+            motivo = "JSON_INVALIDO"
+            classe = (
+                "JSONDecodeError"
+                if isinstance(
+                    erro, (requests.exceptions.JSONDecodeError, json.JSONDecodeError)
+                )
+                else "ValueError"
+            )
+            return codigo, None
 
     def aceitar(oid, raw):
         record = normalize_order(raw, "PET", datetime.now(ZONE))
@@ -186,6 +253,7 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes):
         ler,
         aceitar,
         lambda: monotonic() < fim and chamadas < 24,
+        relatar=relatar,
     )
     # Se a âncora ou a contagem mudou, a página pertence a outro recorte.
     if progresso is None:
@@ -213,8 +281,13 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes):
         "fechado": ok and dia < hoje,
         "titulares_pendentes": len(pendentes),
         "titulares_divergentes": len(divergentes),
+        "falhas": falhas,
     }
-    mudou = anteriores is not None and progresso is not anteriores
+    mudou = (
+        anteriores is not None
+        and anteriores["total"] is not None
+        and progresso is not anteriores
+    )
     return resumo, None if ok else progresso, registros, espera, mudou
 
 
@@ -274,6 +347,48 @@ def iniciar_controle(instante, rotina, execucao):
     }
 
 
+def preparar_retomada(anterior, controle):
+    if not anterior:
+        return None
+    progresso = deepcopy(anterior)
+    progresso.pop("_nf_fila", None)
+    espera = controle.get("espera")
+    if espera:
+        interrompida = [espera["limite"], espera["pagina"]]
+        if interrompida in progresso["fila"]:
+            progresso["fila"].remove(interrompida)
+            progresso["fila"].insert(0, interrompida)
+    return progresso
+
+
+def atualizar_fila_legada(progresso, anterior, controle):
+    if controle["conferido_ate_o_corte"]:
+        return None
+    legado = dict((anterior or {}).get("_nf_fila", {}))
+    if progresso is None:
+        if not legado and not controle.get("repasse") and not controle.get("espera"):
+            return None
+        # Sem âncora confirmada, forçar nova amostra mesmo na volta de versão.
+        progresso = dict(total=None, primeiro=None, lidos={}, fila=[])
+    for chave in (
+        "id",
+        "geracao",
+        "tentativas",
+        "primeira_observacao",
+        "origem_noturno",
+        "repasse",
+        "espera",
+        "reaberta_de",
+        "conferido_ate_o_corte",
+    ):
+        if chave in controle:
+            legado[chave] = controle[chave]
+        else:
+            legado.pop(chave, None)
+    progresso["_nf_fila"] = legado
+    return progresso
+
+
 def coletar_pedidos(db, rotina, execucao):
     agora = datetime.now(ZONE)
     hoje = agora.date()
@@ -320,11 +435,11 @@ def coletar_pedidos(db, rotina, execucao):
         for ordem, dia in enumerate(dias):
             if bloqueado:
                 break
-            # ler_dia altera a fila recebida. O corte original precisa ficar intacto.
-            resumo, progressos[dia], registros, espera, mudou = ler_janela_pedidos(
-                sess, dia, hoje, deepcopy(anteriores.get(dia)), versoes
-            )
             controle = controles.get(dia) or iniciar_controle(agora, rotina, execucao)
+            progresso = preparar_retomada(anteriores.get(dia), controle)
+            resumo, progresso, registros, espera, mudou = ler_janela_pedidos(
+                sess, dia, hoje, progresso, versoes
+            )
             if (
                 controle.get("conferido_ate_o_corte")
                 and not resumo["conferido_ate_o_corte"]
@@ -356,6 +471,9 @@ def coletar_pedidos(db, rotina, execucao):
                 if repasse and not noturno:
                     # Receber consome a prioridade uma vez, mesmo em caso de falha.
                     recebidas.append(controle["id"])
+            progressos[dia] = atualizar_fila_legada(
+                progresso, anteriores.get(dia), controle
+            )
             controles[dia] = controle
             resumos[str(dia)] = {**resumo, **controle}
             for oid, registro in registros.items():

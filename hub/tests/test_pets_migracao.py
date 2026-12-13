@@ -276,3 +276,168 @@ def test_coluna_ausente_retornara_503_antes_do_get(pet, clock):
         pet.run()
     assert falha.value.status_code == 503
     pet.session.get.assert_not_called()
+
+
+def embutir(db, mapa):
+    db.execute("DELETE FROM recibos")
+    # Oito dias abertos, sete deles com controle embutido.
+    for dia in (1, 2, 3, 5, 9):
+        data = f"2026-12-{dia:02d}"
+        if data not in mapa["sem_repasse"]:
+            mapa["sem_repasse"].append(data)
+        controle = dict(
+            id=f"comum-{dia}",
+            geracao="anterior",
+            tentativas=9,
+            primeira_observacao="2026-12-10T12:00:00-03:00",
+        )
+        db.execute(
+            """INSERT INTO janelas(dia,progresso,fechado,atualizado)
+               VALUES (%s,%s,false,'2026-12-11 12:00-03')
+               ON CONFLICT(dia) DO UPDATE SET progresso=excluded.progresso""",
+            (
+                data,
+                Jsonb(
+                    dict(
+                        total=1,
+                        primeiro=str(dia),
+                        fila=[[1, 1]],
+                        lidos={},
+                        _nf_fila=controle,
+                    )
+                ),
+            ),
+        )
+    for ordem, (dia, item) in enumerate(mapa["repasses"].items()):
+        controle = {
+            k: item[k] for k in ("id", "geracao", "primeira_observacao", "tentativas")
+        }
+        controle["repasse"] = dict(
+            execucao="origem", ordem=ordem, instante="2026-12-13T00:10:02-03:00"
+        )
+        controle["auxiliar"] = "privado-nao-divulgar"
+        if ordem == 0:
+            controle["espera"] = dict(
+                segmento="PET",
+                dia=dia,
+                geracao=item["geracao"],
+                pagina=2,
+                limite=1,
+                retomar_em="2026-12-13T10:01:30-03:00",
+            )
+        db.execute(
+            "UPDATE janelas SET progresso=progresso || %s WHERE dia=%s",
+            (Jsonb({"_nf_fila": controle}), dia),
+        )
+
+
+def test_fila_embutida_ida_volta_prazo_e_prioridade(pet, clock, legado):
+    db = pet.observer
+    embutir(db, legado)
+    antes = estado(db)
+    plano = migrar(db, legado)
+    assert (plano["janelas"], plano["repasses"], plano["posicoes"]) == (8, 2, 3)
+    chave = plano["sha256"]
+    migrar(db, legado, aplicar=chave)
+    assert estado(db) == antes
+    assert db.execute("""SELECT count(*) FROM janelas WHERE NOT fechado AND
+        controle_pet->>'id'=progresso->'_nf_fila'->>'id'""").fetchone() == (7,)
+    migrar(db, legado, reverter=chave)
+    assert estado(db) == antes
+    migrar(db, legado, aplicar=chave)
+    clock.elapsed = 89
+    espera = pet.run("antes")
+    assert (
+        espera["retomar_em"] == "2026-12-13T10:01:30-03:00"
+        and not espera["recebidas_do_noturno"]
+    )
+    pet.session.get.assert_not_called()
+    clock.elapsed = 90
+    calls = []
+
+    def get(url, *, params, **kw):
+        dia = int(params["dataInicio"][-2:])
+        calls.append((dia, params["pagina"]))
+        if len(calls) == 2:
+            return response(params, status=500)
+        if dia == 13:
+            return response(params)
+        return page(params, total=2 if dia == 12 else 1, base=dia)
+
+    pet.session.get.side_effect = get
+    resultado = pet.run("retomada")
+    assert calls[:3] == [(12, 1), (12, 2), (12, 1)]
+    assert resultado["recebidas_do_noturno"] == ["legado-12", "legado-7"]
+    assert "privado-nao-divulgar" not in json.dumps(resultado)
+    progresso, atual = db.execute(
+        "SELECT progresso,controle_pet FROM janelas WHERE dia='2026-12-12'"
+    ).fetchone()
+    assert progresso["fila"] == [[1, 2]]
+    retro = progresso["_nf_fila"]
+    assert retro["auxiliar"] == "privado-nao-divulgar"
+    assert "espera" not in retro and "repasse" not in retro
+    assert retro["tentativas"] == atual["tentativas"] == 26
+    assert retro["id"] == atual["id"] == "legado-12"
+    assert resultado["dias"]["2026-12-12"]["falhas"][0]["etapa"] == "pagina"
+
+
+def test_novo_429_atualiza_ambas_representacoes_na_mesma_transacao(pet, clock, legado):
+    db = pet.observer
+    embutir(db, legado)
+    chave = migrar(db, legado)["sha256"]
+    migrar(db, legado, aplicar=chave)
+    clock.elapsed = 90
+
+    def obter(url, *, params, **kwargs):
+        if pet.session.get.call_count == 2:
+            falha = response(params, status=429)
+            falha.headers = {"Retry-After": "90"}
+            return falha
+        return page(params, total=2, base=12)
+
+    pet.session.get.side_effect = obter
+    novo = pet.run("429")
+    assert novo["retomar_em"] == "2026-12-13T10:03:00-03:00"
+    assert novo["recebidas_do_noturno"] == ["legado-12"]
+    controle, retro = (
+        db.execute("""SELECT controle_pet,progresso->'_nf_fila' FROM janelas
+                                   WHERE dia='2026-12-12'""").fetchone()
+    )
+    assert controle["espera"] == retro["espera"]
+    assert retro["espera"]["retomar_em"] == novo["retomar_em"]
+    assert "repasse" not in retro and retro["id"] == controle["id"]
+    clock.elapsed = 179
+    assert pet.run("antes", "noturno")["retomar_em"] == novo["retomar_em"]
+    assert pet.session.get.call_count == 2
+    with pytest.raises(ValueError):
+        migrar(db, legado, reverter=chave)
+
+
+@pytest.mark.parametrize("campo", ["id", "geracao", "tentativas", "espera", "repasse"])
+def test_fila_embutida_divergente_bloqueia_migracao(pet, legado, campo):
+    db = pet.observer
+    embutir(db, legado)
+    db.execute(
+        """UPDATE janelas SET progresso = jsonb_set(progresso, %s, '"incompativel"')
+           WHERE dia = '2026-12-12'""",
+        (["_nf_fila", campo],),
+    )
+    with pytest.raises(ValueError):
+        migrar(db, legado)
+    assert all(c is None for _, c, _ in controles(db))
+
+
+def test_espera_alterada_por_leitor_anterior_bloqueia_antes_da_consulta(
+    pet, clock, legado
+):
+    db = pet.observer
+    embutir(db, legado)
+    migrar(db, legado, aplicar=migrar(db, legado)["sha256"])
+    db.execute("""UPDATE janelas SET progresso=jsonb_set(progresso,
+                  '{_nf_fila,espera,retomar_em}','"2026-12-13T11:00:00-03:00"')
+                  WHERE dia='2026-12-12'""")
+    clock.elapsed = 90
+    with pytest.raises(HTTPException) as falha:
+        pet.run("mudou")
+    assert falha.value.status_code == 503
+    pet.session.get.assert_not_called()

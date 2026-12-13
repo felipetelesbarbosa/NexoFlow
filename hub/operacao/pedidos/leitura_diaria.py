@@ -2,12 +2,9 @@
 from order_history import HistoryQuery, identity, page_envelope
 
 
-def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel):
-    def pagina(tamanho, numero):
-        consulta = HistoryQuery(segmento, dia, dia, tamanho)
-        status, dados = ler(consulta, numero)
-        if dados is None:
-            return status, None
+def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel, *, relatar=None):
+    def conferir(dados, consulta, numero):
+        tamanho = consulta.limit
         linhas, total, _ = page_envelope(dados, consulta, numero)
         esperado = min(tamanho, max(0, total - (numero - 1) * tamanho))
         if len(linhas) != esperado:
@@ -16,11 +13,24 @@ def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel):
             capa = linha["capa"]
             if capa.get("segmento", "").upper() != segmento or not consulta.contains(capa.get("emissao")):
                 raise ValueError("DATA_OU_SEGMENTO_DIVERGENTE")
-        return status, (linhas, total)
+        return linhas, total
+
+    def pagina(tamanho, numero, etapa="pagina"):
+        consulta = HistoryQuery(segmento, dia, dia, tamanho)
+        status, dados = ler(consulta, numero)
+        if dados is not None:
+            try:
+                return status, conferir(dados, consulta, numero)
+            except (ValueError, KeyError, AttributeError, TypeError):
+                if relatar is None:
+                    raise
+        if relatar is not None:
+            relatar(etapa, tamanho, numero, status)
+        return status, None
 
     if not disponivel():
         return anterior, False
-    _, amostra = pagina(1, 1)
+    _, amostra = pagina(1, 1, "controle_inicial")
     if amostra is None:
         return anterior, False
     linhas, total = amostra
@@ -60,7 +70,7 @@ def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel):
     anterior["fila"] = fila + repetir
     if anterior["fila"] or not disponivel():
         return anterior, False
-    _, fim = pagina(1, 1)
+    _, fim = pagina(1, 1, "controle_final")
     if fim is None:
         return anterior, False
     mesma_origem = fim[1] == total and (not total or identity(fim[0][0]["capa"]["id"]) == primeiro)

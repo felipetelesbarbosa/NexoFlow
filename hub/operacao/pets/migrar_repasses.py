@@ -32,6 +32,70 @@ def instante(valor):
     return dt.astimezone(ZONE).isoformat()
 
 
+def fila_embutida(progresso, dia):
+    if not progresso or "_nf_fila" not in progresso:
+        return None
+    fila = progresso["_nf_fila"]
+    exigir(
+        isinstance(fila, dict)
+        and all(
+            isinstance(fila.get(k), str) and fila[k].strip() for k in ("id", "geracao")
+        )
+        and type(fila.get("tentativas")) is int
+        and fila["tentativas"] >= 0
+        and fila.get("segmento", "PET") == "PET"
+        and fila.get("dia", dia) == dia
+        and fila.get("ambiente", "homologacao") == "homologacao",
+        "Controle legado incompatível",
+    )
+    # Campos auxiliares permanecem em progresso. Nunca copiar o objeto
+    # privado inteiro para o controle que participa do recibo.
+    controle = {
+        "id": fila["id"],
+        "geracao": fila["geracao"],
+        "tentativas": fila["tentativas"],
+        "primeira_observacao": instante(fila["primeira_observacao"]),
+        "origem": "legado",
+    }
+    if "repasse" in fila:
+        r = fila["repasse"]
+        exigir(
+            isinstance(r, dict)
+            and isinstance(r.get("execucao"), str)
+            and r["execucao"].strip()
+            and type(r.get("ordem")) is int
+            and r["ordem"] >= 0
+            and fila.get("origem_noturno", r["execucao"]) == r["execucao"],
+            "Origem do repasse incompatível",
+        )
+        controle["repasse"] = dict(
+            execucao=r["execucao"], ordem=r["ordem"], instante=instante(r["instante"])
+        )
+    if "espera" in fila:
+        e = fila["espera"]
+        exigir(
+            isinstance(e, dict)
+            and e.get("segmento") == "PET"
+            and e.get("dia") == dia
+            and e.get("geracao") == fila["geracao"]
+            and all(type(e.get(k)) is int and e[k] > 0 for k in ("limite", "pagina"))
+            and (
+                [e["limite"], e["pagina"]] == [1, 1]
+                or [e["limite"], e["pagina"]] in progresso["fila"]
+            ),
+            "Espera legada incompatível",
+        )
+        controle["espera"] = dict(
+            segmento="PET",
+            dia=dia,
+            geracao=fila["geracao"],
+            limite=e["limite"],
+            pagina=e["pagina"],
+            retomar_em=instante(e["retomar_em"]),
+        )
+    return controle
+
+
 def controles_legados(db, mapa):
     exigir(
         set(mapa) == {"segmento", "ambiente", "repasses", "sem_repasse"}
@@ -55,6 +119,7 @@ def controles_legados(db, mapa):
     legadas = {dia for dia, (_, _, c) in abertas.items() if c is None}
     exigir(legadas <= dias <= abertas.keys(), "Mapa incompleto ou janela encerrada")
     usados = {c["id"] for d, (_, _, c) in abertas.items() if d not in dias}
+    embutidas = {dia: fila_embutida(abertas[dia][0], dia) for dia in dias}
     fontes = {}
     for execucao, resultado in db.execute(
         """SELECT execucao,resultado FROM recibos WHERE rotina='noturno'
@@ -69,6 +134,7 @@ def controles_legados(db, mapa):
             exigir(
                 all(
                     resultado["dias"][d].get("conferido_ate_o_corte") is True
+                    or embutidas[d] is not None
                     for d in relacionados
                 ),
                 "Recibo parcial sem identificação dos repasses",
@@ -97,16 +163,21 @@ def controles_legados(db, mapa):
     posicoes = 0
     for dia in sorted(dias):
         progresso, atualizado, _ = abertas[dia]
-        # A data identifica uma linha no legado. Somente o recibo comprova o repasse.
-        chave = f"PET/homologacao/{dia}/{atualizado}"
-        controle: dict[str, object] = dict(
-            id=uuid5(NAMESPACE_URL, chave).hex,
-            geracao=uuid5(NAMESPACE_URL, chave + "/geracao").hex,
-            origem="legado",
-            atualizado_legado=atualizado,
-            primeira_observacao=None,
-            tentativas=0,
-        )
+        legado = embutidas[dia]
+        controle: dict[str, object] = {"atualizado_legado": atualizado}
+        if legado is not None:
+            exigir(("repasse" in legado) == (dia in repasses), "Prioridade divergente")
+            controle.update(legado)
+        elif dia not in repasses:
+            # Só a janela declarada sem repasse e sem ID legado recebe uma chave local.
+            chave = f"PET/homologacao/{dia}/{atualizado}"
+            controle.update(
+                id=uuid5(NAMESPACE_URL, chave).hex,
+                geracao=uuid5(NAMESPACE_URL, chave + "/geracao").hex,
+                origem="legado",
+                primeira_observacao=None,
+                tentativas=0,
+            )
         if dia in repasses:
             entrada = repasses[dia]
             exigir(
@@ -131,19 +202,41 @@ def controles_legados(db, mapa):
                 "Identidade ou tentativas inválidas",
             )
             oid, origem = entrada["id"], entrada["noturno"]
-            recibo = fontes[origem]
-            janela = recibo["dias"][dia]
-            exigir(
-                recibo["segmento"] == "PET"
-                and recibo["ambiente"] == "homologacao"
-                and recibo["rotina"] == "noturno"
-                and recibo["execucao"] == origem
-                and janela["id"] == oid
-                and janela["fechado"] is False
-                and not janela.get("conferido_ate_o_corte")
-                and oid in recibo["encaminhadas_ao_incremental"],
-                "Origem não comprovada",
-            )
+            prioridade = None
+            if legado is not None:
+                prioridade = legado["repasse"]
+                exigir(
+                    prioridade["execucao"] == origem
+                    and all(
+                        legado[k] == entrada[k] for k in ("id", "geracao", "tentativas")
+                    )
+                    and legado["primeira_observacao"]
+                    == instante(entrada["primeira_observacao"]),
+                    "Mapa divergente da fila embutida",
+                )
+            recibo = fontes.get(origem)
+            janela = {}
+            if recibo is not None:
+                janela = recibo["dias"][dia]
+                exigir(
+                    recibo["segmento"] == "PET"
+                    and recibo["ambiente"] == "homologacao"
+                    and recibo["rotina"] == "noturno"
+                    and recibo["execucao"] == origem
+                    and janela["id"] == oid
+                    and janela["fechado"] is False
+                    and not janela.get("conferido_ate_o_corte")
+                    and oid in recibo["encaminhadas_ao_incremental"],
+                    "Origem não comprovada",
+                )
+                if prioridade is None:
+                    prioridade = dict(
+                        execucao=origem,
+                        instante=instante(recibo["leitura"]),
+                        ordem=recibo["encaminhadas_ao_incremental"].index(oid),
+                    )
+            if prioridade is None:
+                raise ValueError("Faltam metadados de repasse na janela ou recibo")
             fila = entrada["fila"]
             exigir(
                 isinstance(fila, list)
@@ -160,7 +253,7 @@ def controles_legados(db, mapa):
             )
             posicoes += len(fila)
             primeira = instante(entrada["primeira_observacao"])
-            leitura = instante(recibo["leitura"])
+            leitura = prioridade["instante"]
             exigir(
                 primeira <= leitura and primeira <= atualizado, "Cronologia divergente"
             )
@@ -181,11 +274,7 @@ def controles_legados(db, mapa):
                 origem=f"noturno:{origem}",
                 origem_noturno=origem,
                 primeira_observacao=primeira,
-                repasse=dict(
-                    execucao=origem,
-                    instante=leitura,
-                    ordem=recibo["encaminhadas_ao_incremental"].index(oid),
-                ),
+                repasse=prioridade,
             )
         exigir(controle["id"] not in usados, "ID de janela em conflito")
         usados.add(controle["id"])
