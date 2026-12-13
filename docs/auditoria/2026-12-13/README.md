@@ -66,3 +66,17 @@ O componente `RelatorioVendas` usa o relatório já lido e não consulta outra r
 ### CAC do período
 
 O produtor e a consulta de atribuição v2 trabalham em conjunto. Compradores distintos com pedido atribuído entram mesmo após uma venda orgânica. Preservar o dia do clique no fuso da conta, comprar após a abertura e até 168 horas inclusivas do clique, inclusive em conversa direta e virada de mês. A base legada sem essa evidência permanece em conferência. Não sobrescrever uma revisão READY. O leitor da Central da linha do PR 44 tem uma candidata independente. A implantação exige comparar os dois contratos e a origem do painel ativo, preservando o leitor anterior até o aceite.
+
+## Conferência adicional após o corte das 16h00 de Belém
+
+O retorno operacional de 13/12 separa a restauração dos dados da reversão do serviço. A restauração de três bancos PostgreSQL e três bancos SQLite em isolamento foi informada como aprovada no escopo ensaiado. Ainda falta a imagem anterior elegível para o ciclo de ida e volta. O inventário reportou correspondência de 28 entre 153 arquivos e nenhuma revisão integral. Um arquivo sem correspondência pode ser um produto do build ou uma versão de suporte. Confirmar a origem de cada componente antes de portar as alterações.
+
+| Componente | Conferência da candidata em isolamento |
+| --- | --- |
+| Esquema do Hub | Seguir a [conferência em leitura](../../../hub/README.md) com as migrações 001 a 009. Comparar a assinatura da visão com o banco de referência da mesma versão de PostgreSQL. Não repetir DDL em base 009 nem regredir uma base mais nova. |
+| Histórico | Executar [tarefas concorrentes](../../../hub/tests/test_history_generation.py) nos dois segmentos. Após erro nas páginas 1 e 2, deixar a segunda tarefa avançar e retomar a primeira. Conferir a geração, o recibo e o total de cada tarefa. Um cursor antigo sem origem comprovada exige nova leitura segregada. |
+| CAC | Usar no mesmo ambiente o produtor deste PR e o [leitor do PR 54](https://github.com/felipetelesbarbosa/NexoFlow/pull/54). Mesma geração e conjunto de pedidos no resumo e nas buscas. Testar reentrega idêntica, conflito de anúncio, ausência de chave e sobreposição de revisões. Uma nova evidência precisa de uma coleta íntegra. Nunca inventar chaves para a READY vigente. |
+| Vendas | Conferir zero pedidos com R$ 5,00 de frete, dia vazio sem leitura, dia concluído sem vendas e movimento parcial. Repetir na Web instalada em cópia privada, com os relatórios completos dos dois segmentos e em aparelho físico. |
+| Pets | Para os dois repasses do Noturno, usar o [procedimento de migração do PR 53](https://github.com/felipetelesbarbosa/NexoFlow/pull/53) numa cópia isolada. As posições da fila de pedidos e os atendimentos em revisão são unidades diferentes. |
+
+Preservar o escritor atual, a última READY, os marcos de retomada e as versões de serviço. Validar admissão e exclusão da Recompra separadamente em ensaio controlado. A ausência de recibo final não autoriza reaplicação. A passagem de um teste sintético ou de uma execução técnica do n8n não encerra um saldo comercial.
