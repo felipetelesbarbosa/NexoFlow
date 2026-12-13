@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
-from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -67,16 +67,19 @@ def corte_pedidos(db, hoje, noturno, recebidos=()):
     obrigatorios = [hoje - timedelta(days=1), hoje] if noturno else [hoje]
     # A prioridade de uma janela fora das duas vagas também pode mudar o corte.
     fila = {
-        dia: (atualizado, controle or {}, versao)
-        for dia, atualizado, controle, versao in db.execute(
-            """SELECT dia,atualizado,controle_pet,xmin::text FROM janelas
+        dia: (atualizado, controle or {}, versao, fechado)
+        for dia, atualizado, controle, versao, fechado in db.execute(
+            """SELECT dia,atualizado,controle_pet,xmin::text,fechado FROM janelas
                WHERE NOT fechado OR dia=ANY(%s) ORDER BY atualizado,dia""",
             (obrigatorios,),
         )
     }
 
+    if any(not isinstance(c, dict) for _, c, _, _ in fila.values()):
+        raise HTTPException(503, "Controle PET incompatível")
+
     def prioridade(dia):
-        _, controle, _ = fila[dia]
+        _, controle, _, _ = fila[dia]
         if controle.get("espera"):
             return (0,)
         if not noturno and (repasse := controle.get("repasse")):
@@ -279,21 +282,26 @@ def coletar_pedidos(db, rotina, execucao):
         anterior = recibo(db, rotina, execucao)
         if anterior is not None:
             return anterior
+        if not db.execute(
+            """SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('janelas')
+               AND attname='controle_pet' AND atttypid='jsonb'::regtype
+               AND NOT attisdropped AND NOT attnotnull)"""
+        ).fetchone()[0]:
+            raise HTTPException(503, "Esquema de controle PET ausente ou incompatível")
         corte = corte_pedidos(db, hoje, noturno)
 
     dias, fila, anteriores, versoes = corte
     controles = {}
-    for dia, (atualizado, controle, _) in fila.items():
-        if controle:
-            controles[dia] = dict(controle)
-            continue
-        # O legado só comprova a última atualização. Gere uma chave local
-        # estável até a primeira tentativa sem regravar as janelas adiadas.
-        legado = atualizado.astimezone(ZONE).isoformat()
-        controles[dia] = dict(
-            iniciar_controle(agora, rotina, execucao),
-            id=uuid5(NAMESPACE_URL, f"PET/{AMBIENTE}/{dia}/{legado}").hex,
-            atualizado_legado=legado,
+    for dia, (_, controle, _, fechado) in fila.items():
+        if not fechado and (
+            not controle.get("id")
+            or not controle.get("geracao")
+            or type(controle.get("tentativas")) is not int
+            or controle["tentativas"] < 0
+        ):
+            raise HTTPException(503, "Migração dos repasses PET pendente")
+        controles[dia] = (
+            dict(controle) if controle else iniciar_controle(agora, rotina, execucao)
         )
     resumos, progressos, pedidos = {}, {}, {}
     encaminhadas, recebidas = [], []
@@ -327,6 +335,8 @@ def coletar_pedidos(db, rotina, execucao):
                 )
             if mudou:
                 controle["geracao"] = uuid4().hex
+            if controle.get("primeira_observacao") is None:
+                controle["primeira_observacao"] = agora.isoformat()
             controle["tentativas"] += 1
             controle["conferido_ate_o_corte"] = resumo["conferido_ate_o_corte"]
             controle.pop("espera", None)

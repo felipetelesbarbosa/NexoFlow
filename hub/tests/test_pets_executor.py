@@ -13,6 +13,7 @@ import psycopg
 import pytest
 import requests
 from fastapi import HTTPException
+from operacao.pets.migrar_repasses import migrar
 from operacao.pets.provisionar import SQL_CONTROLE_JANELAS
 from psycopg import sql
 from psycopg.pq import TransactionStatus
@@ -292,12 +293,21 @@ def test_wrong_session_blocks_before_network_access(pet):
     pet.session.get.assert_not_called()
 
 
+def migrate_ordinary(pet, days):
+    inventory = dict(
+        segmento="PET", ambiente="homologacao", repasses={}, sem_repasse=days
+    )
+    plan = migrar(pet.observer, inventory)
+    assert migrar(pet.observer, inventory, aplicar=plan["sha256"])["aplicada"]
+
+
 def old_windows(pet):
     pet.observer.execute("""
         INSERT INTO janelas(dia,progresso,fechado,atualizado)
         SELECT date '2026-12-01'+d-1, NULL, false, now() - interval '24 hours' + i*interval '1 hour'
         FROM unnest(ARRAY[7,4,9,10]) WITH ORDINALITY AS dias(d,i)
     """)
+    migrate_ordinary(pet, [f"2026-12-{d:02d}" for d in (7, 4, 9, 10)])
 
 
 @pytest.fixture
@@ -557,6 +567,7 @@ def test_legacy_checkpoint_with_unconfirmed_owner_is_retried(pet, clock):
         """INSERT INTO pedidos VALUES('20261213','2026-12-13','{"owner":""}')"""
     )
     pet.observer.execute(SQL_CONTROLE_JANELAS)
+    migrate_ordinary(pet, ["2026-12-13"])
     pet.session.get.side_effect = lambda url, **kw: response(kw["params"])
     first = pet.run()
     assert first["estado"] == "parcial"

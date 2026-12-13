@@ -207,6 +207,7 @@ def main():
                         "hub/tests/test_history.py",
                         "hub/tests/test_pets_aberturas.py",
                         "hub/tests/test_pets_executor.py",
+                        "hub/tests/test_pets_migracao.py",
                         "hub/tests/test_pets_historico.py",
                         *(["hub/tests/test_central.py"] if args.central else []),
                         "-q",
@@ -244,8 +245,13 @@ def main():
             command([*compose, "up", "-d", "api", "worker"])
             first = store.create("FARMA", "teste", "persistencia", "normal")
 
+            def task_record(item, segment="FARMA"):
+                record = store.get(segment, item["id"])
+                assert record is not None, "Tarefa de homologação ausente"
+                return record
+
             def completed(item, segment="FARMA"):
-                return store.get(segment, item["id"])["estado"] == "concluida"
+                return task_record(item, segment)["estado"] == "concluida"
 
             wait(lambda: completed(first), "worker_real")
             api = cid("api")
@@ -275,7 +281,7 @@ def main():
                 "historico_api_worker_postgresql",
             )
             assert (
-                store.get("PET", history_task["id"])["resultado"][
+                task_record(history_task, "PET")["resultado"][
                     "faturamento_centavos"
                 ]
                 == 1640000
@@ -300,14 +306,14 @@ def main():
                 lambda: completed(crashed),
                 "retomada_lease_real_apos_processo_interrompido",
             )
-            assert store.get("FARMA", crashed["id"])["tentativa"] == 2
+            assert task_record(crashed)["tentativa"] == 2
             assert len(store.checkpoints(crashed)) == 2
             command([*compose, "restart", "api", "worker", "postgres-hml"])
             wait(pg_ready, "postgresql_reiniciado")
             wait(lambda: store.ready(), "schema_persistido")
             assert completed(first) and completed(crashed)
             assert completed(history_task, "PET")
-            assert store.get("PET", history_task["id"])["resultado"]["received"] == 205
+            assert task_record(history_task, "PET")["resultado"]["received"] == 205
             other = store.create("PET", "n8n", "recuperacao", "normal")
             wait(lambda: completed(other, "PET"), "pet_apos_reinicio")
             if args.central:
@@ -399,9 +405,10 @@ def main():
                     "health_" + service,
                 )
             with store.connect() as db:
-                assert not db.execute(
+                role = db.execute(
                     "SELECT rolsuper FROM pg_roles WHERE rolname=current_user"
-                ).fetchone()["rolsuper"]
+                ).fetchone()
+                assert role is not None and not role["rolsuper"]
             print(
                 '{"estado":"homologacao_docker_aprovada","escritas_externas":0}',
                 flush=True,

@@ -7,6 +7,16 @@ from pathlib import Path
 
 SQL_CONTROLE_JANELAS = "ALTER TABLE janelas ADD COLUMN IF NOT EXISTS controle_pet jsonb;"
 
+SQL_PRONTIDAO_JANELAS = """DO $$ BEGIN
+ IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('janelas')
+      AND attname='controle_pet' AND atttypid='jsonb'::regtype AND NOT attisdropped AND NOT attnotnull)
+    OR EXISTS (SELECT FROM janelas WHERE NOT fechado AND (
+        COALESCE(controle_pet->>'id','')='' OR COALESCE(controle_pet->>'geracao','')=''
+        OR jsonb_typeof(controle_pet->'tentativas') IS DISTINCT FROM 'number')) THEN
+    RAISE EXCEPTION 'Migração dos repasses PET pendente';
+ END IF;
+END $$;"""
+
 
 def cmd(*args,data=None):
     return subprocess.run(list(args),check=True,input=data,text=True,stdout=subprocess.PIPE).stdout.strip()
@@ -76,6 +86,7 @@ SET LOCAL search_path=pet_coleta,pg_catalog;
 CREATE TABLE IF NOT EXISTS pedidos(pedido text PRIMARY KEY,dia date NOT NULL,registro jsonb NOT NULL);
 CREATE TABLE IF NOT EXISTS janelas(dia date PRIMARY KEY,progresso jsonb,fechado boolean NOT NULL,atualizado timestamptz NOT NULL);
 {SQL_CONTROLE_JANELAS}
+{SQL_PRONTIDAO_JANELAS}
 CREATE TABLE IF NOT EXISTS lgpd_pendente(uid uuid PRIMARY KEY,retomar timestamptz DEFAULT now() NOT NULL);
 CREATE TABLE IF NOT EXISTS cursores(nome text PRIMARY KEY,instante timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS recibos(rotina text,execucao text,resultado jsonb NOT NULL,PRIMARY KEY(rotina,execucao));

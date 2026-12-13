@@ -21,17 +21,60 @@ Um timeout recuperável preserva o progresso disponível e gera recibo parcial. 
 - O controle guarda origem, geração, primeira observação, tentativas e, em uma reabertura, a ligação com o ID anterior. A revalidação do total e do primeiro ID ocorre antes de reutilizar as posições. Uma mudança da origem reinicia a geração. Um titular ausente ou divergente mantém a posição na fila e o resultado parcial. O titular confirmado e os valores já gravados permanecem intactos até nova resposta compatível. A contagem de divergências no recibo dispensa expor titulares.
 - HTTP 429 interrompe a rodada das duas rotinas que usam esta fonte PET. A janela guarda segmento, data, geração, limite, página e prazo mínimo. O executor entende `Retry-After` em segundos ou data HTTP e usa 60 segundos para cabeçalho ausente ou inválido. Um novo ID antes de `retomar_em` recebe um parcial sem GET e sem consumir o repasse. O executor retorna e libera a trava, sem dormir ou criar outra agenda. Ao retomar, a primeira consulta verifica a origem. A página interrompida precede as demais, inclusive após divisão por HTTP 5xx. Uma confirmação final pendente reaproveita as posições já lidas.
 
-## Esquema e reversão em homologação isolada
+## Migração dos repasses em cópia isolada de homologação
 
-O provisionamento versionado inclui `SQL_CONTROLE_JANELAS`. Para uma cópia de teste existente, o proprietário do esquema aplica apenas o DDL aditivo antes de iniciar a candidata. O executor mantém as permissões de leitura e escrita. O script completo de provisionamento também configura redes e serviços dos dois ambientes.
+Apenas criar a coluna deixa as prioridades antigas sem representação. O provisionamento verifica a prontidão antes de iniciar serviços. O executor também devolve HTTP 503 antes dos GETs de uma nova coleta se faltar a coluna ou uma janela aberta estiver sem controle. O recibo de execução anterior continua disponível pela rotina e pelo ID originais. A rota de saúde verifica apenas o processo.
+
+1. Suspender os acionamentos e os escritores da cópia. Registrar o par imagem e fonte montada, a versão do esquema, os recibos e a fotografia das janelas antes da alteração. O administrador prepara a coluna abaixo na cópia. O provisionador completo configura os dois ambientes e as redes.
+2. Confrontar os IDs e as datas com os recibos privados do Noturno. Para cada janela aberta sem controle, identificar o repasse ainda pendente ou declarar explicitamente a ausência de repasse. Comparar a geração, a tentativa acumulada, a primeira observação e a fila ordenada com a evidência da mesma janela. Um recibo de recebimento anterior, sozinho, não comprova a baixa. Não deduzir o ID de repasse da data ou da idade.
+3. Usar o arquivo de conexão privado da cópia com banco `nexoflow_datastudio_homologacao` e esquema `pet_coleta` em primeiro lugar no caminho de busca. A suíte usa o banco descartável `nexoflow_hub_hml` e esquemas temporários `pet_test_*`. O utilitário recusa o banco de produção.
+4. Conferir o mapa e os totais antes de aplicar. A mesma revisão deve ser aprovada na aplicação. Repetir a conferência e exigir `aplicada=true` com os mesmos totais e SHA-256. Reconciliar as filas e recibos antes de habilitar o serviço.
 
 ```sql
 ALTER TABLE pet_coleta.janelas ADD COLUMN IF NOT EXISTS controle_pet jsonb;
 ```
 
-Verificar que a coluna é JSONB e aceita nulos. Conservar `progresso`, `atualizado` e os recibos anteriores. As linhas legadas sem controle recebem uma chave local estável pela data e última atualização. A primeira observação desta versão começa quando o controle é persistido. A data anterior fica em `atualizado_legado`. O horário original da primeira falha e o ID de repasse da VPS exigem as evidências do executor instalado. Mapear esses campos antes de testar o porte.
+Exemplo com dados fictícios para dois repasses e três posições. O par de cada entrada em `fila` contém limite e página. Conservar o mapa e o arquivo de conexão fora do Git.
 
-Na reversão, interromper novos acionamentos, preservar a coluna, comparar os IDs pendentes, prazos, gerações e saldos com a referência anterior e restaurar somente a combinação de código montado e imagem validada para o mesmo serviço. Manter a agenda suspensa se a versão anterior ignorar uma espera ou um repasse pendente. Conferir saúde e reapresentar um ID já processado para demonstrar a reutilização do recibo.
+```json
+{
+  "segmento": "PET",
+  "ambiente": "homologacao",
+  "repasses": {
+    "2026-12-12": {
+      "id": "legado-12", "geracao": "geracao-12", "noturno": "origem",
+      "primeira_observacao": "2026-12-13T00:10:00-03:00",
+      "tentativas": 25, "fila": [[1, 1], [1, 2]]
+    },
+    "2026-12-07": {
+      "id": "legado-7", "geracao": "geracao-7", "noturno": "origem",
+      "primeira_observacao": "2026-12-11T14:37:00-03:00",
+      "tentativas": 22, "fila": [[1, 1]]
+    }
+  },
+  "sem_repasse": ["2026-12-04", "2026-12-09"]
+}
+```
+
+O contrato aceito é o da candidata. No recibo privado, `noturno` do mapa aponta para a execução de origem. Conferir `segmento`, `ambiente`, `rotina`, `execucao`, `leitura`, `dias[data].id`, `dias[data].fechado` e a lista ordenada `encaminhadas_ao_incremental`. Se o formato real divergir, manter a ativação bloqueada e validar um adaptador de leitura com os fontes do alvo. Preservar os recibos originais. O mapa fornece os dados de tentativa, geração e primeira observação quando ausentes do recibo. A conferência desses campos exige a evidência histórica do Work. Nas janelas sem repasse, a chave local é estável, `atualizado_legado` conserva o horário disponível e a primeira observação desta revisão começa na primeira tentativa.
+
+```bash
+python hub/operacao/pets/migrar_repasses.py --dsn-arquivo "$DSN_ARQUIVO" --mapa "$MAPA" --conferir
+python hub/operacao/pets/migrar_repasses.py --dsn-arquivo "$DSN_ARQUIVO" --mapa "$MAPA" --aplicar "$SHA256"
+python hub/operacao/pets/migrar_repasses.py --dsn-arquivo "$DSN_ARQUIVO" --mapa "$MAPA" --conferir
+```
+
+A conferência usa uma transação somente leitura. A aplicação usa a trava `pet-pedidos` e bloqueia escritas concorrentes nas duas tabelas sem aguardar a liberação de outra rodada. Revalida banco, esquema, mapa, recibos e progresso. Atualiza somente `controle_pet` na mesma transação em todas as linhas do mapa. A reaplicação intacta mantém as mesmas versões das linhas. Um erro desfaz o lote. Interromper a sequência em qualquer saída diferente de zero.
+
+### Reversão
+
+Antes da primeira coleta, com a cópia parada, a reversão abaixo aceita apenas a mesma revisão e controles ainda idênticos. Ela repõe os nulos originais sem excluir a coluna e volta a bloquear a ativação. Conferir `aplicada=false` e comparar cada fila, horário e recibo com a fotografia anterior.
+
+```bash
+python hub/operacao/pets/migrar_repasses.py --dsn-arquivo "$DSN_ARQUIVO" --mapa "$MAPA" --reverter "$SHA256"
+```
+
+Após avanço de qualquer janela do mapa, conservar a coluna e o estado mais recente. O comando rejeita o mapa antigo para evitar rearmar um repasse consumido. Interromper acionamentos e reconciliar IDs, prazos, gerações e saldos antes de restaurar um par de código e imagem comprovadamente compatível com o mesmo serviço. Manter a agenda suspensa se a versão anterior ignorar uma espera ou um repasse. Conferir saúde e reapresentar um ID já processado para demonstrar a reutilização do recibo.
 
 ## Conferência pelo Work antes de qualquer promoção
 
