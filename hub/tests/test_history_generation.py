@@ -1,6 +1,7 @@
 """Tarefas distintas podem consultar a mesma janela durante uma retentativa."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from threading import Event
 
 import pytest
@@ -441,3 +442,189 @@ def test_donor_verification_and_copy_use_the_same_snapshot(store, monkeypatch):
     steps = store.checkpoints(second)
     assert steps[0]["received"] == 2
     assert steps[1]["pagina"] == 2 and steps[1]["received"] == 3
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+@pytest.mark.parametrize(
+    "fault", ["sem_registro", "outra_janela", "mesma_janela", "id"]
+)
+def test_page_proof_binds_each_order_to_its_window(store, segment, fault):
+    from test_history import CustomerSource
+
+    class Other(CustomerSource):
+        def get_pedidos_history(self, query, page):
+            data = super().get_pedidos_history(query, page)
+            data["pedidos"][0]["itens"][0].update(valor=180, total=180)
+            return data
+
+    params = dict(limite=2, quantidade_sintetica=3)
+    first = create(store, segment, dict(params, max_paginas=1))
+    assert run_once(store)
+    steps = store.checkpoints(first)
+    day = "2026-11-02" if fault == "mesma_janela" else "2026-11-07"
+    other = create(store, segment, dict(inicio=day, fim=day))
+    run_history(store, store.claim(), source=Other(99, 20))
+    with store.connect() as db:
+        if fault == "sem_registro":
+            db.execute(
+                "DELETE FROM hub.historico_pedidos WHERE segmento=%s AND pedido_id='1'",
+                (segment,),
+            )
+        elif fault == "id":
+            db.execute(
+                """UPDATE hub.historico_pedidos SET registro=jsonb_set(registro,'{id}','"99"')
+                   WHERE segmento=%s AND pedido_id='1'""",
+                (segment,),
+            )
+        else:
+            db.execute(
+                """UPDATE hub.historico_recebidos SET pedido_id='99'
+                   WHERE segmento=%s AND janela=%s AND pedido_id='1'""",
+                (segment, steps[0]["geracao"]),
+            )
+    # A correção do documento de um fechamento antigo exige reconciliação.
+    second = create(
+        store, segment, dict(params, modo="reconciliacao") if fault == "id" else params
+    )
+    assert run_once(store)
+    after = store.checkpoints(second)
+    assert [after[i]["pagina"] for i in (1, 2)] == [1, 2]
+    assert after[0]["geracao_base"] is None
+    result = store.get(segment, second["id"])["resultado"]
+    assert result["received"] == result["pedidos_validos"] == 3
+    assert result["faturamento_centavos"] == 24000
+    assert result["saldo_segmento"]["faturamento_centavos"] == 42000
+    assert store.get(segment, other["id"])["resultado"]["faturamento_centavos"] == 18000
+    assert store.checkpoints(first) == steps
+    with store.connect() as db:
+        ids = db.execute(
+            """SELECT pedido_id FROM hub.historico_recebidos
+               WHERE segmento=%s AND janela=%s ORDER BY pedido_id""",
+            (segment, result["geracao"]),
+        ).fetchall()
+    assert [r["pedido_id"] for r in ids] == ["1", "2", "3"]
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+def test_conflicting_emission_preserves_order_without_billing_another_window(
+    store, segment
+):
+    from test_history import CustomerSource, read_window
+
+    first = read_window(store, segment, "2026-11-01", CustomerSource(7, 10))
+    other = read_window(store, segment, "2026-11-02", CustomerSource(7, 10))
+    assert other["estado"] == "parcial"
+    assert other["resultado"]["pendencias"] == 1
+    assert other["resultado"]["faturamento_centavos"] == 0
+    assert other["resultado"]["saldo_segmento"]["faturamento_centavos"] == 8000
+    assert store.get(segment, first["id"]) == first
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+def test_resume_verifies_every_page_including_types_before_get(store, segment):
+    # As nove recusas deliberadas não renovam o lease da mesma tarefa.
+    store.settings = replace(store.settings, lease_seconds=30)
+    params = dict(limite=1, quantidade_sintetica=3, max_paginas=3)
+    create(store, segment, params)
+    task = store.claim()
+    with pytest.raises(SystemExit):
+        run_history(store, task, interrupt_after=2)
+    before = store.checkpoints(task)
+    for field, value in (
+        ("next_page", 7),
+        ("total", 7),
+        ("pages", 7),
+        ("received", 0),
+        ("received", True),
+        ("pagina", True),
+        ("status", "extraida"),
+        ("geracao", "outra"),
+        ("ids_sha256", "outra"),
+    ):
+        changed = dict(before[1], **{field: value})
+        with store.connect() as db:
+            db.execute(
+                "UPDATE hub.checkpoints SET resultado=%s WHERE tarefa_id=%s AND etapa=1",
+                (Jsonb(changed), task["id"]),
+            )
+        with pytest.raises(HistoryError, match="RECIBO_DIVERGENTE_DA_GERACAO"):
+            run_history(store, task, source=object())
+        assert store.checkpoints(task) == {**before, 1: changed}
+    with store.connect() as db:
+        db.execute(
+            "UPDATE hub.checkpoints SET resultado=%s WHERE tarefa_id=%s AND etapa=1",
+            (Jsonb(before[1]), task["id"]),
+        )
+    run_history(store, task)
+    assert store.checkpoints(task)[3]["pagina"] == 3
+    assert store.get(segment, task["id"])["resultado"]["faturamento_centavos"] == 24000
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+@pytest.mark.parametrize("initial", [False, True])
+def test_failed_task_without_generation_cannot_hide_pending_order(
+    store, segment, initial
+):
+    from test_history import CustomerSource
+
+    first = create(store, segment)
+    run_history(store, store.claim(), source=CustomerSource(7, None))
+    original = store.checkpoints(first)
+    failed = create(store, segment)
+    active = store.claim()
+    if initial:
+        store.checkpoint(active, 0, {"janela": original[0]["janela"]})
+    store.finish(active, "falhou", error="FALHA_INTERNA")
+    failed_steps = store.checkpoints(failed)
+    empty = create(store, segment)
+    run_history(store, store.claim(), source=SyntheticHistorySource(0))
+    result = store.get(segment, empty["id"])
+    assert result["estado"] == "parcial"
+    assert result["resultado"]["received"] == 0
+    assert result["resultado"]["pendencias"] == 1
+    assert store.checkpoints(empty)[0]["geracao_base"] == original[0]["geracao"]
+    resolved = create(store, segment)
+    run_history(store, store.claim(), source=CustomerSource(7, 10))
+    result = store.get(segment, resolved["id"])
+    assert result["estado"] == "concluida"
+    assert result["resultado"]["pendencias"] == 0
+    assert result["resultado"]["saldo_segmento"]["pedidos_validos"] == 1
+    assert result["resultado"]["faturamento_centavos"] == 8000
+    assert store.checkpoints(first) == original
+    assert store.checkpoints(failed) == failed_steps
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+def test_resume_verifies_inherited_proof_and_order_date_before_get(store, segment):
+    params = dict(limite=1, quantidade_sintetica=3, max_paginas=1)
+    first = create(store, segment, params)
+    assert run_once(store)
+    original = store.checkpoints(first)
+    create(store, segment, dict(params, max_paginas=2))
+    active = store.claim()
+    with pytest.raises(SystemExit):
+        run_history(store, active, interrupt_after=1)
+    before = store.checkpoints(active)
+    assert before[1]["pagina"] == 2
+    with store.connect() as db:
+        db.execute(
+            """UPDATE hub.checkpoints SET resultado=resultado-'ids_sha256'
+               WHERE tarefa_id=%s AND etapa=1""",
+            (first["id"],),
+        )
+    with pytest.raises(HistoryError, match="RECIBO_DIVERGENTE_DA_GERACAO"):
+        run_history(store, active, source=object())
+    with store.connect() as db:
+        db.execute(
+            "UPDATE hub.checkpoints SET resultado=%s WHERE tarefa_id=%s AND etapa=1",
+            (Jsonb(original[1]), first["id"]),
+        )
+        db.execute(
+            """UPDATE hub.historico_pedidos
+               SET registro=jsonb_set(registro,'{date}','"2026-11-07T00:00:00-03:00"')
+               WHERE segmento=%s AND pedido_id='2'""",
+            (segment,),
+        )
+    with pytest.raises(HistoryError, match="RECIBO_DIVERGENTE_DA_GERACAO"):
+        run_history(store, active, source=object())
+    assert store.checkpoints(active) == before
