@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from math import ceil
@@ -163,11 +164,16 @@ def _page_digest(generation, page, ids):
     return digest([generation, page, sorted(ids)])
 
 
+def _control_digest(start):
+    return digest({k: v for k, v in start.items() if k != "controle_sha256"})
+
+
 def _proven_pages(query, generation, task, steps, state, received, *, active):
     """Confere as páginas desta tarefa. O prefixo herdado será conferido na origem."""
     start = steps.get(0)
     if (
         not _matches(start, janela=query.key, geracao=generation)
+        or not _matches(start, controle_sha256=_control_digest(start))
         or type(start.get("reiniciar")) is not bool
         or "geracao_base" not in start
         or set(steps) != set(range(len(steps)))
@@ -187,7 +193,9 @@ def _proven_pages(query, generation, task, steps, state, received, *, active):
     # O primeiro GET pode ter falhado antes de substituir a janela herdada.
     # Nesse caso a etapa zero precisa coincidir integralmente com a cópia.
     if active and len(steps) == 1:
-        return _matches(start, **state)
+        return _matches(
+            start, **state, ids_base_sha256=digest(sorted(received.items()))
+        )
     total, pages = state["total"], state["pages"]
     last = state["next_page"] - 1
     confirmed = len(steps) - 1
@@ -230,6 +238,10 @@ def _proven_pages(query, generation, task, steps, state, received, *, active):
             return False
     elif not _matches(start, next_page=prefix + 1) or not prefix:
         return False
+    if not start["reiniciar"]:
+        base = sorted((oid, page) for oid, page in received.items() if page <= prefix)
+        if not _matches(start, ids_base_sha256=digest(base)):
+            return False
 
     by_page = defaultdict(list)
     for oid, page in received.items():
@@ -262,6 +274,7 @@ class PgHistory:
         self.store, self.task = store, task
         self.segment = task["segmento"]
         self.base_generation = None
+        self.base_digest = digest([])
         self.saved = {}
 
     def generation(self, query):
@@ -275,14 +288,15 @@ class PgHistory:
         return db.execute(
             """SELECT id,estado,criada_em,atualizada_em,parametros,resultado
                FROM hub.tarefas t
-               WHERE segmento=%s AND tipo='historico' AND criada_em<%s
+               WHERE segmento=%s AND tipo='historico' AND criada_em<%s AND atualizada_em<=%s
                  AND parametros @> %s
                  AND (estado NOT IN ('falhou','revisao_necessaria') OR EXISTS (
                      SELECT 1 FROM hub.checkpoints c
                      WHERE c.segmento=t.segmento AND c.tarefa_id=t.id AND c.etapa>0))
-               ORDER BY criada_em DESC,id DESC LIMIT 1""",
+               ORDER BY atualizada_em DESC,criada_em DESC,id DESC LIMIT 1""",
             (
                 self.segment,
+                before,
                 before,
                 Jsonb(dict(inicio=query.start, fim=query.end, limite=query.limit)),
             ),
@@ -304,7 +318,7 @@ class PgHistory:
             """SELECT r.pedido_id,r.pagina,p.cliente_id,p.registro->'id' AS id,
                       p.registro->'segment' AS segmento,p.registro->'owner' AS titular,
                       p.registro->'date' AS emissao,p.registro->'state' AS estado,
-                      f.pedido_id IS NOT NULL AS pendente
+                      f.motivo AS pendencia
                FROM hub.historico_recebidos r
                LEFT JOIN hub.historico_pedidos p USING (segmento,pedido_id)
                LEFT JOIN hub.historico_pendencias f USING (segmento,pedido_id)
@@ -317,17 +331,18 @@ class PgHistory:
                 or row["segmento"] != self.segment
                 or row["titular"] != row["cliente_id"]
                 or row["estado"] not in ("valido", "cancelado", "pendente", "ignorado")
-                or (row["estado"] == "pendente" and not row["pendente"])
+                or (row["estado"] == "pendente" and not row["pendencia"])
                 or not isinstance(date, str)
-                or (date and not query.contains(date))
                 or (not date and row["estado"] not in ("pendente", "ignorado"))
             ):
-                # Uma releitura pode conservar um fechamento antigo conflitante.
-                # Contar a pendência sem atribuir o valor à janela em conferência.
-                if conflicts is not None and row["pendente"]:
-                    conflicts.append(row["pedido_id"])
-                    continue
                 return None
+            if date and not query.contains(date):
+                # A leitura recebeu a chave, mas a emissão em conflito preserva
+                # o valor na janela original, mesmo após interromper a página.
+                if row["pendencia"] != "EMISSAO_CONFLITANTE":
+                    return None
+                if conflicts is not None:
+                    conflicts.append(row["pedido_id"])
             received[row["pedido_id"]] = row["pagina"]
         return received
 
@@ -378,8 +393,12 @@ class PgHistory:
             ):
                 return False
             expected = steps[0]
-            if expected["geracao_base"] is None or (
-                expected["reiniciar"] and len(steps) > 1
+            # Após a cópia, a etapa zero comprova os IDs e páginas da própria
+            # tarefa. Mudanças posteriores na cedente não alteram essa prova.
+            if (
+                active
+                or expected["geracao_base"] is None
+                or (expected["reiniciar"] and len(steps) > 1)
             ):
                 return True
             inherited = {
@@ -398,15 +417,6 @@ class PgHistory:
         previous = digest([query.key, str(prior["id"])])
         current = self.generation(query)
         if not self._proven_chain(db, query, prior):
-            # A releitura não dá baixa em uma pendência sem resposta do ID.
-            # Janelas anteriores à separação por tarefa usavam a chave da consulta.
-            db.execute(
-                """INSERT INTO hub.historico_recebidos(segmento,janela,pedido_id,pagina)
-                   SELECT DISTINCT r.segmento,%s,r.pedido_id,0 FROM hub.historico_recebidos r
-                   JOIN hub.historico_pendencias p USING (segmento,pedido_id)
-                   WHERE r.segmento=%s AND r.janela IN (%s,%s)""",
-                (current, self.segment, previous, query.key),
-            )
             return
         self.base_generation = previous
         db.execute(
@@ -424,6 +434,24 @@ class PgHistory:
             (current, self.segment, previous),
         )
 
+    def _carry_pending(self, db, query):
+        # O limite e a ordem das gerações controlam o cursor, não a baixa.
+        db.execute(
+            """INSERT INTO hub.historico_recebidos(segmento,janela,pedido_id,pagina)
+               SELECT DISTINCT r.segmento,%s,r.pedido_id,0
+               FROM hub.historico_janelas j
+               JOIN hub.historico_recebidos r ON r.segmento=j.segmento AND r.janela=j.chave
+               JOIN hub.historico_pendencias p ON p.segmento=r.segmento AND p.pedido_id=r.pedido_id
+               WHERE j.segmento=%s AND j.inicio=%s AND j.fim=%s
+               ON CONFLICT DO NOTHING""",
+            (self.generation(query), self.segment, query.start, query.end),
+        )
+
+    def _verify_active(self, db, query):
+        self.saved = self._steps(db, self.task)
+        if not self.saved or not self._proven_chain(db, query, self.task):
+            raise HistoryError("RECIBO_DIVERGENTE_DA_GERACAO")
+
     def begin(self, query, restart=False):
         if query.segment != self.segment:
             raise HistoryError("SEGMENTO_DIVERGENTE")
@@ -440,6 +468,7 @@ class PgHistory:
                     raise HistoryError("GERACAO_NAO_COMPROVADA_CRIAR_NOVA_TAREFA")
                 if not self._proven_chain(db, query, self.task):
                     raise HistoryError("RECIBO_DIVERGENTE_DA_GERACAO")
+                self._carry_pending(db, query)
                 return self.state(db, query)
             inserted = db.execute(
                 """INSERT INTO hub.historico_janelas(segmento,chave,inicio,fim,limite) VALUES(%s,%s,%s,%s,%s)
@@ -458,6 +487,12 @@ class PgHistory:
             # geração sem origem comprovada. Conservar apenas as pendências.
             if restart or not inserted:
                 self._reset(db, query)
+            self._carry_pending(db, query)
+            if self.base_generation:
+                copied = self._received(db, query, self.generation(query))
+                if copied is None:
+                    raise HistoryError("RECIBO_DIVERGENTE_DA_GERACAO")
+                self.base_digest = digest(sorted(copied.items()))
             return self.state(db, query)
 
     def _reset(self, db, query):
@@ -504,7 +539,10 @@ class PgHistory:
         affected = set()
         ids = []
         with self.store.connect() as db:
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             self.store.fenced(db, self.task)
+            if page > 1:
+                self._verify_active(db, query)
             if restart:
                 if page != 1 or step != 1:
                     raise HistoryError("CURSOR_CONCORRENTE")
@@ -669,10 +707,13 @@ class PgHistory:
             (self.segment, record["id"], record["owner"], Jsonb(record)),
         )
 
-    def window_totals(self, query):
+    def window_totals(self, query, *, connection=None):
         """Apura somente os IDs recebidos nesta janela, inclusive em retomadas."""
-        with self.store.connect() as db:
-            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        with (
+            self.store.connect() if connection is None else nullcontext(connection)
+        ) as db:
+            if connection is None:
+                db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             conflicts = []
             if (
                 self._received(db, query, self.generation(query), conflicts=conflicts)
@@ -698,8 +739,10 @@ class PgHistory:
             assert result is not None
             return result
 
-    def totals(self):
-        with self.store.connect() as db:
+    def totals(self, *, connection=None):
+        with (
+            self.store.connect() if connection is None else nullcontext(connection)
+        ) as db:
             row = db.execute(
                 "SELECT coalesce(sum(valor_centavos),0) AS cents,coalesce(sum(compras),0) AS orders,count(*) AS clients FROM hub.historico_ltv WHERE segmento=%s",
                 (self.segment,),
@@ -721,6 +764,34 @@ class PgHistory:
                 "pendencias": pending["n"],
                 "avisos_frete": warnings["n"],
             }
+
+    def finish(self, query, state, processed):
+        """Confere a cópia e fecha o recibo sob o mesmo lease e a mesma visão."""
+        with self.store.connect() as db:
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            self.store.fenced(db, self.task)
+            self._verify_active(db, query)
+            if len(self.saved) != processed + 1 or self.state(db, query) != state:
+                raise HistoryError("RECIBO_DIVERGENTE_DA_GERACAO")
+            self._carry_pending(db, query)
+            result = dict(
+                state,
+                **self.window_totals(query, connection=db),
+                geracao=self.generation(query),
+                paginas_confirmadas=processed,
+                saldo_segmento=self.totals(connection=db),
+                sintetico=True,
+                externas_gravacoes=0,
+                calendario="LIMITES_API_NAO_HOMOLOGADOS",
+            )
+            self.store.finish(
+                self.task,
+                "parcial"
+                if state["status"] != "extraida" or result["pendencias"]
+                else "concluida",
+                result=result,
+                connection=db,
+            )
 
 
 class HistoryReadTemporary(ConnectionError):
@@ -765,17 +836,15 @@ def run_history(store, task, *, source=None, interrupt_after=None):
                 or bool(history.window_totals(query)["pendencias"])
             )
         )
-        store.checkpoint(
-            task,
-            0,
-            dict(
-                state,
-                janela=query.key,
-                geracao=generation,
-                reiniciar=restart,
-                geracao_base=history.base_generation,
-            ),
+        start = dict(
+            state,
+            janela=query.key,
+            geracao=generation,
+            reiniciar=restart,
+            geracao_base=history.base_generation,
+            ids_base_sha256=history.base_digest,
         )
+        store.checkpoint(task, 0, dict(start, controle_sha256=_control_digest(start)))
     else:
         restart = saved[0]["reiniciar"] and len(saved) == 1
     source = source or SyntheticHistorySource(parameters["quantidade_sintetica"])
@@ -816,20 +885,4 @@ def run_history(store, task, *, source=None, interrupt_after=None):
         processed += 1
         if interrupt_after == processed:
             raise SystemExit(75)
-    result = dict(
-        state,
-        **history.window_totals(query),
-        geracao=generation,
-        paginas_confirmadas=processed,
-        saldo_segmento=history.totals(),
-        sintetico=True,
-        externas_gravacoes=0,
-        calendario="LIMITES_API_NAO_HOMOLOGADOS",
-    )
-    store.finish(
-        task,
-        "parcial"
-        if state["status"] != "extraida" or result["pendencias"]
-        else "concluida",
-        result=result,
-    )
+    history.finish(query, state, processed)

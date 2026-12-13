@@ -13,7 +13,7 @@ from nexoflow_hub.history import (
 )
 from nexoflow_hub.worker import run_once
 from psycopg.types.json import Jsonb
-from test_history import create
+from test_history import CustomerSource, create, read_window
 from test_hub import settings as fixture_settings
 from test_hub import store as fixture_store
 
@@ -333,6 +333,13 @@ def test_only_proven_generation_can_lend_a_page(store, monkeypatch, segment, fau
     assert store.get(segment, first["id"]) == previous
 
 
+class _OtherSale(CustomerSource):
+    def get_pedidos_history(self, query, page):
+        data = super().get_pedidos_history(query, page)
+        data["pedidos"][0]["itens"][0].update(valor=180, total=180)
+        return data
+
+
 @pytest.mark.parametrize("segment", ["FARMA", "PET"])
 @pytest.mark.parametrize("fault", [None, "ancestral", "base", "etapa_zero"])
 def test_generation_chain_checks_intermediate_page_and_base(store, segment, fault):
@@ -375,7 +382,6 @@ def test_generation_chain_checks_intermediate_page_and_base(store, segment, faul
 
 @pytest.mark.parametrize("segment", ["FARMA", "PET"])
 def test_unproven_donor_keeps_pending_ids_across_empty_reread(store, segment):
-    from test_history import CustomerSource
 
     params = dict(modo="reconciliacao")
     first = create(store, segment, params)
@@ -449,13 +455,6 @@ def test_donor_verification_and_copy_use_the_same_snapshot(store, monkeypatch):
     "fault", ["sem_registro", "outra_janela", "mesma_janela", "id"]
 )
 def test_page_proof_binds_each_order_to_its_window(store, segment, fault):
-    from test_history import CustomerSource
-
-    class Other(CustomerSource):
-        def get_pedidos_history(self, query, page):
-            data = super().get_pedidos_history(query, page)
-            data["pedidos"][0]["itens"][0].update(valor=180, total=180)
-            return data
 
     params = dict(limite=2, quantidade_sintetica=3)
     first = create(store, segment, dict(params, max_paginas=1))
@@ -463,7 +462,7 @@ def test_page_proof_binds_each_order_to_its_window(store, segment, fault):
     steps = store.checkpoints(first)
     day = "2026-11-02" if fault == "mesma_janela" else "2026-11-07"
     other = create(store, segment, dict(inicio=day, fim=day))
-    run_history(store, store.claim(), source=Other(99, 20))
+    run_history(store, store.claim(), source=_OtherSale(99, 20))
     with store.connect() as db:
         if fault == "sem_registro":
             db.execute(
@@ -509,7 +508,6 @@ def test_page_proof_binds_each_order_to_its_window(store, segment, fault):
 def test_conflicting_emission_preserves_order_without_billing_another_window(
     store, segment
 ):
-    from test_history import CustomerSource, read_window
 
     first = read_window(store, segment, "2026-11-01", CustomerSource(7, 10))
     other = read_window(store, segment, "2026-11-02", CustomerSource(7, 10))
@@ -565,7 +563,6 @@ def test_resume_verifies_every_page_including_types_before_get(store, segment):
 def test_failed_task_without_generation_cannot_hide_pending_order(
     store, segment, initial
 ):
-    from test_history import CustomerSource
 
     first = create(store, segment)
     run_history(store, store.claim(), source=CustomerSource(7, None))
@@ -597,9 +594,8 @@ def test_failed_task_without_generation_cannot_hide_pending_order(
 @pytest.mark.parametrize("segment", ["FARMA", "PET"])
 def test_resume_verifies_inherited_proof_and_order_date_before_get(store, segment):
     params = dict(limite=1, quantidade_sintetica=3, max_paginas=1)
-    first = create(store, segment, params)
+    create(store, segment, params)
     assert run_once(store)
-    original = store.checkpoints(first)
     create(store, segment, dict(params, max_paginas=2))
     active = store.claim()
     with pytest.raises(SystemExit):
@@ -608,16 +604,16 @@ def test_resume_verifies_inherited_proof_and_order_date_before_get(store, segmen
     assert before[1]["pagina"] == 2
     with store.connect() as db:
         db.execute(
-            """UPDATE hub.checkpoints SET resultado=resultado-'ids_sha256'
-               WHERE tarefa_id=%s AND etapa=1""",
-            (first["id"],),
+            """UPDATE hub.checkpoints SET resultado=resultado-'ids_base_sha256'
+               WHERE tarefa_id=%s AND etapa=0""",
+            (active["id"],),
         )
     with pytest.raises(HistoryError, match="RECIBO_DIVERGENTE_DA_GERACAO"):
         run_history(store, active, source=object())
     with store.connect() as db:
         db.execute(
-            "UPDATE hub.checkpoints SET resultado=%s WHERE tarefa_id=%s AND etapa=1",
-            (Jsonb(original[1]), first["id"]),
+            "UPDATE hub.checkpoints SET resultado=%s WHERE tarefa_id=%s AND etapa=0",
+            (Jsonb(before[0]), active["id"]),
         )
         db.execute(
             """UPDATE hub.historico_pedidos
@@ -628,3 +624,170 @@ def test_resume_verifies_inherited_proof_and_order_date_before_get(store, segmen
     with pytest.raises(HistoryError, match="RECIBO_DIVERGENTE_DA_GERACAO"):
         run_history(store, active, source=object())
     assert store.checkpoints(active) == before
+
+
+def test_finish_rechecks_own_ids_after_last_page(store, monkeypatch):
+    create(store, changes=dict(quantidade_sintetica=2, limite=1))
+    task = store.claim()
+    finish = PgHistory.finish
+
+    def change_before_finish(self, query, state, processed):
+        with store.connect() as db:
+            assert (
+                db.execute(
+                    """UPDATE hub.historico_recebidos SET pagina=3-pagina
+                   WHERE segmento=%s AND janela=%s""",
+                    (query.segment, self.generation(query)),
+                ).rowcount
+                == 2
+            )
+        return finish(self, query, state, processed)
+
+    monkeypatch.setattr(PgHistory, "finish", change_before_finish)
+    with pytest.raises(HistoryError, match="RECIBO_DIVERGENTE_DA_GERACAO"):
+        run_history(store, task)
+    assert store.get("PET", task["id"])["estado"] == "executando"
+
+
+def test_finish_rolls_back_with_the_transaction_that_checked_the_receipt(
+    store, monkeypatch
+):
+    create(store, changes=dict(quantidade_sintetica=1))
+    task = store.claim()
+    finish = store.finish
+
+    def interrupt(*args, **kwargs):
+        finish(*args, **kwargs)
+        raise RuntimeError("INTERROMPIDO_APOS_FECHAMENTO")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "finish", interrupt)
+        with pytest.raises(RuntimeError, match="INTERROMPIDO_APOS_FECHAMENTO"):
+            run_history(store, task)
+    assert store.get("PET", task["id"])["estado"] == "executando"
+    before = store.checkpoints(task)
+    run_history(store, task, source=object())
+    assert store.checkpoints(task) == before
+    assert store.get("PET", task["id"])["estado"] == "concluida"
+
+
+class _OfflineHistory:
+    def get_pedidos_history(self, query, page):
+        raise TimeoutError()
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+@pytest.mark.parametrize("case", ["out_of_order", "different_limit"])
+def test_empty_window_keeps_unresolved_orders_across_generations(store, segment, case):
+    from nexoflow_hub.history import HistoryReadTemporary
+    from test_hub import retry_now
+
+    first = create(store, segment, dict(limite=2))
+    active = store.claim()
+    if case == "out_of_order":
+        with pytest.raises(HistoryReadTemporary):
+            run_history(store, active, source=_OfflineHistory())
+        store.finish(
+            active, "aguardando", error="FONTE_HISTORICO_TEMPORARIA", retry_after=90
+        )
+        # B termina antes de A, embora a criação seja posterior.
+        other = create(store, segment, dict(limite=2))
+        run_history(store, store.claim(), source=SyntheticHistorySource(0))
+        assert store.get(segment, other["id"])["estado"] == "concluida"
+        retry_now(store)
+        active = store.claim()
+        assert active["id"] == first["id"]
+    run_history(store, active, source=CustomerSource(7, None))
+    assert store.get(segment, first["id"])["resultado"]["pendencias"] == 1
+    limit = 3 if case == "different_limit" else 2
+    empty = create(store, segment, dict(limite=limit))
+    run_history(store, store.claim(), source=SyntheticHistorySource(0))
+    final = store.get(segment, empty["id"])
+    assert final["estado"] == "parcial"
+    result = final["resultado"]
+    assert result["pendencias"] == result["saldo_segmento"]["pendencias"] == 1
+    assert result["received"] == result["pedidos_validos"] == 0
+    assert store.checkpoints(empty)[1]["pagina"] == 1
+    resolved = create(store, segment, dict(limite=limit))
+    run_history(store, store.claim(), source=CustomerSource(7, 10))
+    final = store.get(segment, resolved["id"])
+    assert final["estado"] == "concluida"
+    assert final["resultado"]["pendencias"] == 0
+    assert final["resultado"]["faturamento_centavos"] == 8000
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+def test_resume_rejects_cleared_restart_of_completed_window(store, segment):
+    from nexoflow_hub.history import HistoryReadTemporary
+
+    create(store, segment, dict(quantidade_sintetica=1))
+    assert run_once(store)
+    create(store, segment, dict(quantidade_sintetica=1))
+    active = store.claim()
+    with pytest.raises(HistoryReadTemporary):
+        run_history(store, active, source=_OfflineHistory())
+    assert store.checkpoints(active)[0]["reiniciar"] is True
+    with store.connect() as db:
+        db.execute(
+            """UPDATE hub.checkpoints SET resultado=jsonb_set(resultado,'{reiniciar}','false')
+               WHERE tarefa_id=%s AND etapa=0""",
+            (active["id"],),
+        )
+    before = store.checkpoints(active)
+    with pytest.raises(HistoryError, match="RECIBO_DIVERGENTE_DA_GERACAO"):
+        run_history(store, active, source=object())
+    assert store.checkpoints(active) == before
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+def test_recheck_inherited_ids_after_get_before_closing(store, segment):
+
+    create(store, segment, dict(inicio="2026-11-02", fim="2026-11-02"))
+    run_history(store, store.claim(), source=_OtherSale(99, 20))
+    params = dict(limite=2, quantidade_sintetica=3)
+    donor = create(store, segment, dict(params, max_paginas=1))
+    assert run_once(store)
+    before = store.checkpoints(donor)
+    create(store, segment, params)
+    active = store.claim()
+
+    class Changed(SyntheticHistorySource):
+        def get_pedidos_history(self, query, page):
+            assert page == 2
+            generation = store.checkpoints(active)[0]["geracao"]
+            with store.connect() as db:
+                updated = db.execute(
+                    """UPDATE hub.historico_recebidos SET pedido_id='99'
+                       WHERE segmento=%s AND janela=%s AND pedido_id='1'""",
+                    (segment, generation),
+                )
+                assert updated.rowcount == 1
+            return super().get_pedidos_history(query, page)
+
+    with pytest.raises(HistoryError, match="RECIBO_DIVERGENTE_DA_GERACAO"):
+        run_history(store, active, source=Changed(3))
+    assert store.checkpoints(donor) == before
+    assert store.get(segment, active["id"])["estado"] != "concluida"
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+def test_resume_preserves_real_date_conflict_without_charging_another_window(
+    store, segment
+):
+
+    create(store, segment, dict(inicio="2026-11-07", fim="2026-11-07"))
+    run_history(store, store.claim(), source=CustomerSource(1, 10))
+    create(store, segment, dict(limite=1, quantidade_sintetica=2))
+    active = store.claim()
+    with pytest.raises(SystemExit):
+        run_history(store, active, interrupt_after=1)
+    before = store.checkpoints(active)
+    run_history(store, active)
+    final = store.get(segment, active["id"])
+    assert final["estado"] == "parcial"
+    result = final["resultado"]
+    assert result["received"] == 2 and result["pendencias"] == 1
+    assert result["pedidos_validos"] == 1
+    assert result["faturamento_centavos"] == 8000
+    after = store.checkpoints(active)
+    assert before[1] == after[1] and after[2]["pagina"] == 2

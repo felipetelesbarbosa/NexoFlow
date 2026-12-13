@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
@@ -314,7 +315,16 @@ class Store:
                 (self.settings.lease_seconds, task["segmento"], task["dono"]),
             )
 
-    def finish(self, task, state, *, result=None, error=None, retry_after: int = 0):
+    def finish(
+        self,
+        task,
+        state,
+        *,
+        result=None,
+        error=None,
+        retry_after: int = 0,
+        connection=None,
+    ):
         if state not in {
             "concluida",
             "parcial",
@@ -335,7 +345,7 @@ class Store:
         }
         if error not in allowed_errors:
             raise ValueError("ERRO_NAO_SANITIZADO")
-        with self.connect() as db:
+        with self.connect() if connection is None else nullcontext(connection) as db:
             self.fenced(db, task)
             delay = max(retry_after, min(60, 2 ** task["tentativa"]))
             if (
