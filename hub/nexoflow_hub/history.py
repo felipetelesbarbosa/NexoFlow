@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+from math import ceil
 
+import httpx
 from psycopg.types.json import Jsonb
 
 from order_history import (
@@ -68,7 +71,6 @@ class SyntheticHistorySource:
 
     def get_pedidos_history(self, query, page):
         # Um transporte simulado verifica o contrato HTTP realmente serializado.
-        import httpx
 
         def handle(request):
             params = request.url.params
@@ -405,6 +407,29 @@ class PgHistory:
             }
 
 
+class HistoryReadTemporary(ConnectionError):
+    def __init__(self, retry_after: int):
+        super().__init__("FONTE_INDISPONIVEL")
+        self.retry_after = retry_after
+
+
+def _retry_seconds(response: httpx.Response) -> int:
+    raw = response.headers.get("Retry-After", "").strip()
+    if not raw:
+        return 60 if response.status_code == 429 else 0
+    if raw.isascii() and raw.isdecimal():
+        seconds = int(raw)
+    else:
+        try:
+            when = parsedate_to_datetime(raw)
+            seconds = ceil((when - datetime.now(UTC)).total_seconds())
+        except (ValueError, TypeError, OverflowError):
+            return 60
+    if seconds > 2**31 - 1:
+        raise ValueError("ESPERA_FORA_DO_INTERVALO")
+    return max(0, seconds)
+
+
 def run_history(store, task, *, source=None, interrupt_after=None):
     parameters = task["parametros"]
     query = validate_parameters(
@@ -434,7 +459,25 @@ def run_history(store, task, *, source=None, interrupt_after=None):
         "max_paginas"
     ]:
         page = 1 if restart else state["next_page"]
-        payload = source.get_pedidos_history(query, page)
+        # Apenas falhas transitórias do GET. A fila já limita tentativas e
+        # libera o segmento durante a espera. Não repetir erros de persistência.
+        try:
+            payload = source.get_pedidos_history(query, page)
+        except (
+            httpx.NetworkError,
+            httpx.TimeoutException,
+            httpx.RemoteProtocolError,
+            TimeoutError,
+            ConnectionError,
+            httpx.HTTPStatusError,
+        ) as exc:
+            wait = 0
+            if isinstance(exc, httpx.HTTPStatusError):
+                code = exc.response.status_code
+                if code not in (408, 429) and not 500 <= code <= 599:
+                    raise
+                wait = _retry_seconds(exc.response)
+            raise HistoryReadTemporary(wait) from None
         state = history.commit_page(
             query,
             page,

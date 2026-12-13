@@ -30,9 +30,17 @@ def run_once(store: Store, *, interrupt_after=None):
     )
     try:
         if task.get("tipo") == "historico":
-            from .history import run_history
+            from .history import HistoryReadTemporary, run_history
 
-            run_history(store, task, interrupt_after=interrupt_after)
+            try:
+                run_history(store, task, interrupt_after=interrupt_after)
+            except HistoryReadTemporary as exc:
+                store.finish(
+                    task,
+                    "aguardando",
+                    error="FONTE_HISTORICO_TEMPORARIA",
+                    retry_after=exc.retry_after,
+                )
             return True
         if task.get("tipo") == "noturno":
             from .noturno import run_noturno

@@ -281,7 +281,7 @@ class Store:
                 (self.settings.lease_seconds, task["segmento"], task["dono"]),
             )
 
-    def finish(self, task, state, *, result=None, error=None):
+    def finish(self, task, state, *, result=None, error=None, retry_after: int = 0):
         if state not in {
             "concluida",
             "parcial",
@@ -293,6 +293,7 @@ class Store:
         allowed_errors = {
             None,
             "REDE_SIMULADA",
+            "FONTE_HISTORICO_TEMPORARIA",
             "AUTENTICACAO_SIMULADA",
             "RESPOSTA_INCERTA",
             "FONTE_ESSENCIAL_INCOMPLETA",
@@ -303,7 +304,7 @@ class Store:
             raise ValueError("ERRO_NAO_SANITIZADO")
         with self.connect() as db:
             self.fenced(db, task)
-            delay = min(60, 2 ** task["tentativa"])
+            delay = max(retry_after, min(60, 2 ** task["tentativa"]))
             if (
                 state == "aguardando"
                 and task["tentativa"] >= self.settings.max_attempts
