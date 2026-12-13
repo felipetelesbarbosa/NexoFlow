@@ -2,6 +2,7 @@
 import hmac
 import json
 import os
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -59,50 +60,200 @@ def paginar(sess,rota,params):
 def org(sess):
     if weni(sess,"org").get("name")!="Delivery Pets Líder":
         raise ValueError("organização divergente")
-def ler_pedidos(db,sess,noturno):
-    hoje=datetime.now(ZONE).date()
-    datas=[hoje-timedelta(days=1),hoje] if noturno else [hoje]
-    for (dia,) in db.execute("select dia from janelas where fechado=false order by atualizado limit 2"):
-        if dia not in datas:
-            datas.append(dia)
-    resultado={}
-    for dia in datas:
-        resultado[str(dia)] = ler_janela_pedidos(db, sess, dia, hoje)
-    return {"dias": resultado, "estado": "concluida" if all(d["conferido_ate_o_corte"] for d in resultado.values()) else "parcial"}
 
 
-def ler_janela_pedidos(db, sess, dia, hoje):
+def corte_pedidos(db, hoje, noturno, recebidos=()):
+    dias = [hoje - timedelta(days=1), hoje] if noturno else [hoje]
+    for (dia,) in db.execute(
+        "SELECT dia FROM janelas WHERE NOT fechado ORDER BY atualizado,dia LIMIT 2"
+    ):
+        if dia not in dias:
+            dias.append(dia)
+    janelas = {
+        dia: (progresso, fechado, atualizado)
+        for dia, progresso, fechado, atualizado in db.execute(
+            "SELECT dia,progresso,fechado,atualizado FROM janelas WHERE dia=ANY(%s)",
+            (dias,),
+        )
+    }
+    # xmin serve apenas para comparar versões durante esta coleta. Na segunda
+    # leitura, inclua também IDs que possam já estar registrados em outra data.
+    versoes = {
+        pedido: (dia, versao)
+        for pedido, dia, versao in db.execute(
+            """SELECT pedido,dia,xmin::text FROM pedidos
+               WHERE dia=ANY(%s) OR pedido=ANY(%s)""",
+            (dias, list(recebidos)),
+        )
+    }
+    return dias, janelas, versoes
+
+
+def ler_janela_pedidos(sess, dia, hoje, anteriores):
     from time import monotonic
 
-    stamp=str(dia)
-    row=db.execute("select progresso from janelas where dia=%s",(dia,)).fetchone()
-    anteriores=row[0] if row else None
-    fim=monotonic()+24
-    chamadas=0
-    def ler(q,p):
+    stamp = str(dia)
+    registros = {}
+    fim = monotonic() + 24
+    chamadas = 0
+
+    def ler(q, p):
         nonlocal chamadas
-        chamadas+=1
+        chamadas += 1
         try:
-            r=sess.get(API+"pedidos/pet",params=dict(dataInicio=q.start,dataFim=q.api_end,
-                limite=q.limit,pagina=p,token=fonte()["FARMALIDER_API_TOKEN"]),timeout=(4,9),allow_redirects=False)
-            return r.status_code,r.json() if r.status_code==200 else empty_history_envelope(r.status_code,r.text,p,q.limit)
-        except (requests.RequestException,ValueError):
-            return 0,None
-    def aceitar(oid,raw):
-        record=normalize_order(raw,"PET",datetime.now(ZONE))
-        if record["id"]!=oid or record["segment"]!="PET":
+            r = sess.get(
+                API + "pedidos/pet",
+                params=dict(
+                    dataInicio=q.start,
+                    dataFim=q.api_end,
+                    limite=q.limit,
+                    pagina=p,
+                    token=fonte()["FARMALIDER_API_TOKEN"],
+                ),
+                timeout=(4, 9),
+                allow_redirects=False,
+            )
+            return (
+                r.status_code,
+                r.json()
+                if r.status_code == 200
+                else empty_history_envelope(r.status_code, r.text, p, q.limit),
+            )
+        except (requests.RequestException, ValueError):
+            return 0, None
+
+    def aceitar(oid, raw):
+        record = normalize_order(raw, "PET", datetime.now(ZONE))
+        if record["id"] != oid or record["segment"] != "PET":
             raise ValueError("pedido divergente")
-        db.execute("""insert into pedidos(pedido,dia,registro) values(%s,%s,%s)
-             on conflict(pedido) do update set dia=excluded.dia,registro=excluded.registro
-             where pedidos.registro is distinct from excluded.registro""",(oid,dia,Jsonb(record)))
-    progresso,ok=ler_dia("PET",stamp,anteriores,ler,aceitar,lambda:monotonic()<fim and chamadas<24)
-    fechado=ok and dia<hoje
-    db.execute("""insert into janelas values(%s,%s,%s,now()) on conflict(dia) do update set
-        progresso=excluded.progresso,fechado=excluded.fechado,atualizado=now()""",
-        (dia, Jsonb(progresso) if not ok and progresso else None, fechado))
-    return {"informados": progresso["total"] if progresso else None,
-            "lidos": len(progresso["lidos"]) if progresso else 0,
-            "conferido_ate_o_corte": ok, "fechado": fechado}
+        registros[oid] = record
+
+    progresso, ok = ler_dia(
+        "PET",
+        stamp,
+        anteriores,
+        ler,
+        aceitar,
+        lambda: monotonic() < fim and chamadas < 24,
+    )
+    # Se a âncora ou a contagem mudou, a página pertence a outro recorte.
+    if progresso is None:
+        registros.clear()
+    resumo = {
+        "informados": progresso["total"] if progresso else None,
+        "lidos": len(progresso["lidos"]) if progresso else 0,
+        "conferido_ate_o_corte": ok,
+        "fechado": ok and dia < hoje,
+    }
+    return resumo, None if ok else progresso, registros
+
+
+def recibo(db, rotina, execucao):
+    row = db.execute(
+        "SELECT resultado FROM recibos WHERE rotina=%s AND execucao=%s",
+        (rotina, execucao),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def registrar(db, rotina, execucao, resultado):
+    resultado.update(
+        segmento="PET",
+        ambiente=AMBIENTE,
+        rotina=rotina,
+        execucao=execucao,
+        leitura=datetime.now(ZONE).isoformat(),
+    )
+    db.execute(
+        "INSERT INTO recibos VALUES(%s,%s,%s)", (rotina, execucao, Jsonb(resultado))
+    )
+    return resultado
+
+
+def conferir_sessao(db):
+    if db.execute("SELECT pg_backend_pid()").fetchone()[0] != db.info.backend_pid:
+        raise HTTPException(503, "A coleta PET requer conexão direta ao PostgreSQL")
+
+
+def executar_pedidos(db, rotina, execucao):
+    # Conexão direta dedicada à requisição. O histórico usa a mesma chave.
+    conferir_sessao(db)
+    if not db.execute(
+        "SELECT pg_try_advisory_lock(hashtext(current_database()),hashtext('pet-pedidos'))"
+    ).fetchone()[0]:
+        raise HTTPException(409, "Rotina em execução")
+
+    try:
+        return coletar_pedidos(db, rotina, execucao)
+    finally:
+        # Aguarde a liberação antes de responder. A conexão também é fechada
+        # pelo chamador, inclusive se houver perda de comunicação com o banco.
+        if not db.closed:
+            db.execute(
+                "SELECT pg_advisory_unlock(hashtext(current_database()),hashtext('pet-pedidos'))"
+            )
+
+
+def coletar_pedidos(db, rotina, execucao):
+    hoje = datetime.now(ZONE).date()
+    noturno = rotina == "noturno"
+    with db.transaction():
+        anterior = recibo(db, rotina, execucao)
+        if anterior is not None:
+            return anterior
+        corte = corte_pedidos(db, hoje, noturno)
+
+    dias, janelas, versoes = corte
+    resumos, progressos, pedidos = {}, {}, {}
+    with sessao() as sess:
+        for dia in dias:
+            # ler_dia altera a fila recebida. O corte original precisa ficar intacto.
+            progresso = deepcopy(janelas[dia][0]) if dia in janelas else None
+            resumo, progressos[dia], registros = ler_janela_pedidos(
+                sess, dia, hoje, progresso
+            )
+            resumos[str(dia)] = resumo
+            for oid, registro in registros.items():
+                if oid in pedidos or (oid in versoes and versoes[oid][0] != dia):
+                    raise HTTPException(409, "Pedido PET com datas divergentes")
+                pedidos[oid] = (dia, registro)
+
+    with db.transaction():
+        conferir_sessao(db)
+        anterior = recibo(db, rotina, execucao)
+        if anterior is not None:
+            return anterior
+        if corte_pedidos(db, hoje, noturno, pedidos) != corte:
+            raise HTTPException(409, "Coleta PET alterada durante a leitura")
+        for oid in sorted(pedidos):
+            dia, registro = pedidos[oid]
+            db.execute(
+                """INSERT INTO pedidos(pedido,dia,registro) VALUES(%s,%s,%s)
+                   ON CONFLICT(pedido) DO UPDATE SET dia=excluded.dia,registro=excluded.registro
+                   WHERE pedidos.registro IS DISTINCT FROM excluded.registro""",
+                (oid, dia, Jsonb(registro)),
+            )
+        for dia in sorted(dias):
+            progresso = progressos[dia]
+            db.execute(
+                """INSERT INTO janelas VALUES(%s,%s,%s,now()) ON CONFLICT(dia) DO UPDATE SET
+                   progresso=excluded.progresso,fechado=excluded.fechado,atualizado=now()""",
+                (
+                    dia,
+                    Jsonb(progresso) if progresso else None,
+                    resumos[str(dia)]["fechado"],
+                ),
+            )
+        completo = all(d["conferido_ate_o_corte"] for d in resumos.values())
+        return registrar(
+            db,
+            rotina,
+            execucao,
+            {
+                "dias": resumos,
+                "estado": "concluida" if completo else "parcial",
+            },
+        )
 
 
 def decisao(contato):
@@ -180,20 +331,21 @@ def executar(rotina:str,authorization:str=Header(""),x_n8n_execution_id:str=Head
         raise HTTPException(404)
     if not x_n8n_execution_id or len(x_n8n_execution_id)>90:
         raise HTTPException(422)
-    with psycopg.connect(segredo("dsn")) as db:
-        if not db.execute("select pg_try_advisory_xact_lock(hashtext(current_database()),hashtext(%s))",
-                          ("pet-grupos" if rotina=="lgpd" else "pet-pedidos",)).fetchone()[0]:
-            raise HTTPException(409,"Rotina em execução")
-        old=db.execute("select resultado from recibos where rotina=%s and execucao=%s",(rotina,x_n8n_execution_id)).fetchone()
-        if old:
-            return old[0]
-        with sessao() as sess:
-            try:
-                r=sincronizar(db,sess) if rotina=="lgpd" else ler_pedidos(db,sess,rotina=="noturno")
-            except (requests.RequestException, RuntimeError, ValueError, KeyError):
-                # A operação remota é revalidada por contato na próxima tentativa.
-                raise HTTPException(503,"Fonte PET indisponível") from None
-        r.update(segmento="PET",ambiente=AMBIENTE,rotina=rotina,execucao=x_n8n_execution_id,
-                 leitura=datetime.now(ZONE).isoformat())
-        db.execute("insert into recibos values(%s,%s,%s)",(rotina,x_n8n_execution_id,Jsonb(r)))
-        return r
+    pedidos = rotina != "lgpd"
+    with psycopg.connect(segredo("dsn"), autocommit=pedidos) as db:
+        try:
+            if pedidos:
+                return executar_pedidos(db, rotina, x_n8n_execution_id)
+            trava = db.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtext(current_database()),hashtext('pet-grupos'))"
+            ).fetchone()
+            if not trava or not trava[0]:
+                raise HTTPException(409, "Rotina em execução")
+            anterior = recibo(db, rotina, x_n8n_execution_id)
+            if anterior is not None:
+                return anterior
+            with sessao() as sess:
+                resultado = sincronizar(db, sess)
+            return registrar(db, rotina, x_n8n_execution_id, resultado)
+        except (requests.RequestException, RuntimeError, ValueError, KeyError):
+            raise HTTPException(503, "Fonte PET indisponível") from None
