@@ -1,12 +1,12 @@
-# NexoFlow 1.5.65
+# NexoFlow 1.5.66
 
 O **NexoFlow Windows** integra Weni e a API FarmaLíder nos segmentos FarmaLíder e Pets Líder. O **NexoFlow Métricas** consulta os dados dos dois segmentos no **PostgreSQL privado da VPS**. Os relatórios operacionais do Looker Studio foram descontinuados em 10/12/2026.
 
 O NexoFlow identifica pedidos registrados na API **independentemente de terem sido feitos por conversa na Weni, ligação telefônica ou outro atendimento externo**. A rotina Weni faz a correspondência com os contatos e retroalimenta a base com os dados disponíveis, propondo criar os cadastros ausentes com identidade e pedido validados. Nos aplicativos individuais, a aplicação segue a revisão solicitada; no Noturno, ela é automática. O canal específico da compra só é informado quando há evidência: estar na API não prova que o pedido veio da Weni ou de uma ligação.
 
-Pacote da versão 1.5.65: `NexoFlow-Setup-1.5.65.zip`. [Último instalador publicado](https://github.com/felipetelesbarbosa/NexoFlow/releases/latest) · [Homologação da ds136](docs/CONVERSAS%20DIARIAS%20WENI.md) · [Documentação](docs/README.md) · [Histórico de mudanças](CHANGELOG.md)
+O pacote `NexoFlow-Setup-1.5.66.zip` é candidato para homologação. A versão pública conferida em 13/12 é a 1.5.65. [Último instalador publicado](https://github.com/felipetelesbarbosa/NexoFlow/releases/latest) · [Homologação da ds136](docs/CONVERSAS%20DIARIAS%20WENI.md) · [Documentação](docs/README.md) · [Histórico de mudanças](CHANGELOG.md)
 
-A partir da 1.5.48, o NexoFlow encontra o XLSX de Salas da Weni em Downloads ou em `importacoes` e lê as datas dos atendimentos. O Analytics e o Noturno FARMA também podem usar a API Weni Flows quando o arquivo está indisponível. Atualize o Windows escolhendo **Atualizar mantendo dados**. [Release oficial](https://github.com/felipetelesbarbosa/NexoFlow/releases/tag/v1.5.64) · [Configuração da atribuição comercial](docs/META%20ADS%20NATIVO.md#m%C3%A9tricas-da-p%C3%A1gina-an%C3%BAncios-em-produ%C3%A7%C3%A3o)
+A partir da 1.5.48, o NexoFlow encontra o XLSX de Salas da Weni em Downloads ou em `importacoes` e lê as datas dos atendimentos. O Analytics e o Noturno FARMA também podem usar a API Weni Flows quando o arquivo está indisponível. Atualize o Windows escolhendo **Atualizar mantendo dados**. [Release 1.5.65](https://github.com/felipetelesbarbosa/NexoFlow/releases/tag/v1.5.65) · [Configuração da atribuição comercial](docs/META%20ADS%20NATIVO.md#m%C3%A9tricas-da-p%C3%A1gina-an%C3%BAncios-em-produ%C3%A7%C3%A3o)
 
 O publicador e o leitor PostgreSQL FARMA estão implantados na VPS. Consulte o guia operacional para conferir a versão do Windows e a revisão READY ativa. [Contrato Meta e Weni](docs/DESTINOS%20META%20WENI.md)
 
@@ -39,6 +39,8 @@ O piloto de itens usa um contrato e uma visão próprios. Consulte o [guia do pi
 | **NexoFlow Terminal** | Oferece comandos, consultas e diagnóstico pelo comando `nexo`. |
 
 ## NexoFlow Hub, Central e Métricas
+
+Confira a [reanálise de 13/12](docs/auditoria/2026-12-13/README.md) antes de transpor alterações do GitHub para a VPS. O código da Central disponível neste corte contém apenas a tela Vendas da FarmaLíder. Preserve a versão completa em operação.
 
 Em 03/12/2026, os recibos da FarmaLíder registram Anúncios e Métricas em produção e uma execução parcial da Recompra com gravações confirmadas na Weni. A [auditoria operacional](docs/auditoria/2026-12-03/README.md) registra o alcance dessas evidências, o estado do Windows e as lacunas de implantação. O [guia do Hub](hub/README.md) também preserva o procedimento do piloto Linux em Docker.
 

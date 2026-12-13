@@ -1,6 +1,15 @@
 # Base Mestre de Conhecimento do NexoFlow
 
-Referência compartilhada para Codex, Work e futuros responsáveis. Consolidação inicial em **10/11/2026**, com estado operacional revisto em **03/12/2026**. Este documento reúne decisões e liga os contratos especializados. Mudanças de operação seguem o procedimento e a autorização do destino.
+Referência compartilhada para Codex, Work e futuros responsáveis. Consolidação inicial em **10/11/2026**, com estado operacional revisto em **13/12/2026**. Este documento reúne decisões e liga os contratos especializados. Mudanças de operação seguem o procedimento e a autorização do destino.
+
+## Confiabilidade e cobertura em 13/12/2026
+
+O PostgreSQL privado e o NexoFlow Métricas são os destinos oficiais. O Windows 1.5.65 é a distribuição pública conferida. Separe a candidata 1.5.66, a versão efetivamente instalada e a revisão em uso na VPS. A [reanálise com testes sintéticos](../auditoria/2026-12-13/README.md) registra as regras de deduplicação, taxa de confirmação, simulação, calendário e reversão.
+
+- Mantenha um escritor comercial por segmento. Simulação e conferência preservam os dados e o estado operacional. Uma revisão local pode ser necessária para aplicar depois.
+- Confirme grupos, campos físicos e prazos do perfil. A inclusão no grupo de Recompra, o envio pela campanha Weni e a entrega ao destinatário exigem evidências distintas.
+- Confira a mesma revisão nas cinco telas de vendas e clientes. Apure separadamente cobertura, centavos e pedidos únicos. Acompanhe tentativas e idade do que permanece aberto.
+- Em Anúncios do Delivery, o CAC do período divide o investimento elegível pelos compradores distintos com pedido atribuído no recorte. A recorrência histórica não exclui esse comprador. O CPA usa pedidos. A janela de até 168 horas começa no clique que abriu a conversa. O filtro de Anúncios usa o dia do clique no fuso da conta e Vendas usa o dia do pedido.
 
 ## Auditoria operacional de 03/12/2026
 

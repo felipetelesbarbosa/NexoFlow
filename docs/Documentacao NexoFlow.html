@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="generator" content="pandoc" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
-  <title>NexoFlow 1.5.65 - Documentação</title>
+  <title>NexoFlow 1.5.66 - Documentação</title>
   <style>
     html {
       color: #1a1a1a;
@@ -170,9 +170,9 @@
 </head>
 <body>
 <header id="title-block-header">
-<h1 class="title">NexoFlow 1.5.65 - Documentação</h1>
+<h1 class="title">NexoFlow 1.5.66 - Documentação</h1>
 </header>
-<h1 id="nexoflow-1530--guia-de-operação">NexoFlow 1.5.30 — Guia de
+<h1 id="nexoflow-windows--guia-de-operação">NexoFlow Windows — Guia de
 operação</h1>
 <p>O NexoFlow integra Weni e a API FarmaLíder para <strong>FarmaLíder e
 Pets Líder</strong>, mantendo dados separados por perfil. O objetivo é
@@ -212,8 +212,8 @@ confirmados após revisão.</td>
 </tr>
 <tr class="even">
 <td><strong>Analytics</strong></td>
-<td>Atualizar a base, o histórico de pedidos e as tabelas analíticas do
-Sheets.</td>
+<td>Atualizar a base, o histórico de pedidos e os indicadores no
+PostgreSQL da VPS.</td>
 </tr>
 <tr class="odd">
 <td><strong>Planilha</strong></td>
@@ -236,24 +236,15 @@ confirmações durante a carga.</td>
 </tr>
 </tbody>
 </table>
-<h2 id="atualização-1530">Atualização 1.5.30</h2>
-<p>Corrige o bloqueio <code>PASTA_OU_PERMISSOES_ALTERADAS</code> no
-histórico: a pasta das continuações é conferida pelo usuário OAuth que
-aprovou sua criação. A conta de serviço continua precisando editar o
-arquivo; sua visão de pasta não é comparada à de outra conta. A retomada
-também reconfere o compartilhamento privado. Mudança real de pasta,
-acesso removido, falha de leitura, conteúdo inesperado ou revisão
-alterada continuam bloqueando.</p>
-<p>O diagnóstico do operador confirmou as três continuações na pasta
-aprovada, controles íntegros e todos os lotes pendentes. A recuperação
-foi reproduzida com dados sintéticos, usando os validadores reais e as
-duas autoridades do Drive. Atualize por <strong>Preserve</strong>,
-execute <code>--planilhas reconciliar</code> na <strong>mesma
-revisão</strong>, aplique um lote com <code>--max-lotes 1</code> e
-confira antes de continuar. Não copiar módulos, alterar
-assinaturas/journals ou gerar outro plano sobre a publicação WRITING.
-Consulte o <a href="DIAGNOSTICO%20ACESSOS%20HISTORICO.md">diagnóstico e
-a retomada</a>.</p>
+<h2 id="quem-pode-gravar">Quem pode gravar</h2>
+<p>Confirme o responsável pela escrita antes de executar qualquer carga.
+Mantenha o Windows em espera quando o Hub for o responsável ou a
+exclusividade não estiver demonstrada. Uma conexão bem-sucedida e a
+ausência de revisões pendentes não bloqueiam as rotinas na nuvem. O
+Noturno aplica as alterações sem nova confirmação.</p>
+<p>A conferência é feita no Métricas, pelo mesmo segmento, ambiente,
+período e revisão. O importador de arquivos locais XLSX da Weni continua
+disponível. O PostgreSQL da VPS é o único destino de publicação.</p>
 <h2 id="antes-de-começar">Antes de começar</h2>
 <p>Instale pelo <a
 href="https://github.com/felipetelesbarbosa/NexoFlow/releases/latest">Setup
@@ -326,8 +317,8 @@ próxima.</p>
 pedidos e grupos.</li>
 <li>Execute <strong>NexoFlow Recompra</strong> quando precisar revisar a
 campanha Farma D+25 ou Pets D+30.</li>
-<li>Execute <strong>NexoFlow Analytics</strong> para refletir as
-alterações no Sheets.</li>
+<li>Execute <strong>NexoFlow Analytics</strong> para publicar no
+PostgreSQL da VPS.</li>
 <li>Confira os dados publicados no NexoFlow Métricas.</li>
 </ol>
 <p>A atualização da Recompra após a Weni pode ser habilitada na
@@ -422,35 +413,6 @@ Analytics mantém os campos na Base_Contatos, nos pedidos e no BI_Ads do
 Dashboard correto. O Noturno usa as mesmas etapas. Consulte <a
 href="RASTREAMENTO_META.md">regras e instruções de Oscarzinho e
 Lili</a>.</p>
-<h3 id="publicador-histórico--correção-1523">Publicador histórico —
-correção 1.5.23</h3>
-<p>A release 1.5.21 existe e permanece preservada. A atualização 1.5.23
-corrige a leitura do marcador oficial Google com
-locationType=SPREADSHEET, acrescenta diagnóstico das origens e pré-voo
-antes de qualquer escrita e mantém continuações, piloto, retomada e
-rollback. Após o pacote aprovado, o Work inicia FARMA comercial com um
-lote e conferência, sem nova carga anual. PET comercial permanece
-posterior. Consulte o <a
-href="PUBLICADOR%20HISTORICO%20SQLITE%20SHEETS.md">roteiro
-atualizado</a>.</p>
-<h2 id="retomada-do-histórico-na-1529">Retomada do histórico na
-1.5.29</h2>
-<p>Consulte a <a
-href="CORRECAO%20GRADE%20HISTORICO%201.5.29.md">correção de grade e
-retomada 1.5.29</a>. Atualizar pelo Setup Preserve; manter a mesma
-revisão e snapshot. Zero lotes confirmados não valida o piloto; envios
-incertos continuam bloqueando reconciliação entre publicadores. Não
-apagar backups, editar assinaturas ou preparar nova coleta para
-contornar falhas.</p>
-<h2 id="ritmo-preventivo-do-sheets-na-1530">Ritmo preventivo do Sheets
-na 1.5.30</h2>
-<p>A publicação histórica controla a frequência HTTP, compartilha pausas
-por 429 entre os comandos de histórico da instalação e mantém o contrato
-de revisão da 1.5.29. Atualizar em Preserve; conferir o estado e retomar
-a mesma revisão, sem repetir a coleta. O contador HTTP não equivale a
-lotes confirmados. Consulte o <a
-href="COTAS%20SHEETS%20HISTORICO%201.5.30.md">diagnóstico e os comandos
-de retomada</a>.</p>
 </body>
 </html>
-<!-- NexoFlow documentation: source-sha256=11facd5865124a45140875498aff7c8b9b2936733a9d7a22366a4b53f4560af0 content-sha256=4ae9f7228064288a418a12594066a1b261897642fe91ec519ba8b5bc9e47383f -->
+<!-- NexoFlow documentation: source-sha256=aacd2b0fdab48c8e42baa56682ab28f0cce8e85e03bf7f37e27b8c9c20d5cf59 content-sha256=b159932b2b0de5b7ba95129b8519638c44c7091a8ee4b6067666c790bccf336c -->

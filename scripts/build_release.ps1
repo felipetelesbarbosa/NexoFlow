@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.5.65",
+    [string]$Version = "1.5.66",
     [string]$CertificateThumbprint = "",
     [switch]$RequireSignature
 )
@@ -405,7 +405,7 @@ $shaLines = @(
 $releaseNotes = @"
 # NexoFlow $Version
 
-Aplicativos Windows para FarmaLíder e Pets Líder: integração Weni/API, clientes, pedidos, Recompra e Data Studio, com armazenamento em PostgreSQL da VPS ou Google Sheets conforme o perfil.
+Aplicativos Windows para FarmaLíder e Pets Líder com Weni, API de pedidos, Recompra, PostgreSQL privado e NexoFlow Métricas.
 
 O NexoFlow identifica pedidos registrados na API independentemente do canal de origem e retroalimenta a base de contatos Weni, inclusive para compras feitas por telefone ou fora da plataforma. O canal específico só é afirmado com evidência.
 
@@ -419,11 +419,13 @@ Extraia todo o ZIP do Setup e execute **NexoFlow Setup.exe**. A distribuição i
 
 ## Primeira execução
 
-Siga a ordem: Weni completa → Planilha, se houver exports → Analytics completo → Recompra → Analytics incremental. Revise os relatórios e confirme as aplicações solicitadas. Confira a revisão publicada no NexoFlow Métricas. Para a rotina sem confirmações, use o atalho **NexoFlow Noturno** (EXE ou entrada em script validada, conforme disponibilidade); confira o resultado em `logs/noturno/` (Farma) ou `logs/PET/noturno/` (Pets). A Recompra usa pedido_data: Farma D+25 e Pets D+30.
+Antes de iniciar uma carga, confirme o segmento, o ambiente, a revisão e a exclusividade do Windows durante toda a operação. Se o Hub é o escritor, mantenha as cargas locais paradas. O diagnóstico de conexão não reserva o acesso à escrita. O Noturno aplica mudanças sem solicitar confirmação a cada etapa. A Recompra usa D+25 na FarmaLíder e D+30 no Pets Líder.
 
 A arquitetura por perfis permite incluir novos departamentos e segmentos mediante registro, configuração e validação das integrações e regras próprias. Os perfis disponíveis nesta versão são FARMA e PET.
 
 ## Nesta atualização
+
+O Analytics conta uma vez cada pedido repetido e interrompe o cálculo se as versões do mesmo pedido divergirem. A taxa de confirmação considera também os pedidos elegíveis em análise. As simulações da Weni e da Recompra não finalizam gravações. O grupo e o prazo de Recompra seguem o perfil escolhido.
 
 FarmaLíder e Pets Líder publicam somente no PostgreSQL privado da VPS. Confira os resultados no NexoFlow Métricas. Se a instalação ainda estiver configurada para Sheets, ative a credencial PostgreSQL do perfil antes de retomar. Os atalhos de Planilha continuam aceitando os XLSX locais da Weni.
 
@@ -441,7 +443,7 @@ A publicação é validada por testes no Windows, check-up e testes de instalaç
 
 Write-Host "==> Artefatos gerados"
 Get-ChildItem -LiteralPath $DistDir -File | Select-Object Name,Length
-# NexoFlow 1.5.65
+# NexoFlow 1.5.66
 
 Assert-ZipEntry -ZipPath $SetupZip -EntryName "NexoFlow Setup/payload/scripts/reconhecer_rede.ps1"
 Assert-ZipEntry -ZipPath $ProjectZip -EntryName "NexoFlow/scripts/reconhecer_rede.ps1"

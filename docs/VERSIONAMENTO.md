@@ -4,6 +4,12 @@
 
 Uma atualização de documentação entra no GitHub com `[skip release]` e mantém a versão distribuída. Para entregar uma correção de executável ao Windows, prepare uma nova versão, valide os pacotes e publique pelo procedimento oficial. Perfis e credenciais privadas são configurações da instalação.
 
+## 1.5.65 — 11/12/2026 às 00h52min23s de Belém
+
+[Release Windows](https://github.com/felipetelesbarbosa/NexoFlow/releases/tag/v1.5.65) · [Commit](https://github.com/felipetelesbarbosa/NexoFlow/commit/164f511f8c6d07cec19d889a66c25d84433c2099) · [CI](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/48706261771)
+
+FarmaLíder e Pets Líder usam PostgreSQL da VPS e NexoFlow Métricas. A integração com Sheets foi retirada. A importação local de XLSX da Weni foi preservada.
+
 ## Publicação 1.5.64
 
 Publicada em **26/11/2026 às 20:11:29 (Fortaleza)**. [Release](https://github.com/felipetelesbarbosa/NexoFlow/releases/tag/v1.5.64) · [Commit](https://github.com/felipetelesbarbosa/NexoFlow/commit/d521d1371c515e93f1a1ae1045cc531ad19fd664) · [CI Windows e pacotes](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/45906986961) · [CodeQL](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/45906986985) · [Meta Ads](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/45906986994) · [Publicação](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/45909372087).

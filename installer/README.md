@@ -1,4 +1,4 @@
-# Instalador do NexoFlow 1.5.65
+# Instalador do NexoFlow 1.5.66
 
 Scripts de instalação, atualização e desinstalação para Windows.
 

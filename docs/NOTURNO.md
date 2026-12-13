@@ -1,5 +1,7 @@
 # NexoFlow Noturno
 
+**Verifique quem está autorizado a gravar antes de iniciar.** O Noturno modifica contatos e dados comerciais. A trava local da instalação Windows não reserva o Hub. Se houver execução, fila de repetição ou agenda concorrente do mesmo segmento, mantenha o Windows parado. Para contingência, confirme a exclusividade até a entrega dos recibos e a devolução do controle. A falta de uma pendência no diagnóstico do PostgreSQL só se refere às revisões de publicação.
+
 Execute **NexoFlow Noturno.exe** para atualizar Weni, Analytics e Recompra sem confirmações humanas durante a carga. Ao abrir, escolha primeiro **FarmaLíder** ou **Pets Líder**. Depois escolha **[1] Incremental**, **[2] Carga completa 100%** ou **[0] Sair**. Depois da escolha, não será solicitada revisão humana. O Setup instala o executável e seus atalhos. Configure e teste as credenciais e o proxy pelos aplicativos individuais antes da primeira noite.
 
 A sequência é: check-up → Weni no modo escolhido (simulação, auditoria e aplicação) → Analytics no modo escolhido → Recompra (simulação, validação e aplicação) → Analytics incremental para refletir as mudanças finais.

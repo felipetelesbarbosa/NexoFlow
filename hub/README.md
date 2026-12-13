@@ -1,5 +1,9 @@
 # NexoFlow Hub
 
+## Referência em 13/12/2026
+
+A [reanálise de confiabilidade](../docs/auditoria/2026-12-13/README.md) distingue esta árvore, a instalação da VPS e o pacote Windows. O frontend deste corte oferece Vendas FARMA. Antes de implantar, recupere e compare a versão integral do Métricas para os dois segmentos. Mantenha os ensaios deste núcleo isolados.
+
 ## Estado operacional auditado em 03/12/2026
 
 Os recibos da FarmaLíder registram a Central e o Métricas em produção, coletores de Anúncios R6.9.4 em homologação e produção, publicação comercial READY v34 e Recompra produtiva executada pelo Hub com resultado parcial. O código instalado citado no recibo ainda precisa ser reconciliado com o GitHub. O fechamento comercial das 00h10 e a tarefa do Windows têm aceite próprio. Consulte a [auditoria operacional](../docs/auditoria/2026-12-03/README.md) para verificar cada executor, agenda e ambiente.
