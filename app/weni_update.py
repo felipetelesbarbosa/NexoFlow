@@ -2756,7 +2756,7 @@ def verify_review_snapshot(
     expected_mode = "full" if full else "incremental"
     if payload.get("mode") != expected_mode:
         raise PlanAuditError("O snapshot revisado pertence a outro modo de execução.")
-    partition = payload.get("partition")
+    partition = payload.get("partition", {})
     if quarter is None:
         if isinstance(partition, dict) and partition.get("kind") == "full_25":
             raise PlanAuditError(
@@ -2802,7 +2802,7 @@ def load_review_snapshot(
     expected_mode = "full" if full else "incremental"
     if payload.get("mode") != expected_mode:
         raise PlanAuditError("O snapshot revisado pertence a outro modo de execução.")
-    partition = payload.get("partition")
+    partition = payload.get("partition", {})
     if quarter is None:
         if isinstance(partition, dict) and partition.get("kind") == "full_25":
             raise PlanAuditError(
