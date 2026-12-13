@@ -75,10 +75,10 @@ function feriadosMoveis(ano: number) {
 
 type Faixa = "fechado" | "domingo" | "semVenda" | "pendente" | "corrente" | "futuro";
 const estilos: Record<Faixa, { nome: string; cor: string }> = {
-  fechado: { nome: "Feriado · Delivery fechado", cor: "#8761ce" },
+  fechado: { nome: "Feriado · Delivery fechado", cor: "#da791d" },
   domingo: { nome: "Domingo · Delivery fechado", cor: "#9670d3" },
   semVenda: { nome: "Sem vendas", cor: "#428495" },
-  pendente: { nome: "Sem confirmação", cor: "#b78232" },
+  pendente: { nome: "Sem confirmação", cor: "#cf801d" },
   corrente: { nome: "Dia em andamento", cor: "#5d819e" },
   futuro: { nome: "Data futura", cor: "#8995a4" },
 };
@@ -174,8 +174,12 @@ function GraficoVendas({ report, indicador }: { report: Vendas; indicador: Indic
       const left = 50, right = width - 15, top = 16, bottom = height - 30;
       const min = Math.min(0, ...valores);
       const max = Math.max(1, ...valores);
-      const x = (index: number) => left + (right - left) *
-        (pontos.length === 1 ? 0.5 : index / (pontos.length - 1));
+      const isolados = new Set(grupos.filter(grupo => grupo.length === 1).map(grupo => grupo[0].index));
+      const inicioIsolado = isolados.has(0) ? 0.5 : 0;
+      const fimIsolado = isolados.has(pontos.length - 1) ? 0.5 : 0;
+      const intervalo = (right - left) / Math.max(1, pontos.length - 1 + inicioIsolado + fimIsolado);
+      const x = (index: number) => pontos.length === 1
+        ? (left + right) / 2 : left + (index + inicioIsolado) * intervalo;
       const y = (value: number) => bottom - (bottom - top) * (value - min) / (max - min);
       ctx.font = "11px Inter, sans-serif";
       ctx.fillStyle = ink;
@@ -192,19 +196,23 @@ function GraficoVendas({ report, indicador }: { report: Vendas; indicador: Indic
           ctx.fillText(abreviado.format(total), left - 8, pos + 4);
         }
       }
-      const intervalo = (right - left) / Math.max(1, pontos.length - 1);
+      const grafite = !printing && document.documentElement.dataset.tema === "grafite";
+      // O valor isolado ocupa a largura do próprio dia, sem avançar sobre a faixa vizinha.
+      const inicioLinha = (i: number) => isolados.has(i) ? Math.max(left, x(i) - intervalo / 2) : x(i);
+      const fimLinha = (i: number) => isolados.has(i) ? Math.min(right, x(i) + intervalo / 2) : x(i);
       pontos.forEach(({ faixa, data }, index) => {
         if (!faixa) return;
         // Faixas vizinhas dividem o intervalo. Junto à venda, deixe só uma margem curta.
         const margem = Math.min(4, intervalo * 0.1);
         const inicio = index === 0 ? left : pontos[index - 1].faixa
-          ? x(index) - intervalo / 2 : x(index - 1) + margem;
+          ? x(index) - intervalo / 2 : fimLinha(index - 1) + margem;
         const fim = index === pontos.length - 1 ? right : pontos[index + 1].faixa
-          ? x(index) + intervalo / 2 : x(index + 1) - margem;
-        const cor = estilos[faixa].cor;
+          ? x(index) + intervalo / 2 : inicioLinha(index + 1) - margem;
+        const cor = grafite && faixa === "domingo" ? "#be99ff" :
+          grafite && (faixa === "fechado" || faixa === "pendente") ? "#ffab55" : estilos[faixa].cor;
         ctx.save();
         ctx.fillStyle = cor;
-        ctx.globalAlpha = 0.13;
+        ctx.globalAlpha = grafite ? 0.19 : 0.13;
         ctx.fillRect(inicio, top, fim - inicio, bottom - top);
         ctx.globalAlpha = 0.9;
         ctx.fillRect(inicio, bottom - 4, fim - inicio, 4);
@@ -212,7 +220,7 @@ function GraficoVendas({ report, indicador }: { report: Vendas; indicador: Indic
         ctx.rect(inicio, top, fim - inicio, bottom - top);
         ctx.clip();
         ctx.strokeStyle = cor;
-        ctx.globalAlpha = 0.16;
+        ctx.globalAlpha = grafite ? 0.22 : 0.16;
         for (let pos = inicio - (bottom - top); pos < fim; pos += 10) {
           ctx.beginPath();
           ctx.moveTo(pos, bottom);
@@ -236,24 +244,19 @@ function GraficoVendas({ report, indicador }: { report: Vendas; indicador: Indic
       });
       for (const grupo of grupos) {
         ctx.fillStyle = accent;
-        if (grupo.length === 1) {
-          const [{ index, total }] = grupo;
-          ctx.beginPath();
-          ctx.arc(x(index), y(total), 3.5, 0, 2 * Math.PI);
-          ctx.fill();
-          continue;
-        }
+        const primeiro = grupo[0];
+        const inicio = inicioLinha(primeiro.index);
+        const fim = fimLinha(grupo[grupo.length - 1].index);
         ctx.beginPath();
-        for (const [position, { index, total }] of grupo.entries()) {
-          if (position === 0) ctx.moveTo(x(index), y(total));
-          else ctx.lineTo(x(index), y(total));
-        }
+        ctx.moveTo(inicio, y(primeiro.total));
+        if (grupo.length === 1) ctx.lineTo(fim, y(primeiro.total));
+        for (const { index, total } of grupo.slice(1)) ctx.lineTo(x(index), y(total));
         ctx.strokeStyle = accent;
         ctx.lineWidth = 2.2;
         ctx.lineJoin = "round";
         ctx.stroke();
-        ctx.lineTo(x(grupo[grupo.length - 1].index), y(0));
-        ctx.lineTo(x(grupo[0].index), y(0));
+        ctx.lineTo(fim, y(0));
+        ctx.lineTo(inicio, y(0));
         ctx.closePath();
         ctx.globalAlpha = 0.10;
         ctx.fill();
