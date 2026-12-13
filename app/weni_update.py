@@ -28,6 +28,7 @@ from analytics import (
     normalize_cpf,
     normalize_value,
     prepare_full_load_quarter,
+    reviewed_quarter_manifest,
 )
 from config import (
     FARMALIDER_BATCH_SIZE,
@@ -87,6 +88,7 @@ from purchase_checks import (
     merge_purchase_checks,
     normalize_purchase_checks,
 )
+from recompra_profiles import RECOMPRA_GROUPS, profile_for
 from runtime_profile import last_purchase_field, recompra_group, segment
 from task_progress import TaskProgress
 from urn_utils import (
@@ -250,6 +252,7 @@ class UpdateStats:
     order_diagnostics: list[dict[str, str]] = field(default_factory=list)
     pending_retry_uuids: list[str] = field(default_factory=list)
     meta_events_report: dict[str, Any] = field(default_factory=dict)
+    quarter_scope: tuple[set[str], str] | None = field(default=None, repr=False)
 
 
 def _record_invalid_cpf_result(stats: UpdateStats, plan: ContactUpdatePlan) -> None:
@@ -1425,6 +1428,74 @@ def _recompra_products_need_unscheduling(plan: ContactUpdatePlan) -> bool:
     return any(is_animal_product({"produto_nome": name}) for name in names)
 
 
+def _recompra_removals(
+    plan: ContactUpdatePlan,
+    contact: dict[str, Any],
+    captured_at: str,
+    *,
+    pending_purchase: bool = False,
+    cancelled: bool = False,
+) -> list[GroupAction]:
+    """Avalia a janela local e os bloqueios da Recompra em Weni e Delivery."""
+    from recompra import local_blocking_reason
+
+    profile = profile_for(segment())
+    group_ids = dict.fromkeys(
+        str(group["uuid"])
+        for group in contact.get("groups", []) or []
+        if isinstance(group, dict)
+        and group.get("name") == profile.group
+        and group.get("uuid")
+    )
+    if not group_ids:
+        return []
+
+    fields = get_fields(contact)
+    reference = business_order_datetime(
+        plan.fields.get("pedido_data", fields.get("pedido_data"))
+    )
+    local_now = business_order_datetime(captured_at)
+    # A regra de 168 h para consultas incompletas exige reconsulta na Recompra.
+    expired = (
+        reference is not None
+        and local_now is not None
+        and (local_now.date() - reference.date()).days > profile.days
+    )
+    if not (
+        "pedido_data" in plan.fields
+        or _recompra_products_need_unscheduling(plan)
+        or (plan.order_validated and not plan.purchase_confirmed)
+        or cancelled
+        or pending_purchase
+        or expired
+        or local_blocking_reason(
+            contact, {"segment": profile.segment, "opt_out_uuid": ""}
+        )
+    ):
+        return []
+    reason = (
+        "compra posterior pendente de confirmação pela API"
+        if pending_purchase
+        else "referência de recompra mudou, expirou ou cliente inelegível; reavaliar na rotina de recompra"
+    )
+    return [
+        GroupAction("remove", group_uuid, reason, profile.group)
+        for group_uuid in group_ids
+    ]
+
+
+def _guard_recompra_removal(plan: ContactUpdatePlan, fields: dict[str, Any]) -> None:
+    for key in (
+        "pedido_data",
+        "pedido_status",
+        "pedido_forma_pagamento",
+        "opt_in_marketing",
+    ):
+        plan.guards[key] = fields.get(key)
+    if segment() == "FARMA":
+        plan.guards["marketing_opt_in"] = fields.get("marketing_opt_in")
+
+
 def _build_contact_plan(
     contact: dict[str, Any],
     *,
@@ -1638,42 +1709,16 @@ def _build_contact_plan(
             "pedido_forma_pagamento",
         ):
             plan.guards[key] = fields.get(key)
-    from recompra import GROUP, OPT_OUT, TZ, member, refused
-
-    campaign_groups = [
-        g
-        for g in contact.get("groups", []) or []
-        if isinstance(g, dict) and g.get("name") == GROUP and g.get("uuid")
-    ]
-    if campaign_groups:
-        reference = business_order_datetime(
-            plan.fields.get("pedido_data", fields.get("pedido_data"))
-        )
-        local_now = business_order_datetime(captured_at)
-        expired = reference is None or (
-            local_now and (local_now.astimezone(TZ).date() - reference.date()).days > 25
-        )
-        if (
-            "pedido_data" in plan.fields
-            or _recompra_products_need_unscheduling(plan)
-            or (plan.order_validated and not plan.purchase_confirmed)
-            or plan.purchase_confirmation == "CANCELADO_API"
-            or expired
-            or refused(contact)
-            or member(contact, "", OPT_OUT)
-            or (check and not resolved)
-        ):
-            plan.group_actions.append(
-                GroupAction(
-                    "remove",
-                    campaign_groups[0]["uuid"],
-                    "compra posterior pendente de confirmação pela API"
-                    if check and not resolved
-                    else "referência de recompra mudou, expirou ou cliente inelegível; reavaliar na rotina de recompra",
-                    GROUP,
-                )
-            )
-            plan.guards["marketing_opt_in"] = fields.get("marketing_opt_in")
+    removals = _recompra_removals(
+        plan,
+        contact,
+        captured_at,
+        pending_purchase=bool(check and not resolved),
+        cancelled=plan.purchase_confirmation == "CANCELADO_API",
+    )
+    if removals:
+        plan.group_actions.append(removals[0])
+        _guard_recompra_removal(plan, fields)
 
     return plan
 
@@ -2244,6 +2289,7 @@ def write_review_snapshot(
     quarter_campaign_id: str = "",
     quarter_total_contacts: int = 0,
     quarter_selected_contacts: int = 0,
+    quarter_proposal: dict[str, Any] | None = None,
 ) -> tuple[Path, Path, str]:
     """Grava snapshot verificável e relatório TXT para revisão humana antes do apply."""
     json_path = Path(json_path)
@@ -2289,6 +2335,8 @@ def write_review_snapshot(
             "total_contacts": quarter_total_contacts,
             "selected_contacts": quarter_selected_contacts,
         }
+        if quarter_proposal is not None:
+            payload["partition"]["proposal"] = quarter_proposal
     json_path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8",
@@ -2587,6 +2635,15 @@ def load_review_snapshot(
     captured_at = str(payload.get("captured_at_utc") or "").strip()
     if not captured_at or _parse_datetime(captured_at) is None:
         raise PlanAuditError("Snapshot de revisão sem corte temporal válido.")
+    if quarter is not None:
+        manifest, _ = reviewed_quarter_manifest(
+            part=quarter,
+            campaign_id=partition.get("campaign_id"),
+            proposal=partition.get("proposal"),
+        )
+        cutoff = _parse_datetime(manifest["captured_at_utc"])
+        if cutoff is None or iso_utc(cutoff) != captured_at:
+            raise PlanAuditError("Corte da campanha 25% divergente da revisão.")
 
     logging.info(
         "Snapshot revisado carregado sem recalcular o histórico: %s contato(s) | sha256=%s",
@@ -2639,29 +2696,30 @@ def _prepare_frozen_plan_for_apply(
     pending_fields: dict[str, Any] = {}
     conflicts: list[str] = []
 
-    if _recompra_products_need_unscheduling(plan):
-        campaign_name = recompra_group()
-        reviewed_removals = {
-            action.group
-            for action in plan.group_actions
-            if action.action == "remove" and action.group_name == campaign_name
-        }
-        if _contact_in_group(
-            current_contact, group_name=campaign_name, group_uuid=""
-        ) and (
-            not reviewed_removals
-            or any(
-                isinstance(group, dict)
-                and str(group.get("name") or "").strip().casefold()
-                == campaign_name.casefold()
-                and group.get("uuid") not in reviewed_removals
-                for group in current_contact.get("groups", []) or []
-            )
-        ):
-            return None, (
-                "grupo Recompra mudou após a revisão; revise sua remoção antes "
-                "de restaurar produtos pet"
-            )
+    campaign_name = recompra_group()
+    reviewed_removals: set[str] = set()
+    for action in plan.group_actions:
+        if action.group_name in RECOMPRA_GROUPS:
+            if action.group_name != campaign_name:
+                return None, "grupo Recompra de outro segmento na revisão"
+            if action.action == "remove":
+                reviewed_removals.add(action.group)
+    if (
+        reviewed_removals
+        or "pedido_data" in plan.fields
+        or _recompra_products_need_unscheduling(plan)
+    ):
+        for group in current_contact.get("groups", []) or []:
+            if isinstance(group, dict):
+                name = str(group.get("name") or "").strip()
+                uuid = str(group.get("uuid") or "")
+            else:
+                name = uuid = str(group or "").strip()
+            # A remoção já confirmada não é repetida. Se o grupo ainda consta
+            # no contato, o nome do perfil e o UUID revisado devem coincidir.
+            is_campaign = name.casefold() == campaign_name.casefold()
+            if is_campaign != (uuid in reviewed_removals):
+                return None, "grupo Recompra mudou após a revisão; revise sua remoção"
 
     for field_name, proposed in plan.fields.items():
         current = current_fields.get(field_name)
@@ -3336,6 +3394,7 @@ def run_update(
                     component="weni",
                     part=quarter,
                     campaign_id=quarter_campaign_id,
+                    proposal=reviewed_partition.get("proposal"),
                 )
                 state_payload = {
                     **state,
@@ -3405,6 +3464,7 @@ def run_update(
                 all_contacts,
                 part=quarter,
                 component="weni",
+                preview=True,
             )
             cutoff = _parse_datetime(quarter_context["captured_at_utc"])
             if cutoff is None:
@@ -3414,6 +3474,7 @@ def run_update(
             window = UpdateWindow(started_at=cutoff, after=None, full=True)
             captured_at = iso_utc(cutoff)
             selected_uuids = set(quarter_context["selected_uuids"])
+            stats.quarter_scope = selected_uuids, quarter_context["campaign_id"]
             modified_contacts = list(quarter_context["selected_contacts"])
             logging.info(
                 "Carga 25%% Weni Parte %s/4: campanha=%s | "
@@ -3833,6 +3894,7 @@ def run_update(
                 json_path=Path(review_out),
                 captured_at_utc=captured_at,
                 quarter=quarter,
+                quarter_proposal=quarter_context.get("proposal") if quarter_context else None,
                 quarter_campaign_id=(
                     str(quarter_context["campaign_id"])
                     if quarter_context is not None

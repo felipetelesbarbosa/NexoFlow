@@ -9,6 +9,12 @@ O Work encontrou um resumo diário acima da receita de produtos e um pedido dupl
 - `farma.ds_bi_pedidos` projeta o cabeçalho histórico vigente uma vez por ID oficial e aplica as exclusões. Reutiliza metadados operacionais do mesmo cliente quando a associação é inequívoca. Sem histórico, chaves concorrentes que não permitem identificar a venda com segurança produzem erro de leitura. Registros de contingência sem ID conservam sua chave.
 - Os dois nomes, tipos, campos, permissões e dependências das fontes permanecem compatíveis. O modo de consulta ABC, a visão de LTV e o conector Apps Script conservam o contrato em uso.
 
+### Taxa de confirmação diária
+
+No Analytics de FARMA e PET, `taxa_confirmacao_pct` usa a quantidade de pedidos confirmados dividida pelo total de pedidos elegíveis distintos do dia, em percentual. Um pedido `NAO_CONFIRMADO_API` entra apenas no denominador se passar pelos mesmos critérios de identidade, chave, validação e estado de venda. Cancelamentos, pagamento zero e erros de validação ficam de fora. Uma venda de R$ 105 e uma pendência elegível resultam em 50%, uma venda, faturamento de R$ 105 e tíquete médio de R$ 105.
+
+A visão FARMA conserva a taxa de `BI_Vendas` quando as contagens de pedidos e confirmações da projeção ativa coincidem com o número de vendas conciliadas do dia. Se faltar o resumo ou houver divergência, a consulta diária mantém os valores financeiros e devolve a taxa nula. Agregar taxas sem cobertura continua bloqueado. A quantidade de candidatos não consta do resumo publicado. Por isso, a conferência das contagens não comprova a identidade de todos os candidatos nem corrige uma taxa antiga calculada com a regra anterior. A correção desses dias requer recalcular e publicar o resumo a partir dos pedidos de origem.
+
 ## Procedimento para o Work
 
 Executar na VPS pelo canal privado existente. O Work registrou os cinco desvios na READY v2. Conferir seu UUID no recibo da recuperação e na publicação ativa, e registrar SHA da imagem anterior do **leitor FARMA**, cópia do relatório e corte em America/Belem. Se a versão já mudou, obter os controles do novo corte antes de prosseguir. Usar primeiro o ambiente de homologação representativo quando disponível. Em banco compartilhado, instalar as definições altera imediatamente a leitura daqueles que já consultam essas duas visões PostgreSQL.

@@ -279,6 +279,8 @@ class PostgresStore(GoogleSheetsStore):
         )
 
     def _replace_table(self, ws, headers, rows, **_kwargs):
+        if self.readonly:
+            raise StorageError("DS_OPERACAO_SOMENTE_LEITURA")
         name = ws.title
         spec = table_contract(name)
         if headers != spec["columns"]:
@@ -637,6 +639,8 @@ class PostgresStore(GoogleSheetsStore):
         raise StorageError("DS_REVISAO_NAO_CONFIRMADA")
 
     def finish(self, *, complete):
+        if self.readonly:
+            raise StorageError("DS_OPERACAO_SOMENTE_LEITURA")
         if not complete:
             raise StorageError("DS_FONTES_INCOMPLETAS_RETOMAR")
         manifest = dict(

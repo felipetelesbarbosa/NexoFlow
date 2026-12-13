@@ -363,8 +363,15 @@ class Reader(Store):
                 expressions.append(sql.SQL("{} AS {}").format(expr, column))
             else:
                 expressions.append(column)
+        # A taxa pode ficar indisponível depois da conciliação. No detalhe
+        # conservar o nulo sem ocultar vendas. Agregações exigem cobertura.
         daily_metrics = (
-            [f for f in fields if spec["types"][f] == "number"]
+            [
+                f
+                for f in fields
+                if spec["types"][f] == "number"
+                and (f != "taxa_confirmacao_pct" or aggregation)
+            ]
             if table == "BI_Vendas" and self.segment == "FARMA"
             else []
         )

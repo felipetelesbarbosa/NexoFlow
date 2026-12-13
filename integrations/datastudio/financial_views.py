@@ -31,6 +31,8 @@ def create_farma_sales_view(conn):
         ), cadastro_dias AS (
           SELECT controle.nf_data(registro->>'data') AS data,
             nullif(registro->>'pedidos','')::numeric AS pedidos,
+            nullif(registro->>'pedidos_confirmados_api','')::numeric AS confirmados,
+            nullif(registro->>'taxa_confirmacao_pct','')::numeric AS taxa,
             registro->>'atualizado_em' AS atualizado_em
           FROM farma.nf_atuais WHERE tabela='BI_Vendas'
         )
@@ -45,7 +47,11 @@ def create_farma_sales_view(conn):
           CASE WHEN v.data IS NULL THEN 0::numeric ELSE v.total END AS faturamento,
           CASE WHEN v.data IS NULL THEN 0::numeric ELSE v.total END AS faturamento_confirmado_api,
           CASE WHEN v.data IS NULL THEN 0::numeric ELSE round(v.total/v.pedidos,2) END AS ticket_medio,
-          CASE WHEN v.pedidos>0 THEN 100 ELSE 0 END::numeric AS taxa_confirmacao_pct,
+          -- A venda conciliada não inclui o universo de candidatos pendentes.
+          -- Só aproveitar a taxa da projeção ativa com o mesmo numerador diário.
+          CASE WHEN d.pedidos=coalesce(v.pedidos,0) AND d.confirmados=d.pedidos
+            AND d.taxa BETWEEN 0 AND 100 AND (d.pedidos>0 OR d.taxa=0)
+            THEN d.taxa END AS taxa_confirmacao_pct,
           coalesce(d.atualizado_em,'') AS atualizado_em
         FROM vendas v FULL JOIN cadastro_dias d USING (data)
         WHERE v.data IS NOT NULL OR (d.data IS NOT NULL AND d.pedidos=0)

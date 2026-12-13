@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from requests import RequestException
 
-from ds_backend.runtime import backend_session
+from ds_backend.runtime import RecompraCompletion, backend_session
 from runtime_profile import segment as active_segment
 from versioning import CURRENT_VERSION
 
@@ -100,7 +100,7 @@ def build_parser():
     mode.add_argument(
         "--diagnose-state",
         action="store_true",
-        help="resume estado, pendências e auditoria sem acessar APIs nem gravar arquivos",
+        help="resume estado, pendências e auditoria sem consultar a Weni nem alterar registros",
     )
     parser.add_argument(
         "--full",
@@ -300,7 +300,7 @@ def main(argv=None):
                     + "Limpeza de cancelados: "
                     + str(result)
                 )
-                return 3 if partial else 0
+                return RecompraCompletion.WITH_PENDING if partial else 0
             cleanup_review = make_cleanup_review(weni, farm, args.perfil)
             write_cleanup_review(cleanup_review, args.review_out)
             print(
@@ -362,7 +362,7 @@ def main(argv=None):
                     "[INFO] Alterações confirmadas preservadas. Gere uma nova revisão para "
                     "revalidar as pendências; não reaplique a revisão antiga."
                 )
-            return 3 if partial else 0
+            return RecompraCompletion.WITH_PENDING if partial else 0
         state = load_state(state_path if args.perfil == "PET" else STATE)
         now = now_local()
         from recompra_incremental import (

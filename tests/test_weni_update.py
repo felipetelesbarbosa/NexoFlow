@@ -57,6 +57,88 @@ class WeniUpdateTests(unittest.TestCase):
         ]
         return [{"key": key} for key in keys]
 
+    def test_quarter_preview_keeps_new_campaign_in_review_until_apply(self):
+        import analytics
+        import weni_dedup
+        from meta_events import MetaEvents
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(analytics, "FULL_LOAD_25_MANIFEST", Path(tmp) / "manifest.json"),
+            patch.object(weni_dedup, "DIRECTORY", Path(tmp) / "dedup"),
+            patch.object(weni_dedup, "WeniClient") as dedup_client,
+            patch.object(weni_dedup, "prepare", return_value={"pairs": [], "pending": []}) as prepare,
+            patch("weni_update.WeniClient") as client_class,
+            patch("weni_update._save_state") as save_state,
+            patch("weni_update._append_audit"),
+            patch("weni_update.read_meta_events", return_value=MetaEvents(report={"linked": 0})),
+            patch("weni_update._open_farmalider", return_value=None),
+        ):
+            manifest = analytics.FULL_LOAD_25_MANIFEST
+            review = Path(tmp) / "review.json"
+            client = client_class.return_value
+            client.list_fields.return_value = self._required_weni_fields()
+            client.list_groups.return_value = dedup_client.return_value.list_groups.return_value = []
+            client.list_messages.return_value = []
+            client.list_contacts.return_value = [
+                {"uuid": f"u{i}", "urns": [], "groups": [], "fields": {}} for i in reversed(range(8))
+            ]
+
+            def run(apply):
+                return weni_dedup.run_with_dedup(
+                    full=True,
+                    quarter=1,
+                    apply=apply,
+                    review_path=review,
+                    update=lambda removed, contacts: run_update(
+                        apply=apply,
+                        full=True,
+                        quarter=1,
+                        review_out=None if apply else review,
+                        require_review=review if apply else None,
+                        deduplicated_uuids=removed,
+                        dedup_contacts=contacts,
+                    ),
+                )
+
+            run(False)
+            self.assertFalse(manifest.exists())
+            save_state.assert_not_called()
+            self.assertEqual(prepare.call_args.kwargs["scope"], {"u0", "u1"})
+            snapshot = json.loads(review.read_text(encoding="utf-8"))
+            first_id = snapshot["partition"]["campaign_id"]
+            changed = deepcopy(snapshot)
+            changed["partition"]["proposal"]["manifest"]["contact_uuids"][0] = "outro"
+            review.write_text(json.dumps(changed), encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                run(True)
+            self.assertFalse(manifest.exists())
+            save_state.assert_not_called()
+            client.update_contact_fields.assert_not_called()
+            client.contact_group_action.assert_not_called()
+            review.write_text(json.dumps(snapshot), encoding="utf-8")
+            run(True)
+            active = analytics._full_load_25_load()
+            self.assertEqual(active["campaign_id"], first_id)
+            self.assertEqual(active["completed"], {"weni": [1], "analytics": []})
+            self.assertEqual(save_state.call_args.args[0]["full_25_campaign_id"], first_id)
+            self.assertNotIn("last_success_utc", save_state.call_args.args[0])
+
+            # Uma prévia de nova campanha conserva a atual até a aplicação.
+            active["completed"] = {key: [1, 2, 3, 4] for key in ("weni", "analytics")}
+            analytics._full_load_25_write(active)
+            before = manifest.read_bytes()
+            run(False)
+            self.assertEqual(manifest.read_bytes(), before)
+            self.assertFalse((Path(tmp) / "full_load_25_manifest.previous.json").exists())
+            analytics.prepare_full_load_quarter(
+                client.list_contacts.return_value, part=1, component="analytics"
+            )
+            current = manifest.read_bytes()
+            with self.assertRaisesRegex(RuntimeError, "campanha"):
+                run(True)
+            self.assertEqual(manifest.read_bytes(), current)
+
     def _purchase_contact(self, *, include_raw: bool = True) -> dict:
         fields = {"cpf": "52998224725"}
         if include_raw:

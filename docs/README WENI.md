@@ -99,7 +99,9 @@ O TXT é aberto automaticamente no Bloco de Notas. Ele mostra, por contato, valo
 
 Ao abrir `comandos/atualizar_weni_carga_completa.bat`, escolha entre a carga tradicional de 100% ou as Partes 1/4, 2/4, 3/4 e 4/4. Cada parte continua usando o mesmo fluxo seguro de dry-run, auditoria, relatório humano, confirmação e apply do snapshot congelado.
 
-A Parte 1 cria `logs\full_load_25_manifest.json` com a lista congelada de UUIDs da campanha. A segmentação usa ordem canônica por UUID, e não a ordem mutável de `modified_on` da API. Por isso, alterações ou novos contatos entre uma parte e outra não mudam os limites. A Parte 2 exige a Parte 1 concluída; a Parte 3 exige 1 e 2; a Parte 4 exige 1, 2 e 3.
+Ao iniciar uma campanha, a simulação da Parte 1 guarda a lista congelada de UUIDs na revisão privada. A deduplicação usa o mesmo recorte. A aplicação confere a integridade da proposta e se a campanha anterior continua a mesma. Só ao concluir a parte grava o manifesto operacional no PostgreSQL e a cópia `full_load_25_manifest.json` na pasta de logs do perfil. Se outra campanha começou durante a revisão, gere uma nova simulação.
+
+A segmentação usa a ordem canônica dos UUIDs. Alterações ou novos contatos entre uma parte e outra não mudam os limites. Execute as quatro partes na sequência, concluindo cada parte antes da próxima.
 
 Na carga Weni de 25%, o processamento pesado de contatos, pedidos e FarmaLíder fica restrito à parte selecionada. A listagem paginada global de mensagens pode continuar sendo lida para preservar o contexto com menos chamadas do que consultar milhares de contatos individualmente; somente mensagens/contatos pertencentes ao fragmento entram no plano e na validação de pedidos.
 
@@ -113,7 +115,7 @@ Use:
 comandos/atualizar_weni_dry_run.bat
 ```
 
-Nenhuma alteração é gravada e o checkpoint não é avançado.
+Em FARMA e PET, a simulação usa uma versão READY do PostgreSQL sem revisão pendente. A prévia pode gerar revisão, auditoria e cache temporário. Ela não altera contatos, não abre revisão de escrita e não avança o checkpoint, inclusive em caso de erro.
 
 ### Teste de acesso
 

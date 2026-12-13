@@ -5,6 +5,8 @@ import json
 import os
 import tempfile
 from collections import defaultdict
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
@@ -155,6 +157,10 @@ def _full_load_25_new_manifest(
     captured = (
         datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
     )
+    return _full_load_25_manifest(uuids, captured)
+
+
+def _full_load_25_manifest(uuids: list[str], captured: str) -> dict[str, Any]:
     digest = _full_load_25_digest(uuids)
     campaign_id = hashlib.sha256(f"{captured}|{digest}".encode()).hexdigest()[:16]
     return {
@@ -168,6 +174,20 @@ def _full_load_25_new_manifest(
         "contact_uuids": uuids,
         "completed": {"weni": [], "analytics": []},
     }
+
+
+def _full_load_25_finished(payload):
+    return all(
+        _full_load_25_completed(payload, name) == set(range(1, FULL_LOAD_25_PARTS + 1))
+        for name in _FULL_LOAD_25_COMPONENTS
+    )
+
+
+def _full_load_25_archive(payload):
+    FULL_LOAD_25_MANIFEST.parent.mkdir(parents=True, exist_ok=True)
+    FULL_LOAD_25_MANIFEST.with_name("full_load_25_manifest.previous.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
 
 
 def validate_full_load_quarter(*, part: int, component: str) -> None:
@@ -199,42 +219,39 @@ def prepare_full_load_quarter(
     *,
     part: int,
     component: str,
+    preview: bool = False,
 ) -> dict[str, Any]:
     if component not in _FULL_LOAD_25_COMPONENTS:
         raise ValueError(f"Componente inválido na carga 25%: {component}")
     if part not in range(1, FULL_LOAD_25_PARTS + 1):
         raise ValueError("A parte da carga completa 25% deve ser 1, 2, 3 ou 4.")
 
-    if _full_load_25_exists():
-        payload = _full_load_25_load()
-        completed = _full_load_25_completed(payload, component)
-        if part == 1 and part in completed:
-            all_components_complete = all(
-                _full_load_25_completed(payload, name)
-                == set(range(1, FULL_LOAD_25_PARTS + 1))
-                for name in _FULL_LOAD_25_COMPONENTS
-            )
-            if not all_components_complete:
-                raise RuntimeError(
-                    "A Parte 1 já foi concluída nesta campanha 25%. "
-                    "Finalize as partes pendentes antes de iniciar uma nova."
-                )
-            FULL_LOAD_25_MANIFEST.with_name(
-                "full_load_25_manifest.previous.json"
-            ).write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            payload = _full_load_25_new_manifest(contacts)
-            _full_load_25_write(payload)
-    else:
+    proposal = None
+    payload = _full_load_25_load() if _full_load_25_exists() else None
+    if payload is None or (
+        part == 1 and part in _full_load_25_completed(payload, component)
+    ):
         if part != 1:
             raise RuntimeError(
                 "A carga completa 25% ainda não foi iniciada. "
                 "Execute primeiro a Parte 1."
             )
+        if payload is not None and not _full_load_25_finished(payload):
+            raise RuntimeError(
+                "A Parte 1 já foi concluída nesta campanha 25%. "
+                "Finalize as partes pendentes antes de iniciar uma nova."
+            )
+        previous = payload
         payload = _full_load_25_new_manifest(contacts)
-        _full_load_25_write(payload)
+        if preview:
+            proposal = {
+                "manifest": payload,
+                "previous_campaign_id": previous["campaign_id"] if previous else None,
+            }
+        else:
+            if previous:
+                _full_load_25_archive(previous)
+            _full_load_25_write(payload)
 
     completed = _full_load_25_completed(payload, component)
     missing = sorted(set(range(1, part)) - completed)
@@ -271,7 +288,48 @@ def prepare_full_load_quarter(
         "new_contacts_ignored": len(current_set - manifest_set),
         "missing_contacts": len(selected_set - current_set),
         "completed_parts": tuple(sorted(completed)),
+        "proposal": proposal,
     }
+
+
+def reviewed_quarter_manifest(*, part, campaign_id, proposal=None):
+    """Valida a campanha antes da deduplicação e novamente antes do checkpoint."""
+    current = _full_load_25_load() if _full_load_25_exists() else None
+    if not campaign_id:
+        raise RuntimeError("Revisão sem identificação da campanha 25%.")
+    if proposal is None:
+        if current and current.get("campaign_id") == campaign_id:
+            return current, None
+        raise RuntimeError("A campanha completa 25% mudou após a revisão.")
+    if part != 1 or not isinstance(proposal, dict) or "previous_campaign_id" not in proposal:
+        raise RuntimeError("A campanha completa 25% mudou após a revisão.")
+    manifest = proposal.get("manifest")
+    if not isinstance(manifest, dict):
+        raise RuntimeError("Manifesto da campanha 25% ausente na revisão.")
+    ids = manifest.get("contact_uuids")
+    captured = manifest.get("captured_at_utc")
+    if (
+        not isinstance(ids, list)
+        or not ids
+        or not all(isinstance(uid, str) and uid.strip() == uid and uid for uid in ids)
+        or ids != sorted(set(ids))
+        or not isinstance(captured, str)
+        or not captured
+        or manifest.get("campaign_id") != campaign_id
+        or manifest != _full_load_25_manifest(ids, captured)
+    ):
+        raise RuntimeError("Manifesto da campanha 25% alterado após a revisão.")
+    if current and current["campaign_id"] == campaign_id:
+        # A retomada não pode apagar partes já concluídas.
+        if current["contact_uuids"] != ids:
+            raise RuntimeError("Contatos da campanha 25% divergentes da revisão.")
+        return current, None
+    if (
+        proposal["previous_campaign_id"] != (current and current["campaign_id"])
+        or (current and not _full_load_25_finished(current))
+    ):
+        raise RuntimeError("A campanha completa 25% mudou após a revisão.")
+    return manifest, current
 
 
 def mark_full_load_quarter_complete(
@@ -279,10 +337,11 @@ def mark_full_load_quarter_complete(
     component: str,
     part: int,
     campaign_id: str,
+    proposal: dict[str, Any] | None = None,
 ) -> tuple[bool, bool]:
-    payload = _full_load_25_load()
-    if str(payload.get("campaign_id") or "") != str(campaign_id or ""):
-        raise RuntimeError("A campanha completa 25% mudou durante a execução.")
+    payload, previous = reviewed_quarter_manifest(
+        part=part, campaign_id=campaign_id, proposal=proposal
+    )
     completed = _full_load_25_completed(payload, component)
     if not set(range(1, part)).issubset(completed):
         raise RuntimeError("Não é possível concluir uma parte 25% fora de ordem.")
@@ -291,14 +350,12 @@ def mark_full_load_quarter_complete(
     payload.setdefault("completed_at_utc", {})[f"{component}_{part}"] = (
         datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
     )
+    if previous:
+        _full_load_25_archive(previous)
     _full_load_25_write(payload)
 
     component_complete = completed == set(range(1, FULL_LOAD_25_PARTS + 1))
-    campaign_complete = all(
-        _full_load_25_completed(payload, name) == set(range(1, FULL_LOAD_25_PARTS + 1))
-        for name in _FULL_LOAD_25_COMPONENTS
-    )
-    return component_complete, campaign_complete
+    return component_complete, _full_load_25_finished(payload)
 
 
 def full_load_quarter_datetime(value: str) -> datetime:
@@ -1550,91 +1607,173 @@ def _order_revenue_parts(record: dict[str, str]) -> tuple[Decimal, Decimal, Deci
     return products, freight, total
 
 
+def _sales_identity(record: dict[str, str]) -> str:
+    """O ID oficial identifica o pedido mesmo que a chave de origem varie."""
+    order_id = str(record.get("pedido_id") or "").strip()
+    key = str(record.get("pedido_chave") or "").strip()
+    if not order_id and key.startswith("FARMALIDER:"):
+        order_id = key.removeprefix("FARMALIDER:")
+    if order_id.isascii() and order_id.isdigit():
+        order_id = order_id.lstrip("0")
+    identity = f"FARMALIDER:{order_id}" if order_id else key
+    # Reutiliza a chave já armazenada no caso comum das grandes coletas.
+    return key if identity == key else identity
+
+
+def _same_sales_data(
+    previous: dict[str, str], current: dict[str, str], *, item: bool = False
+) -> bool:
+    if previous == current:
+        return True
+    # Só a localização do registro e a hora da coleta podem mudar no reenvio.
+    ignored = {"pedido_id", "pedido_chave", "capturado_em"}
+    if item:
+        ignored.add("item_chave")
+    return all(
+        previous.get(key) == current.get(key)
+        for key in (previous.keys() | current.keys()) - ignored
+    )
+
+
+def _index_sales_orders(
+    records: list[dict[str, str]],
+) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
+    """Confere conflitos antes do filtro de vendas, inclusive cancelamentos."""
+    orders: dict[str, dict[str, str]] = {}
+    by_key: dict[str, str] = {}
+    for record in records:
+        key = str(record.get("pedido_chave") or "").strip()
+        if not key:
+            continue
+        identity = _sales_identity(record)
+        if by_key.setdefault(key, identity) != identity:
+            raise ValueError("IDs conflitantes para a mesma chave de pedido.")
+        previous = orders.setdefault(identity, record)
+        if previous is not record and not _same_sales_data(previous, record):
+            raise ValueError("Dados conflitantes para o mesmo pedido. Revise a origem.")
+        if record.get("pedido_id") and (
+            not previous.get("pedido_id") or key == identity
+        ):
+            orders[identity] = record
+    return orders, by_key
+
+
+def _sales_items(
+    items: list[dict[str, str]],
+    by_key: dict[str, str],
+    valid_ids: set[str] | None = None,
+) -> Iterator[tuple[str, dict[str, str]]]:
+    """Preserva linhas legítimas iguais quando faltam tanto a chave quanto a posição."""
+    seen: dict[str | tuple[str, str], dict[str, str]] = {}
+    aliases = {identity for key, identity in by_key.items() if key != identity}
+    for item in items:
+        key = str(item.get("pedido_chave") or "").strip()
+        identity = by_key.get(key)
+        if not identity or (valid_ids is not None and identity not in valid_ids):
+            continue
+        if (
+            item.get("pedido_id")
+            and identity.startswith("FARMALIDER:")
+            and _sales_identity(item) != identity
+        ):
+            raise ValueError("IDs conflitantes entre o pedido e o item.")
+        item_key = str(item.get("item_chave") or "").strip()
+        position = str(item.get("produto_ordem") or "").strip()
+        previous = seen.get(item_key) if item_key else None
+        if item_key:
+            seen[item_key] = item
+        # O hash inclui a chave do pedido. Se ela mudar, confira também a posição.
+        if position and (not item_key or identity in aliases):
+            locator = (identity, position)
+            if previous is None:
+                previous = seen.get(locator)
+            seen[locator] = item
+        if previous is not None:
+            previous_id = by_key[previous["pedido_chave"].strip()]
+            if previous_id != identity or not _same_sales_data(
+                previous, item, item=True
+            ):
+                raise ValueError("Dados conflitantes para o mesmo item do pedido.")
+            continue
+        yield identity, item
+
+
+@dataclass
+class _SalesTotals:
+    orders: int = 0
+    pending: int = 0
+    buyers: set[str] = field(default_factory=set)
+    units: Decimal = Decimal("0")
+    products: Decimal = Decimal("0")
+    freight: Decimal = Decimal("0")
+    revenue: Decimal = Decimal("0")
+
+    def add(self, buyer: str, amounts: tuple[Decimal, Decimal, Decimal]) -> None:
+        self.orders += 1
+        if buyer:
+            self.buyers.add(buyer)
+        products, freight, revenue = amounts
+        self.products += products
+        self.freight += freight
+        self.revenue += revenue
+
+
+def _aggregate_sales(
+    order_records: list[dict[str, str]],
+    item_records: list[dict[str, str]],
+    *,
+    include_pending: bool = False,
+) -> tuple[_SalesTotals, dict[str, _SalesTotals]]:
+    total = _SalesTotals()
+    daily: dict[str, _SalesTotals] = defaultdict(_SalesTotals)
+    orders, by_key = _index_sales_orders(order_records)
+    valid_ids: set[str] = set()
+    for identity, record in orders.items():
+        date = str(record.get("data") or "").strip()
+        if not _sales_order_is_valid(record):
+            if include_pending and date and _is_pending_confirmation(record):
+                daily[date].pending += 1
+            continue
+        valid_ids.add(identity)
+        buyer = bi_customer_key(record)
+        amounts = _order_revenue_parts(record)
+        total.add(buyer, amounts)
+        if date:
+            daily[date].add(buyer, amounts)
+
+    # Libere o índice de pedidos antes de construir o dos itens.
+    del orders
+    for _, item in _sales_items(item_records, by_key, valid_ids):
+        date = item.get("data", "").strip()
+        if not date:
+            continue
+        try:
+            daily[date].units += _quantity(item.get("quantidade", "0"))
+        except ValueError:
+            pass
+    return total, daily
+
+
 def build_sales_metrics(
     order_records: list[dict[str, str]],
     item_records: list[dict[str, str]],
 ) -> list[list[Any]]:
-    orders_by_date: dict[str, set[str]] = defaultdict(set)
-    confirmed_by_date: dict[str, set[str]] = defaultdict(set)
-    clients_by_date: dict[str, set[str]] = defaultdict(set)
-    product_revenue_by_date: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
-    freight_revenue_by_date: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
-    revenue_by_date: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
-    confirmed_revenue_by_date: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
-    units_by_date: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
-
-    for record in order_records:
-        if not _sales_order_is_valid(record):
-            continue
-
-        date = record.get("data", "").strip()
-        order_key = record.get("pedido_chave", "").strip()
-        contact_uuid = bi_customer_key(record)
-        if not date or not order_key:
-            continue
-
-        orders_by_date[date].add(order_key)
-        if contact_uuid:
-            clients_by_date[date].add(contact_uuid)
-
-        products, freight, total = _order_revenue_parts(record)
-        product_revenue_by_date[date] += products
-        freight_revenue_by_date[date] += freight
-        revenue_by_date[date] += total
-
-        confirmation = record.get("status_confirmacao", "")
-        if confirmation.startswith("CONFIRMADO_API"):
-            confirmed_by_date[date].add(order_key)
-            confirmed_revenue_by_date[date] += total
-
-    valid_order_keys = {
-        record.get("pedido_chave", "").strip()
-        for record in order_records
-        if _sales_order_is_valid(record)
-    }
-
-    for record in item_records:
-        if record.get("pedido_chave", "").strip() not in valid_order_keys:
-            continue
-        date = record.get("data", "").strip()
-        if not date:
-            continue
-        try:
-            units_by_date[date] += _quantity(record.get("quantidade", "0"))
-        except ValueError:
-            pass
-
-    dates = sorted(
-        set(orders_by_date)
-        | set(confirmed_by_date)
-        | set(clients_by_date)
-        | set(product_revenue_by_date)
-        | set(freight_revenue_by_date)
-        | set(revenue_by_date)
-        | set(units_by_date)
-    )
-
+    _, daily = _aggregate_sales(order_records, item_records)
+    # Todo pedido que entra nas vendas já foi confirmado pela API.
     return [
         [
             date,
-            len(orders_by_date[date]),
-            len(confirmed_by_date[date]),
-            len(clients_by_date[date]),
-            _quantity_text(units_by_date[date]),
-            _money(product_revenue_by_date[date]),
-            _money(freight_revenue_by_date[date]),
-            _money(revenue_by_date[date]),
-            _money(confirmed_revenue_by_date[date]),
+            sales.orders,
+            sales.orders,
+            len(sales.buyers),
+            _quantity_text(sales.units),
+            _money(sales.products),
+            _money(sales.freight),
+            _money(sales.revenue),
+            _money(sales.revenue),
         ]
-        for date in dates
+        for date, sales in sorted(daily.items())
     ]
-
-
-def _bi_decimal(value: Any) -> Decimal:
-    try:
-        return _to_decimal(value, "bi")
-    except ValueError:
-        return Decimal("0")
 
 
 def _bi_float(value: Decimal) -> float:
@@ -1650,22 +1789,54 @@ def _order_customer_identity_verified(record: dict[str, str]) -> bool:
     )
 
 
+def _eligible_for_confirmation(record: dict[str, str]) -> bool:
+    return (
+        record.get("status_validacao") in ("OK", "ATENÇÃO_TOTAL_DIVERGENTE")
+        and bool(str(record.get("pedido_chave") or "").strip())
+        and _order_customer_identity_verified(record)
+        and is_order_sale(record)
+    )
+
+
+def _is_pending_confirmation(record: dict[str, str]) -> bool:
+    """Pedido da Weni ainda sem confirmação entra apenas na base da taxa."""
+    status = record.get("status_confirmacao")
+    return status == "NAO_CONFIRMADO_API" and _eligible_for_confirmation(record)
+
+
 def _sales_order_is_valid(record: dict[str, str]) -> bool:
     """API-confirmed orders enter sales KPIs unless cancelled."""
     confirmation = str(record.get("status_confirmacao") or "")
-    if not confirmation.startswith(
-        "CONFIRMADO_API"
-    ) or not _order_customer_identity_verified(record):
-        return False
-    return (
-        record.get("status_validacao") in ("OK", "ATENÇÃO_TOTAL_DIVERGENTE")
-        and is_order_sale(record)
-        and bool(str(record.get("pedido_chave") or "").strip())
+    return confirmation.startswith("CONFIRMADO_API") and _eligible_for_confirmation(
+        record
     )
 
 
 def _bi_valid_orders(order_records: list[dict[str, str]]) -> list[dict[str, str]]:
-    return [record for record in order_records if _sales_order_is_valid(record)]
+    orders, _ = _index_sales_orders(order_records)
+    return [record for record in orders.values() if _sales_order_is_valid(record)]
+
+
+def _bi_sales_row(date: str, sales: _SalesTotals, updated_at: str) -> list[Any]:
+    revenue = sales.revenue.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    ticket = revenue / sales.orders if sales.orders else Decimal("0")
+    candidates = sales.orders + sales.pending
+    rate = Decimal(sales.orders) * 100 / candidates if candidates else Decimal("0")
+    return [
+        date,
+        sales.orders,
+        sales.orders,
+        len(sales.buyers),
+        float(sales.units),
+        _bi_float(sales.products),
+        _bi_float(sales.freight),
+        float(revenue),
+        float(revenue),
+        float(revenue),
+        _bi_float(ticket),
+        _bi_float(rate),
+        updated_at,
+    ]
 
 
 def build_bi_sales_rows(
@@ -1675,65 +1846,11 @@ def build_bi_sales_rows(
     snapshot_date: str,
     updated_at: str,
 ) -> list[list[Any]]:
-    base = build_sales_metrics(order_records, item_records)
-    rows: list[list[Any]] = []
-    dates_seen: set[str] = set()
-    for row in base:
-        (
-            date,
-            pedidos,
-            confirmados,
-            compradores,
-            unidades,
-            faturamento_produtos,
-            faturamento_frete,
-            faturamento_total,
-            fat_confirmado,
-        ) = row
-        pedidos_i = int(pedidos or 0)
-        confirmados_i = int(confirmados or 0)
-        faturamento_d = _bi_decimal(faturamento_total)
-        ticket = (faturamento_d / pedidos_i) if pedidos_i else Decimal("0")
-        taxa = (Decimal(confirmados_i) * 100 / pedidos_i) if pedidos_i else Decimal("0")
-        rows.append(
-            [
-                date,
-                pedidos_i,
-                confirmados_i,
-                int(compradores or 0),
-                float(_bi_decimal(unidades)),
-                _bi_float(_bi_decimal(faturamento_produtos)),
-                _bi_float(_bi_decimal(faturamento_frete)),
-                _bi_float(faturamento_d),
-                _bi_float(faturamento_d),
-                _bi_float(_bi_decimal(fat_confirmado)),
-                _bi_float(ticket),
-                _bi_float(taxa),
-                updated_at,
-            ]
-        )
-        dates_seen.add(str(date))
-
-    if snapshot_date not in dates_seen:
-        rows.append(
-            [
-                snapshot_date,
-                0,
-                0,
-                0,
-                0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                updated_at,
-            ]
-        )
-    rows.sort(key=lambda row: str(row[0]))
-    return rows
+    _, daily = _aggregate_sales(order_records, item_records, include_pending=True)
+    daily.setdefault(snapshot_date, _SalesTotals())
+    return [
+        _bi_sales_row(date, sales, updated_at) for date, sales in sorted(daily.items())
+    ]
 
 
 def _bi_channel(record: dict[str, str]) -> str:
@@ -1765,17 +1882,10 @@ def build_bi_summary_record(
     snapshot_date: str,
     updated_at: str,
 ) -> dict[str, Any]:
-    valid_orders = _bi_valid_orders(order_records)
-    all_buyers = {bi_customer_key(r) for r in valid_orders if bi_customer_key(r)}
-    all_order_keys = {r.get("pedido_chave", "").strip() for r in valid_orders}
-    all_products = sum((_order_revenue_parts(r)[0] for r in valid_orders), Decimal("0"))
-    all_freight = sum((_order_revenue_parts(r)[1] for r in valid_orders), Decimal("0"))
-    all_revenue = sum((_order_revenue_parts(r)[2] for r in valid_orders), Decimal("0"))
-
-    sales_rows = build_bi_sales_rows(
-        order_records, item_records, snapshot_date=snapshot_date, updated_at=updated_at
+    sales, daily = _aggregate_sales(order_records, item_records)
+    today = _bi_sales_row(
+        snapshot_date, daily.get(snapshot_date, _SalesTotals()), updated_at
     )
-    today = next(row for row in sales_rows if str(row[0]) == snapshot_date)
 
     counts = {"whatsapp": 0, "instagram": 0, "facebook": 0, "outro": 0}
     novos = com_cpf = cpfs_validos = clientes = nao_encontrados = 0
@@ -1830,11 +1940,11 @@ def build_bi_summary_record(
         "menores_18": menores,
         "maioridade_nao_informada": max(0, total - maiores - menores),
         "contatos_ads": ads,
-        "clientes_compradores_total": len(all_buyers),
-        "pedidos_total": len(all_order_keys),
-        "faturamento_produtos_total": _bi_float(all_products),
-        "faturamento_frete_total": _bi_float(all_freight),
-        "faturamento_total": _bi_float(all_revenue),
+        "clientes_compradores_total": len(sales.buyers),
+        "pedidos_total": sales.orders,
+        "faturamento_produtos_total": _bi_float(sales.products),
+        "faturamento_frete_total": _bi_float(sales.freight),
+        "faturamento_total": _bi_float(sales.revenue),
         "pedidos_dia": int(today[1]),
         "pedidos_confirmados_api_dia": int(today[2]),
         "clientes_compradores_dia": int(today[3]),
@@ -2010,15 +2120,14 @@ def build_bi_order_rows(
         for record in base_records
         if (record.get("contact_uuid") or "").strip()
     }
+    orders, by_key = _index_sales_orders(order_records)
     items_by_order: dict[str, list[dict[str, str]]] = defaultdict(list)
-    for item in item_records:
-        key = (item.get("pedido_chave") or "").strip()
-        if key:
-            items_by_order[key].append(item)
+    for identity, item in _sales_items(item_records, by_key):
+        items_by_order[identity].append(item)
 
     rows: list[list[Any]] = []
     for order in sorted(
-        order_records,
+        orders.values(),
         key=lambda row: (
             str(row.get("data_hora") or ""),
             str(row.get("pedido_id") or ""),
@@ -2033,11 +2142,11 @@ def build_bi_order_rows(
         if not _order_customer_identity_verified(order):
             continue
         key = (order.get("pedido_chave") or "").strip()
-        pedido_id = (order.get("pedido_id") or "").strip()
+        pedido_id = str(order.get("pedido_id") or "").strip()
         if not key or not pedido_id:
             continue
         items = sorted(
-            items_by_order.get(key, []),
+            items_by_order.get(by_key[key], []),
             key=lambda item: int(item.get("produto_ordem") or 0),
         )
         dt = business_order_datetime(order.get("data_hora"))
@@ -2045,6 +2154,7 @@ def build_bi_order_rows(
         base = base_by_uuid.get(contact_uuid, {})
         status_code = effective_order_status_code(order)
         payment_code = (order.get("farmalider_forma_pagamento") or "").strip()
+        products, freight, revenue = _order_revenue_parts(order)
 
         rows.append(
             [
@@ -2075,9 +2185,9 @@ def build_bi_order_rows(
                 ", ".join(
                     _bi_display_number(item.get("valor_unitario")) for item in items
                 ),
-                _bi_float(_bi_decimal(order.get("valor_total_compra"))),
-                _bi_float(_order_revenue_parts(order)[1]),
-                _bi_float(_order_revenue_parts(order)[2]),
+                _bi_float(products),
+                _bi_float(freight),
+                _bi_float(revenue),
                 status_code,
                 farmalider_order_status_name(status_code),
                 payment_code,
@@ -2147,8 +2257,9 @@ def build_bi_ads_rows(
             }:
                 bucket["clientes"] += 1
 
-    for label, prefix in dimensions:
-        for record in _bi_valid_orders(order_records):
+    for record in _bi_valid_orders(order_records):
+        revenue = None
+        for label, prefix in dimensions:
             if ad_is_after_order(record, prefix):
                 continue
             ad_id = (record.get(prefix + "id") or "").strip()
@@ -2175,7 +2286,9 @@ def build_bi_ads_rows(
                 bucket["buyers"].add(uuid)
             if order_key:
                 bucket["orders"].add(order_key)
-            bucket["revenue"] += _order_revenue_parts(record)[2]
+            if revenue is None:
+                revenue = _order_revenue_parts(record)[2]
+            bucket["revenue"] += revenue
 
     rows: list[list[Any]] = []
     for key in sorted(contact_groups):

@@ -178,10 +178,12 @@ def test_read_timeout_only_extended_for_final_confirmation():
         ("/v1/confirmar", {"revision": "test"}, (10, 120)),
         ("/v1/selar", {}, (10, 65)),
         ("/v1/lotes", {}, (10, 65)),
+        ("/v1/estados/ler", {"name": "recompra"}, (10, 65)),
         ("/v1/revisoes/test", None, (10, 65)),
     ]:
         client.call(path, data)
         assert session.request.call_args.kwargs["timeout"] == timeout
+    assert (client.reads, client.writes) == (2, 3)
 
 
 @pytest.mark.parametrize(

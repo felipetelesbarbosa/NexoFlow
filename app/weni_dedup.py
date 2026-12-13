@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import reservas_farma
-from analytics import _full_load_25_load, get_fields, is_valid_cpf, normalize_cpf
+from analytics import get_fields, is_valid_cpf, normalize_cpf
 from config import LOG_DIR, WENI_PROGRESS_INTERVAL_SECONDS
 from contact_dedup_guard import (
     contact_refusals,
@@ -31,6 +31,8 @@ from farmalider_integration import (
     _positive_id,
 )
 from project_paths import load_private_settings
+from recompra_profiles import RECOMPRA_GROUPS
+from runtime_profile import recompra_group
 from runtime_profile import segment as active_segment
 from task_progress import TaskProgress
 from weni_client import WeniClient, WeniError
@@ -78,16 +80,6 @@ def populate_group_names(contacts, names):
 
 def group_names(weni):
     return {g["uuid"]: g.get("name", "") for g in weni.list_groups() if g.get("uuid")}
-
-
-def selected_scope(quarter):
-    if quarter is None:
-        return None, ""
-    manifest = _full_load_25_load()
-    ids = manifest["contact_uuids"]
-    return set(
-        ids[((quarter - 1) * len(ids)) // 4 : (quarter * len(ids)) // 4]
-    ), manifest["campaign_id"]
 
 
 def candidate_groups(contacts, scope=None):
@@ -429,15 +421,12 @@ def load_review(path, *, full, quarter):
         )
     if payload.get("full") != full or payload.get("quarter") != quarter:
         raise ValueError("Revisão de duplicados pertence a outro modo ou parte.")
-    if (
-        not Path(path).exists()
-        or json.loads(Path(path).read_text(encoding="utf-8")).get("dedup_sha256")
-        != original_hash
-    ):
+    review = json.loads(Path(path).read_text(encoding="utf-8")) if Path(path).exists() else {}
+    if review.get("dedup_sha256") != original_hash:
         raise ValueError(
             "Revisão Weni não corresponde à revisão de duplicados; execute novo dry-run."
         )
-    if quarter is not None and _full_load_25_load()["campaign_id"] != payload.get(
+    if quarter is not None and review["partition"]["campaign_id"] != payload.get(
         "campaign_id"
     ):
         raise ValueError("Revisão de duplicados pertence a outra campanha 25%.")
@@ -473,8 +462,7 @@ def preserve_refusals(weni, canonical, duplicate, names):
         if name in dg and name not in cg:
             weni.contact_group_action(uid, action="add", group=dg[name])
     for name in (
-        "Recompra FarmaLíder",
-        "Recompra Pets Líder",
+        *RECOMPRA_GROUPS,
         "Opt-In Marketing",
         *(["Opt-In LGPD"] if old["lgpd_refused"] or current["lgpd_refused"] else []),
     ):
@@ -488,10 +476,7 @@ def preserve_refusals(weni, canonical, duplicate, names):
     if (
         (lgpd and not flags["lgpd_refused"])
         or (marketing and not flags["marketing_refused"])
-        or any(
-            g in groups_index(canonical, names)
-            for g in ("Recompra FarmaLíder", "Recompra Pets Líder")
-        )
+        or any(g in groups_index(canonical, names) for g in RECOMPRA_GROUPS)
     ):
         raise ValueError(
             "Recusa não confirmada no contato correto; exclusão bloqueada."
@@ -522,8 +507,7 @@ def verify_retired_canonical(pair, canonical, contacts, deleted, names):
     ):
         raise ValueError("Proteção do contato mudou durante a retomada; exige revisão.")
     if (current["lgpd_refused"] or current["marketing_refused"]) and any(
-        g in groups_index(canonical, names)
-        for g in ("Recompra FarmaLíder", "Recompra Pets Líder")
+        g in groups_index(canonical, names) for g in RECOMPRA_GROUPS
     ):
         raise ValueError("Contato com recusa voltou à Recompra; exige revisão.")
 
@@ -689,13 +673,9 @@ def apply_batch(payload, weni, farm, store, contacts, names, directory):
         state["deletions"][uid] = "interrupting"
         save_private(state_path, state)
         weni.interrupt_contact_flows(uid)
-        recompra_group = groups_index(duplicate, names).get(
-            "Recompra Pets Líder"
-            if active_segment() == "PET"
-            else "Recompra FarmaLíder"
-        )
-        if recompra_group:
-            weni.contact_group_action(uid, action="remove", group=recompra_group)
+        group_uuid = groups_index(duplicate, names).get(recompra_group())
+        if group_uuid:
+            weni.contact_group_action(uid, action="remove", group=group_uuid)
         state["deletions"][uid] = "sending"
         save_private(state_path, state)
         # Mesmo em timeout, uma nova execução somente consulta o resultado.
@@ -833,10 +813,11 @@ def run_with_dedup(*, apply, full, quarter, review_path, update):
                     if cached_contacts
                     else weni.list_contacts(after=None)
                 )
+                # O primeiro fragmento pode estar somente na revisão local.
+                scope, campaign = stats.quarter_scope if quarter is not None else (None, "")
                 try:
                     names = group_names(weni)
                     populate_group_names(contacts, names)
-                    scope, campaign = selected_scope(quarter)
                     farm = _open_farmalider()
                     result = prepare(
                         contacts,
@@ -851,9 +832,6 @@ def run_with_dedup(*, apply, full, quarter, review_path, update):
                         "Revisão de duplicados pendente (%s); atualização normal preservada para esta carga.",
                         type(exc).__name__,
                     )
-                    campaign = ""
-                    if quarter is not None:
-                        _, campaign = selected_scope(quarter)
                     result = {
                         "pairs": [],
                         "pending": [

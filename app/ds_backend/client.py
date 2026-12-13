@@ -133,8 +133,11 @@ class Client:
 
     def call(self, path, data=None, *, method=None):
         method = method or ("GET" if data is None else "POST")
-        self.reads += int(method == "GET" or path == "/v1/linhas")
-        self.writes += int(method != "GET" and path != "/v1/linhas")
+        reading = method == "GET" or (
+            method == "POST" and path in ("/v1/linhas", "/v1/estados/ler")
+        )
+        self.reads += int(reading)
+        self.writes += int(not reading)
         try:
             response = self.session.request(
                 method,

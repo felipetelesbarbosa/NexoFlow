@@ -62,6 +62,7 @@ class AnalyticsResultSummaryTests(unittest.TestCase):
 
             sheets.__class__ = PostgresStore
             sheets.revision = "synthetic"
+            sheets.readonly = False
             sheets._receipts = {}
             sheets._finalization_started = False
             sheets.finish = MethodType(PostgresStore.finish, sheets)

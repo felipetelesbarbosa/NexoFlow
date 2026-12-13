@@ -244,6 +244,47 @@ def test_unidentified_orders_keep_separate_keys(published):
     assert sorted(result["rows"]) == [["sem-id-1"], ["sem-id-2"]]
 
 
+def test_confirmation_rate_only_when_daily_counts_reconcile(published, store):
+    fields = ["data", "pedidos", "ticket_medio", "taxa_confirmacao_pct"]
+    # DAY sofreu exclusões. NEXT tem venda conciliada, sem resumo operacional.
+    result = published.query("BI_Vendas", fields, DAY, EMPTY, [], {})
+    assert sorted(result["rows"]) == [
+        [DAY, "2", "42.05", None],
+        [NEXT, "1", "13.14", None],
+        [EMPTY, "0", "0", "0"],
+    ]
+    with pytest.raises(StorageError, match="DS_BI_VENDAS_INCOMPLETA"):
+        published.query(
+            "BI_Vendas",
+            ["taxa_confirmacao_pct"],
+            DAY,
+            EMPTY,
+            [],
+            {"taxa_confirmacao_pct": "max"},
+        )
+
+    # A publicação seguinte inclui a taxa calculada sobre dois candidatos.
+    rev = begin(store)
+    batch(
+        store,
+        rev,
+        "BI_Vendas",
+        [
+            row(
+                "BI_Vendas",
+                data=NEXT,
+                pedidos="1",
+                pedidos_confirmados_api="1",
+                taxa_confirmacao_pct="50",
+            )
+        ],
+    )
+    finish(store, rev)
+    for filters in ([], [{"field": "pedidos", "values": ["1"]}]):
+        result = published.query("BI_Vendas", fields, NEXT, NEXT, filters, {})
+        assert result["rows"] == [[NEXT, "1", "13.14", "50"]]
+
+
 def test_customer_revenue_sums_only_valid_sales_in_period_and_returns_confirmed_zero(published):
     owner = opaque_key("farmalider", "sintetico")
     filters = [{"field": "cliente_chave", "values": [owner]}]
@@ -269,14 +310,13 @@ def test_sales_by_day_reconciles_with_items_abc_and_observed_ltv(published):
         "faturamento",
         "faturamento_confirmado_api",
         "ticket_medio",
-        "taxa_confirmacao_pct",
     ]
     daily = published.query("BI_Vendas", fields, DAY, EMPTY, [], {})
     actual = sorted((day, *map(Decimal, metrics)) for day, *metrics in daily["rows"])
     expected = [
-        (DAY, 2, 2, 1, 4, "72.90", "11.20", "84.10", "84.10", "84.10", "42.05", 100),
-        (NEXT, 1, 1, 1, 1, "12.11", "1.03", "13.14", "13.14", "13.14", "13.14", 100),
-        (EMPTY, *([0] * 11)),
+        (DAY, 2, 2, 1, 4, "72.90", "11.20", "84.10", "84.10", "84.10", "42.05"),
+        (NEXT, 1, 1, 1, 1, "12.11", "1.03", "13.14", "13.14", "13.14", "13.14"),
+        (EMPTY, *([0] * 10)),
     ]
     assert actual == [(day, *map(Decimal, metrics)) for day, *metrics in expected]
     abc = published.abc("resumo", ["faturamento_produtos"], DAY, EMPTY)

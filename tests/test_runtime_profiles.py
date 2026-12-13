@@ -81,6 +81,113 @@ for ids in [('D_PET','O_FARMA','H_PET'),('D_FARMA','O_PET','H_PET')]:
 """,
         )
 
+    def test_recompra_expiry_in_weni_and_delivery_uses_local_day_and_active_group(self):
+        for profile in ("FARMA", "PET"):
+            with self.subTest(profile=profile):
+                self.invoke(
+                    profile,
+                    """
+from datetime import date, timedelta
+from delivery_tickets import _order_plan
+from recompra import DAY_EXPRESSION, FLOW, GROUP
+from runtime_profile import recompra_days, recompra_group, segment
+from weni_update import _build_contact_plan
+
+groups = {
+    "FARMA": {"uuid": "g-farma", "name": "Recompra FarmaLíder"},
+    "PET": {"uuid": "g-pet", "name": "Recompra Pets Líder"},
+}
+active = groups[segment()]
+days = 30 if segment() == "PET" else 25
+assert (recompra_group(), recompra_days()) == (active["name"], days)
+assert GROUP == active["name"] and FLOW == f"{GROUP} D+{days}"
+assert f"D{days}_OK" in DAY_EXPRESSION
+cutoff = "2026-12-02T02:59:59Z"  # 01/12 às 23:59:59 em Belém
+def check(fields, remove, extra_groups=()):
+    contact = {
+        "uuid": "contato-sintetico",
+        "groups": [*groups.values(), *extra_groups],
+        "fields": fields,
+    }
+    expected = [("remove", active["uuid"], active["name"])] if remove else []
+    weni = _build_contact_plan(
+        contact, context_messages=[], candidate_message_ids=set(), farm_client=None,
+        opt_out_group_name="Opt-Out LGPD", opt_out_group_uuid="g-out", captured_at=cutoff,
+    )
+    delivery = _order_plan(contact, (None, []), None, cutoff, set())
+    for source, plan in (("Weni", weni), ("Delivery", delivery)):
+        actions = [(a.action, a.group, a.group_name) for a in plan.group_actions]
+        assert actions == expected, (source, fields, actions, expected)
+
+for age in (-1, 7, 25, 26, 29, 30, 31):
+    reference = date(2026, 12, 1) - timedelta(days=age)
+    check({"pedido_data": reference.isoformat() + "T08:00:00-03:00"}, age > days)
+check({}, False)
+check({"pedido_data": "inválida"}, False)
+check({"pedido_status": "3"}, True)
+check({"pedido_forma_pagamento": "0"}, True)
+check({"opt_in_marketing": "Não"}, True)
+check({"marketing_opt_in": "recusado", "opt_in_marketing": "Sim"}, segment() == "FARMA")
+check({"opt_in_marketing": "Sim"}, True, [{"uuid": "out", "name": "Opt-Out Marketing"}])
+""",
+                )
+
+    def test_pet_recompra_refusal_is_rechecked_before_removing_only_pet(self):
+        self.invoke(
+            "PET",
+            """
+from copy import deepcopy
+from dataclasses import replace
+from unittest.mock import Mock
+from delivery_tickets import _order_plan
+from weni_update import _build_contact_plan, _execute_contact_plan, _prepare_frozen_plan_for_apply
+
+cutoff = "2026-12-01T13:00:00-03:00"
+contact = {
+    "uuid": "contato-sintetico",
+    "groups": [{"name": "Recompra Pets Líder", "uuid": "g-pet"}],
+    "fields": {"pedido_data": "2026-11-30T12:00:00-03:00", "opt_in_marketing": "Não"},
+}
+weni = _build_contact_plan(
+    contact, context_messages=[], candidate_message_ids=set(), farm_client=None,
+    opt_out_group_name="Opt-Out LGPD", opt_out_group_uuid="g-out", captured_at=cutoff,
+)
+delivery = _order_plan(contact, (None, []), None, cutoff, set())
+def prepare(plan, current):
+    return _prepare_frozen_plan_for_apply(
+        plan, current, opt_in_group_name="", opt_in_group_uuid="",
+        opt_out_group_name="", opt_out_group_uuid="",
+    )
+for plan in (weni, delivery):
+    assert plan.guards.get("opt_in_marketing") == "Não", plan.guards
+    changed = deepcopy(contact)
+    changed["fields"]["opt_in_marketing"] = "Sim"
+    assert prepare(plan, changed)[0] is None
+    changed = deepcopy(contact)
+    changed["fields"]["pedido_data"] = cutoff
+    assert prepare(plan, changed)[0] is None
+    changed = deepcopy(contact)
+    changed["groups"][0]["uuid"] = "g-pet-novo"
+    assert prepare(plan, changed)[0] is None
+    changed = deepcopy(contact)
+    changed["groups"][0]["name"] = "Recompra FarmaLíder"
+    assert prepare(plan, changed)[0] is None
+    old_action = replace(plan.group_actions[0], group="g-farma", group_name="Recompra FarmaLíder")
+    legacy = replace(plan, group_actions=[old_action])
+    legacy_contact = dict(contact, groups=[{"name": old_action.group_name, "uuid": old_action.group}])
+    assert prepare(legacy, legacy_contact)[0] is None
+    ready, conflict = prepare(plan, contact)
+    assert not conflict, conflict
+    client = Mock()
+    _execute_contact_plan(client, ready)
+    client.contact_group_action.assert_called_once_with(
+        contact["uuid"], action="remove", group="g-pet"
+    )
+    removed = dict(contact, groups=[])
+    assert prepare(plan, removed)[0].group_actions == []
+""",
+        )
+
     def test_explicit_storage_is_available_in_each_profile_without_remote_map(self):
         for profile in ("FARMA", "PET"):
             self.invoke(

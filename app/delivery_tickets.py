@@ -36,12 +36,11 @@ from farmalider_integration import (
 )
 from pedido_utils import business_order_datetime, effective_order_status_code
 from product_scope import PHARMACY_SCOPE_VERSION
-from runtime_profile import last_purchase_field, recompra_days, recompra_group, segment
+from runtime_profile import last_purchase_field, recompra_group
 from urn_utils import native_contact_urns
 from weni_client import WeniError
 from weni_update import (
     ContactUpdatePlan,
-    GroupAction,
     PlanAuditError,
     UpdateStats,
     _apply_customer_enrichment,
@@ -49,8 +48,9 @@ from weni_update import (
     _available_weni_fields,
     _ensure_order_fields,
     _execute_contact_plan,
+    _guard_recompra_removal,
     _prepare_frozen_plan_for_apply,
-    _recompra_products_need_unscheduling,
+    _recompra_removals,
     _same_guard_value,
     _same_value,
     audit_plans,
@@ -217,47 +217,6 @@ def ticket_order_link(ticket, order, *, order_id_field=""):
     return "SEM_VINCULO_COMPROVADO"
 
 
-def _recompra_removals(plan, contact, captured_at):
-    """Invalidate the old D+25 reference without admitting a new campaign entry."""
-    from recompra import GROUP, OPT_OUT, TZ, member, refused
-
-    fields = get_fields(contact)
-    reference = business_order_datetime(
-        plan.fields.get("pedido_data", fields.get("pedido_data"))
-    )
-    local_now = business_order_datetime(captured_at)
-    expired = reference is None or bool(
-        local_now
-        and (local_now.astimezone(TZ).date() - reference.date()).days > recompra_days()
-    )
-    if not (
-        "pedido_data" in plan.fields
-        or _recompra_products_need_unscheduling(plan)
-        or (plan.order_validated and not plan.purchase_confirmed)
-        or expired
-        or refused(contact, segment=segment())
-        or member(contact, "", OPT_OUT)
-    ):
-        return []
-    return [
-        GroupAction(
-            "remove",
-            group_uuid,
-            "referência de recompra mudou, expirou ou cliente inelegível; reavaliar na rotina de recompra",
-            GROUP,
-        )
-        for group_uuid in sorted(
-            {
-                str(group["uuid"])
-                for group in contact.get("groups", []) or []
-                if isinstance(group, dict)
-                and group.get("name") == GROUP
-                and group.get("uuid")
-            }
-        )
-    ]
-
-
 def _order_plan(contact, resolved, farm, captured_at, available_fields):
     fields = get_fields(contact)
     plan = ContactUpdatePlan(
@@ -275,9 +234,11 @@ def _order_plan(contact, resolved, farm, captured_at, available_fields):
     plan.fields.pop(LAST_PURCHASE_FIELD, None)
     plan.previous.pop(LAST_PURCHASE_FIELD, None)
     plan.evidence.pop(LAST_PURCHASE_FIELD, None)
-    plan.group_actions.extend(_recompra_removals(plan, contact, captured_at))
+    plan.group_actions.extend(
+        sorted(_recompra_removals(plan, contact, captured_at), key=lambda a: a.group)
+    )
     if plan.group_actions:
-        plan.guards["marketing_opt_in"] = fields.get("marketing_opt_in")
+        _guard_recompra_removal(plan, fields)
     # Always guard the identity, including orders kept only in Sheets because Weni has a newer snapshot.
     plan.guards["__invalid_cpf_identity"] = weni_identity_guard(contact)
     for name in (

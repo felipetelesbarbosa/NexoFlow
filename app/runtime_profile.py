@@ -81,11 +81,15 @@ def last_purchase_field() -> str:
 
 
 def recompra_group() -> str:
-    return "Recompra Pets Líder" if segment() == "PET" else "Recompra FarmaLíder"
+    from recompra_profiles import profile_for
+
+    return profile_for(segment()).group
 
 
 def recompra_days() -> int:
-    return 30 if segment() == "PET" else 25
+    from recompra_profiles import profile_for
+
+    return profile_for(segment()).days
 
 
 def validate_sheet_destinations(dashboard: str, operations: str, history: str) -> None:
