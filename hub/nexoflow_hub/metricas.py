@@ -209,12 +209,16 @@ def published_snapshot(dsn: str, expected: UUID | None):
         yield db, revision
 
 
+def sales_cutoff(start: date, end: date) -> date:
+    if not 0 <= (end - start).days < MAX_PERIOD_DAYS:
+        raise SourceUnavailable
+    return datetime.now(ZoneInfo("America/Belem")).date()
+
+
 def read_sales(
     dsn: str, start: date, end: date, expected: UUID | None = None
 ) -> SalesReport:
-    if not 0 <= (end - start).days < MAX_PERIOD_DAYS:
-        raise SourceUnavailable
-    today = datetime.now(ZoneInfo("America/Belem")).date()
+    today = sales_cutoff(start, end)
     with published_snapshot(dsn, expected) as (db, revision):
         rows = db.execute(
             """SELECT data, pedidos, faturamento_produtos, faturamento_frete, faturamento_total
@@ -270,7 +274,17 @@ def read_sales(
 def read_products(
     dsn: str, start: date, end: date, expected: UUID | None = None
 ) -> ProductsReport:
+    today = sales_cutoff(start, end)
     with published_snapshot(dsn, expected) as (db, revision):
+        # Conferir a mesma revisão antes de agrupar. Um item futuro gratuito,
+        # incompleto ou fora dos 50 primeiros também compromete o relatório.
+        if end > today:
+            future = db.execute(
+                "SELECT 1 FROM farma.ds_bi_itens WHERE data BETWEEN %s AND %s LIMIT 1",
+                (max(start, today + timedelta(days=1)), end),
+            ).fetchone()
+            if future is not None:
+                raise FutureSales
         rows = db.execute(
             """WITH itens AS (
                  SELECT nullif(btrim(produto_codigo), '') AS codigo,

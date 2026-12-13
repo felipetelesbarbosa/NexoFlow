@@ -738,6 +738,10 @@ def test_metrics_pilot_requires_owner_farma_and_pinned_read(
     blocked = client.get(route, params=query, headers=secrets)
     assert blocked.status_code == 503
     assert blocked.json() == {"detail": "VENDAS_COM_EMISSAO_FUTURA"}
+    monkeypatch.setattr(central.metricas, "read_products", future_sales)
+    products = client.get("/api/central/v1/metricas/produtos", params=query, headers=secrets)
+    assert products.status_code == 503
+    assert products.json() == blocked.json()
     monkeypatch.setattr(central.metricas, "read_sales", read)
     assert result.headers["Cache-Control"] == "no-store"
     settings.identities_file.write_text('{"operador-f": "PET"}')

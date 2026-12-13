@@ -33,6 +33,9 @@ def source(monkeypatch):
             return self
 
         def fetchone(self):
+            sql, params = data["statements"][-1]
+            if "SELECT 1 FROM farma.ds_bi_itens" in sql:
+                return next((row for row in data["items"] if params[0] <= row["data"] <= params[1]), None)
             if "has_function_privilege" in data["statements"][-1][0]:
                 return {"presente": data["v2"] and "_v2(" in data["statements"][-1][1][0]}
             if "current_database" in data["statements"][-1][0]:
@@ -126,6 +129,27 @@ def test_ready_sales_and_empty_period(source):
     match = metricas.read_sales("", DAY, DAY)
     assert match.totais.faturamento_centavos == 100872
     assert match.dias[0].produtos_centavos == 99642
+
+
+@pytest.mark.parametrize("price", [Decimal("123.15"), Decimal(0), None])
+def test_products_check_all_items_before_ranking_at_belem_midnight(source, price):
+    start, end = date(2026, 12, 13), date(2026, 12, 14)
+    source["now"] = datetime(2026, 12, 14, 2, 59, 59, 999000, tzinfo=UTC)
+    source["items"] = [{"data": start, "receita_item": Decimal(100)}]
+    metricas.read_products("", start, end, REVISION)
+    assert source["statements"][-2][1] == (end, end)
+    assert source["statements"][-1][1] == (start, end, 50)
+    source["items"].append({"data": end, "receita_item": price})
+    with pytest.raises(metricas.RevisionChanged):
+        metricas.read_products("", start, end, UUID(int=0))
+    with pytest.raises(metricas.FutureSales):
+        metricas.read_products("", start, end, REVISION)
+    assert "SELECT 1 FROM farma.ds_bi_itens" in source["statements"][-1][0]
+    # A emissão passa a ser válida exatamente à meia-noite em Belém.
+    source["now"] = datetime(2026, 12, 14, 3, tzinfo=UTC)
+    metricas.read_products("", start, end, REVISION)
+    assert "ds_metricas_publicacao" in source["statements"][-2][0]
+    assert source["statements"][-1][1] == (start, end, 50)
 
 
 def test_products_keep_source_totals_separate_from_limited_ranking(source):
