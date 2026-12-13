@@ -20,7 +20,7 @@ export type Coverage = {
 };
 
 const integer = new Intl.NumberFormat("pt-BR");
-const number = (value: number | undefined) => value === undefined ? "Sem medição" : integer.format(value);
+const number = (value: number | undefined) => typeof value === "number" ? integer.format(value) : "Sem medição";
 
 export function SourcesOverview({ summaries, sources = {} }: { summaries: Summary[]; sources?: Coverage }) {
   const individual = [
