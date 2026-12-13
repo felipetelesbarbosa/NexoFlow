@@ -45,6 +45,66 @@ def summary(orders, items=()):
 
 
 class SalesAggregationTests(unittest.TestCase):
+    def test_invalid_amount_cannot_turn_freight_into_a_sale(self):
+        for field, value in (
+            ("valor_total_compra", "produto-ilegível"),
+            ("valor_total_compra", ""),
+            ("valor_total_compra", "-1"),
+            ("valor_total_compra", "0.001"),
+            ("farmalider_frete", "NaN"),
+            ("valor_total_faturamento", "Infinity"),
+        ):
+            record = order(**{field: value})
+            with self.subTest(field=field, value=value):
+                with self.assertRaisesRegex(ValueError, field) as error:
+                    summary([record])
+                self.assertNotIn("produto-ilegível", str(error.exception))
+                with self.assertRaisesRegex(ValueError, field):
+                    analytics.build_bi_order_rows([], [record], [], updated_at=DAY)
+
+    def test_explicit_total_difference_preserves_source_and_is_logged_once(self):
+        for field, expected in (("valor_total_faturamento", 106), ("total_api", 105)):
+            with self.subTest(field=field):
+                with self.assertLogs(level="WARNING") as log:
+                    record = order(**{field: "106.00"})
+                    result = summary([record, dict(record)])
+                self.assertEqual(result["faturamento_total"], expected)
+                self.assertEqual(len(log.output), 1)
+                self.assertIn(field, log.output[0])
+                self.assertIn("diferença=1.00", log.output[0])
+                self.assertNotIn("FARMALIDER:1", log.output[0])
+                self.assertNotIn("contato-sintetico", log.output[0])
+
+    def test_closing_uses_issue_day_and_never_infers_settlement(self):
+        completed = order(farmalider_confirmado_em="2026-12-02T10:00:00-03:00")
+        pending = order(2, farmalider_status_pedido="-1", valor_total_compra="10.25")
+        orders = [
+            completed,
+            dict(completed),
+            pending,
+            order(3, farmalider_status_pedido="0"),
+            order(4, farmalider_status_pedido="3"),
+            order(5, farmalider_forma_pagamento="0"),
+            order(
+                6, data="2026-11-30", farmalider_confirmado_em=SNAPSHOT["updated_at"]
+            ),
+            order(7, status_confirmacao="NAO_CONFIRMADO_API"),
+        ]
+        closing = {}
+        result = analytics.build_bi_summary_record(
+            [], orders, [], closing=closing, **SNAPSHOT
+        )
+        self.assertEqual(set(result), set(analytics.BI_SUMMARY_COLUMNS))
+        self.assertEqual(result["pedidos_dia"], 3)
+        self.assertEqual(result["faturamento_dia"], 225.25)
+        self.assertEqual(result["faturamento_confirmado_api_dia"], 225.25)
+        self.assertEqual(closing["data_emissao"], DAY)
+        self.assertEqual(closing["candidatos_confirmacao"], 4)
+        self.assertEqual(closing["valor_emitido"], "225.25")
+        self.assertEqual(closing["valor_concluido"], "105.00")
+        self.assertEqual(closing["valor_pendente_pagamento"], "15.25")
+        self.assertIsNone(closing["valor_pago"])
+
     def test_replay_counts_one_order_and_one_copy_of_each_item_in_all_views(self):
         orders = [order(), order()]
         items = [item(), item(2), item(), item(2)]

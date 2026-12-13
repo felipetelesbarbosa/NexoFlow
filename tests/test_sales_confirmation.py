@@ -40,6 +40,11 @@ def daily(orders, items=()):
 
 
 class SalesConfirmationTests(unittest.TestCase):
+    def test_no_confirmation_base_is_distinct_from_zero_confirmations(self):
+        pending, _ = order(1)
+        self.assertEqual(daily([])[DAY]["taxa_confirmacao_pct"], "")
+        self.assertEqual(daily([pending])[DAY]["taxa_confirmacao_pct"], 0)
+
     def test_pending_candidate_affects_only_confirmation_rate(self):
         confirmed, sold = order(1, confirmed=True)
         pending, awaiting = order(2)

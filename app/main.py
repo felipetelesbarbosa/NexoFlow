@@ -1537,12 +1537,23 @@ def main() -> int:
         # Analytics para que o relatório não precise recalcular regras de negócio.
         bi_started = time.monotonic()
         logging.info(f"{destination}: camada BI/Data Studio - iniciando 7 tabelas.")
+        sales_closing: dict[str, Any] = {}
         bi_summary = build_bi_summary_record(
             contact_result.final_records,
             all_order_records,
             all_item_records,
             snapshot_date=bi_snapshot_date,
             updated_at=sync_time,
+            closing=sales_closing,
+        )
+        logging.info(
+            "Vendas observadas por data de emissão em Belém (%s). "
+            "Emitidas=R$ %s, concluídas=R$ %s, pendentes de pagamento=R$ %s. "
+            "Valor pago indisponível.",
+            datetime.fromisoformat(bi_snapshot_date).strftime("%d/%m/%y"),
+            sales_closing["valor_emitido"].replace(".", ","),
+            sales_closing["valor_concluido"].replace(".", ","),
+            sales_closing["valor_pendente_pagamento"].replace(".", ","),
         )
         sheets.upsert_bi_summary(bi_summary)
         logging.info(f"{destination}: BI 1/7 - BI_Resumo_Diario atualizado.")
@@ -1844,6 +1855,7 @@ def main() -> int:
                 ),
                 "ultima_execucao_metricas_ads": str(len(ad_metrics)),
                 "ultima_execucao_metricas_vendas": str(sales_metrics_count),
+                "ultima_execucao_fechamento_vendas": json.dumps(sales_closing),
                 **(
                     {
                         "ultima_execucao_carga_25_parte": f"{full_quarter}/4",

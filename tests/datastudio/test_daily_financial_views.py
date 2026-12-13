@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import pytest
 
+from analytics import BI_SALES_COLUMNS, build_bi_sales_rows
 from ds_backend.contract import StorageError
 from integrations.datastudio.reader import Reader, create_views
 from looker_bi import opaque_key
@@ -283,6 +284,31 @@ def test_confirmation_rate_only_when_daily_counts_reconcile(published, store):
     for filters in ([], [{"field": "pedidos", "values": ["1"]}]):
         result = published.query("BI_Vendas", fields, NEXT, NEXT, filters, {})
         assert result["rows"] == [[NEXT, "1", "13.14", "50"]]
+
+
+def test_empty_denominator_stays_unavailable_through_publication(store):
+    pending = {
+        "pedido_chave": "FARMALIDER:601",
+        "pedido_id": "601",
+        "data": DAY,
+        "status_confirmacao": "NAO_CONFIRMADO_API",
+        "status_validacao": "OK",
+        "farmalider_status_pedido": "2",
+        "valor_total_compra": "100.00",
+    }
+    rows = build_bi_sales_rows([pending], [], snapshot_date=NEXT, updated_at=NEXT)
+    rev = begin(store)
+    batch(
+        store,
+        rev,
+        "BI_Vendas",
+        [dict(zip(BI_SALES_COLUMNS, values, strict=True)) for values in rows],
+    )
+    finish(store, rev)
+    result = Reader(DSN, "homologacao", "FARMA").query(
+        "BI_Vendas", ["data", "pedidos", "taxa_confirmacao_pct"], DAY, NEXT, [], {}
+    )
+    assert sorted(result["rows"]) == [[DAY, "0", "0.0"], [NEXT, "0", None]]
 
 
 def test_customer_revenue_sums_only_valid_sales_in_period_and_returns_confirmed_zero(published):

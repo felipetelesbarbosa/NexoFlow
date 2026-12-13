@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import tempfile
 from collections import defaultdict
@@ -1585,26 +1586,64 @@ def parse_ultimo_pedido(
     return original_order, original_items
 
 
-def _order_revenue_parts(record: dict[str, str]) -> tuple[Decimal, Decimal, Decimal]:
-    """Return products, freight and billed total for a validated order."""
+def _revenue_amount(value: Any, field_name: str) -> Decimal:
+    """Exige um valor não negativo representável em centavos, sem arredondar."""
     try:
-        products = _to_decimal(record.get("valor_total_compra"), "valor_total_compra")
-    except ValueError:
-        products = Decimal("0")
-    try:
-        freight = _to_decimal(record.get("farmalider_frete"), "farmalider_frete")
-    except ValueError:
-        freight = Decimal("0")
+        amount = _to_decimal(value, field_name)
+        cents = amount.quantize(Decimal("0.01"))
+        if amount < 0 or cents != amount:
+            raise ValueError
+        return cents
+    except (InvalidOperation, ValueError):
+        raise ValueError(
+            f"Valor financeiro inválido em {field_name}. Confira a origem do pedido."
+        ) from None
 
-    explicit_total = str(record.get("valor_total_faturamento") or "").strip()
-    if explicit_total:
-        try:
-            total = _to_decimal(explicit_total, "valor_total_faturamento")
-        except ValueError:
-            total = products + freight
-    else:
-        total = products + freight
+
+def _order_revenue_parts(record: dict[str, str]) -> tuple[Decimal, Decimal, Decimal]:
+    """Preserva o total de faturamento registrado e o frete opcional da API."""
+    products = _revenue_amount(record.get("valor_total_compra"), "valor_total_compra")
+    raw_freight = record.get("farmalider_frete")
+    freight = (
+        Decimal("0")
+        if raw_freight in (None, "")
+        else _revenue_amount(raw_freight, "farmalider_frete")
+    )
+    explicit = record.get("valor_total_faturamento")
+    total = (
+        products + freight
+        if explicit in (None, "")
+        else _revenue_amount(explicit, "valor_total_faturamento")
+    )
     return products, freight, total
+
+
+def _check_billing_totals(
+    record: dict[str, str], amounts: tuple[Decimal, Decimal, Decimal]
+) -> None:
+    """Confere os dois totais sem trocar o faturamento pela capa da API."""
+    products, freight, billed = amounts
+    expected = products + freight
+    header = record.get("total_api")
+    for source, amount in (
+        ("valor_total_faturamento", billed),
+        (
+            "total_api",
+            None if header in (None, "") else _revenue_amount(header, "total_api"),
+        ),
+    ):
+        if amount is not None and amount != expected:
+            key = hashlib.sha256(f"venda:{record['pedido_chave']}".encode()).hexdigest()
+            logging.warning(
+                "Divergência financeira na venda %s. Produtos e frete=%s, %s=%s, "
+                "diferença=%s, faturamento mantido=%s.",
+                key[:32],
+                _money(expected),
+                source,
+                _money(amount),
+                _money(amount - expected),
+                _money(billed),
+            )
 
 
 def _sales_identity(record: dict[str, str]) -> str:
@@ -1707,6 +1746,8 @@ class _SalesTotals:
     products: Decimal = Decimal("0")
     freight: Decimal = Decimal("0")
     revenue: Decimal = Decimal("0")
+    completed: Decimal = Decimal("0")
+    awaiting_payment: Decimal = Decimal("0")
 
     def add(self, buyer: str, amounts: tuple[Decimal, Decimal, Decimal]) -> None:
         self.orders += 1
@@ -1723,6 +1764,7 @@ def _aggregate_sales(
     item_records: list[dict[str, str]],
     *,
     include_pending: bool = False,
+    closing_date: str = "",
 ) -> tuple[_SalesTotals, dict[str, _SalesTotals]]:
     total = _SalesTotals()
     daily: dict[str, _SalesTotals] = defaultdict(_SalesTotals)
@@ -1738,8 +1780,16 @@ def _aggregate_sales(
         buyer = bi_customer_key(record)
         amounts = _order_revenue_parts(record)
         total.add(buyer, amounts)
+        if closing_date:
+            _check_billing_totals(record, amounts)
         if date:
             daily[date].add(buyer, amounts)
+            if date == closing_date:
+                status = effective_order_status_code(record)
+                if status == "2":
+                    daily[date].completed += amounts[2]
+                elif status == "-1":
+                    daily[date].awaiting_payment += amounts[2]
 
     # Libere o índice de pedidos antes de construir o dos itens.
     del orders
@@ -1821,7 +1871,7 @@ def _bi_sales_row(date: str, sales: _SalesTotals, updated_at: str) -> list[Any]:
     revenue = sales.revenue.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     ticket = revenue / sales.orders if sales.orders else Decimal("0")
     candidates = sales.orders + sales.pending
-    rate = Decimal(sales.orders) * 100 / candidates if candidates else Decimal("0")
+    rate = _bi_float(Decimal(sales.orders) * 100 / candidates) if candidates else ""
     return [
         date,
         sales.orders,
@@ -1834,7 +1884,7 @@ def _bi_sales_row(date: str, sales: _SalesTotals, updated_at: str) -> list[Any]:
         float(revenue),
         float(revenue),
         _bi_float(ticket),
-        _bi_float(rate),
+        rate,
         updated_at,
     ]
 
@@ -1881,11 +1931,28 @@ def build_bi_summary_record(
     *,
     snapshot_date: str,
     updated_at: str,
+    closing: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    sales, daily = _aggregate_sales(order_records, item_records)
-    today = _bi_sales_row(
-        snapshot_date, daily.get(snapshot_date, _SalesTotals()), updated_at
+    sales, daily = _aggregate_sales(
+        order_records,
+        item_records,
+        include_pending=closing is not None,
+        closing_date=snapshot_date,
     )
+    issued = daily.get(snapshot_date, _SalesTotals())
+    today = _bi_sales_row(snapshot_date, issued, updated_at)
+    if closing is not None:
+        # A observação da API e o status 2 não comprovam liquidação.
+        closing.update(
+            data_emissao=snapshot_date,
+            observado_em=updated_at,
+            candidatos_confirmacao=issued.orders + issued.pending,
+            pedidos_emitidos=issued.orders,
+            valor_emitido=_money(issued.revenue),
+            valor_concluido=_money(issued.completed),
+            valor_pendente_pagamento=_money(issued.awaiting_payment),
+            valor_pago=None,
+        )
 
     counts = {"whatsapp": 0, "instagram": 0, "facebook": 0, "outro": 0}
     novos = com_cpf = cpfs_validos = clientes = nao_encontrados = 0
@@ -2154,7 +2221,15 @@ def build_bi_order_rows(
         base = base_by_uuid.get(contact_uuid, {})
         status_code = effective_order_status_code(order)
         payment_code = (order.get("farmalider_forma_pagamento") or "").strip()
-        products, freight, revenue = _order_revenue_parts(order)
+        valid_sale = _sales_order_is_valid(order)
+        try:
+            products, freight, revenue = _order_revenue_parts(order)
+            values = [_bi_float(products), _bi_float(freight), _bi_float(revenue)]
+        except ValueError:
+            if valid_sale:
+                raise
+            # Preservar a linha de auditoria do pedido excluído das vendas.
+            values = ["", "", ""]
 
         rows.append(
             [
@@ -2185,9 +2260,7 @@ def build_bi_order_rows(
                 ", ".join(
                     _bi_display_number(item.get("valor_unitario")) for item in items
                 ),
-                _bi_float(products),
-                _bi_float(freight),
-                _bi_float(revenue),
+                *values,
                 status_code,
                 farmalider_order_status_name(status_code),
                 payment_code,
@@ -2202,7 +2275,7 @@ def build_bi_order_rows(
                 (base.get("bairro") or "").strip(),
                 _bi_customer_age(base.get("idade")),
                 bi_customer_key(order, base),
-                int(_sales_order_is_valid(order)),
+                int(valid_sale),
                 (base.get("genero") or "").strip(),
             ]
         )
