@@ -655,3 +655,91 @@ def test_diagnostico_do_controle_inicial_sem_conteudo_privado(
     pet.session.get.side_effect = lambda url, **kw: response(kw["params"])
     ok = pet.run("depois")
     assert ok["estado"] == "concluida" and ok["dias"]["2026-12-13"]["falhas"] == []
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_leitor_rejeita_pagina_de_erro_mesmo_com_corpo_valido(pet, clock, status):
+    from leitura_diaria import ler_dia
+
+    aceitos = []
+
+    def ler(consulta, n):
+        params = dict(dataInicio=consulta.start, limite=consulta.limit, pagina=n)
+        return (status if consulta.limit == 8 or n == 2 else 200), page(
+            params, total=2, base=12
+        ).json()
+
+    parcial, ok = ler_dia(
+        "PET", "2026-12-12", None, ler, lambda oid, _: aceitos.append(oid), lambda: True
+    )
+    assert not ok and (not aceitos if status == 429 else aceitos == ["12"])
+    assert parcial["fila"] == ([[8, 1]] if status == 429 else [[1, 2]])
+
+
+@pytest.mark.parametrize(
+    "alterar", ["posicao", "data", "identidade", "recibo", "sem_execucao", "integro"]
+)
+def test_prova_de_posicao_na_mesma_geracao_e_retomada_429(pet, clock, alterar):
+    db = pet.observer
+    chamadas = []
+
+    def ler(url, *, params, **kw):
+        chamadas.append((params["limite"], params["pagina"]))
+        if len(chamadas) == 3:
+            return SimpleNamespace(status_code=429, headers={"Retry-After": "1"})
+        return page(params, total=10)
+
+    pet.session.get.side_effect = ler
+    anterior = pet.run("parcial")
+    dia = "2026-12-13"
+    janela = anterior["dias"][dia]
+    assert janela["lidos"] == 8 and janela["prova_posicoes"]
+    if alterar == "posicao":
+        db.execute(
+            """UPDATE janelas SET progresso=jsonb_set(progresso,'{lidos,1}','"999"')"""
+        )
+        db.execute("""INSERT INTO pedidos SELECT '999',dia,jsonb_set(registro,'{id}','"999"')
+                      FROM pedidos WHERE pedido='101'""")
+    elif alterar == "data":
+        db.execute("""UPDATE pedidos SET registro=jsonb_set(registro,'{date}','"2026-12-12T00:00:00-03:00"')
+                      WHERE pedido='101'""")
+    elif alterar == "identidade":
+        db.execute(
+            """UPDATE pedidos SET registro=jsonb_set(registro,'{id}','"999"') WHERE pedido='101'"""
+        )
+    elif alterar == "sem_execucao":
+        db.execute("UPDATE janelas SET controle_pet=controle_pet #- '{prova_posicoes,execucao}'")
+    elif alterar == "recibo":
+        db.execute("""UPDATE recibos SET resultado=resultado #- '{dias,2026-12-13,prova_posicoes}'
+                      WHERE execucao='parcial'""")
+    assert pet.run("antes")["estado"] == "parcial" and len(chamadas) == 3
+    clock.elapsed = 1
+    resumo = pet.run("depois")["dias"][dia]
+    assert chamadas[3:5] == [(1, 1), (8, 2)]
+    if alterar == "posicao":
+        assert (
+            not resumo["conferido_ate_o_corte"]
+            and resumo["motivo_releitura"] == "POSICAO_DIVERGENTE"
+        )
+        assert resumo["geracao_invalidada"] == janela["geracao"] != resumo["geracao"]
+        assert pet.run("parcial") == anterior
+        resumo = pet.run("limpa")["dias"][dia]
+    elif alterar == "integro":
+        assert chamadas[3:] == [(1, 1), (8, 2), (1, 1)]
+    else:
+        assert (1, 2) in chamadas
+    assert resumo["conferido_ate_o_corte"] and resumo["lidos"] == 10
+    assert db.execute("""SELECT registro->>'id', substring(registro->>'date',1,10) FROM pedidos
+                         WHERE pedido='101'""").fetchone() == ("101", dia)
+
+
+@pytest.mark.parametrize("oficial", [True, False])
+def test_so_404_oficial_sem_pedidos_confirma_janela_vazia(pet, clock, oficial):
+    from order_history import HISTORY_EMPTY_MESSAGE
+
+    pet.session.get.return_value = SimpleNamespace(
+        status_code=404, text=HISTORY_EMPTY_MESSAGE if oficial else "rota ausente"
+    )
+    recibo = pet.run()
+    assert (recibo["estado"] == "concluida") is oficial
+    assert pet.session.get.call_count == (2 if oficial else 1)

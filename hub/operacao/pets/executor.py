@@ -17,7 +17,7 @@ from fastapi import FastAPI, Header, HTTPException
 from leitura_diaria import ler_dia
 from psycopg.types.json import Jsonb
 
-from order_history import empty_history_envelope, identity, normalize_order
+from order_history import digest, empty_history_envelope, identity, normalize_order
 
 app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
 AMBIENTE=os.environ["AMBIENTE"]
@@ -136,6 +136,91 @@ def conferir_fila_legada(controle, legado, geracao_progresso):
             raise erro
 
 
+def data_comprovada(dia, pedido, oid, segmento, emissao):
+    if pedido != oid or segmento != "PET" or not isinstance(emissao, str):
+        return None
+    try:
+        instante = datetime.fromisoformat(emissao)
+        if instante.tzinfo and instante.astimezone(ZONE).date() == dia:
+            return instante.isoformat()
+    except (ValueError, OverflowError):
+        pass
+    return None
+
+
+def assinatura_posicoes(dia, controle, progresso, versoes, registros):
+    if not progresso or not progresso["lidos"]:
+        return None
+    itens = []
+    for pos, oid in sorted(progresso["lidos"].items()):
+        if not oid or identity(oid) != oid:
+            return None
+        if oid in registros:
+            linha = registros[oid]
+            data = data_comprovada(
+                dia, oid, linha["id"], linha["segment"], linha["date"]
+            )
+            titular = linha["owner"]
+        elif oid in versoes and versoes[oid][0] == dia:
+            titular, data = versoes[oid][2:]
+        else:
+            return None
+        if not data or not titular:
+            return None
+        itens.append((pos, oid, titular, data))
+    return digest(
+        [
+            "PET",
+            AMBIENTE,
+            str(dia),
+            controle["id"],
+            controle["geracao"],
+            progresso["primeiro"],
+            progresso["total"],
+            itens,
+        ]
+    )
+
+
+def prova_anterior(db, dia, controle, progresso, versoes):
+    prova = controle.get("prova_posicoes")
+    if not isinstance(prova, dict) or prova.get("rotina") not in (
+        "incremental",
+        "noturno",
+    ):
+        return False
+    if not isinstance(prova.get("execucao"), str) or not prova["execucao"].strip():
+        return False
+    assinatura = assinatura_posicoes(dia, controle, progresso, versoes, {})
+    if not assinatura or assinatura != prova.get("sha256"):
+        return False
+    origem = recibo(db, prova["rotina"], prova["execucao"])
+    if not isinstance(origem, dict) or not isinstance(origem.get("dias"), dict):
+        return False
+    if any(
+        origem.get(k) != v
+        for k, v in (
+            ("segmento", "PET"),
+            ("ambiente", AMBIENTE),
+            ("rotina", prova["rotina"]),
+            ("execucao", prova["execucao"]),
+        )
+    ):
+        return False
+    janela = origem["dias"].get(str(dia))
+    return (
+        isinstance(janela, dict)
+        and janela.get("fechado") is False
+        and janela.get("conferido_ate_o_corte") is False
+        and janela.get("tentativas") == controle["tentativas"]
+        and janela.get("id") == controle["id"]
+        and janela.get("geracao") == controle["geracao"]
+        and janela.get("prova_posicoes") == prova
+        and janela.get("lidos") == len(progresso["lidos"])
+        and janela.get("informados") == progresso["total"]
+    )
+
+
 def corte_pedidos(db, hoje, noturno, recebidos=()):
     obrigatorios = [hoje - timedelta(days=1), hoje] if noturno else [hoje]
     # A prioridade de uma janela fora das duas vagas também pode mudar o corte.
@@ -170,14 +255,25 @@ def corte_pedidos(db, hoje, noturno, recebidos=()):
     # xmin serve apenas para comparar versões durante esta coleta. Na segunda
     # leitura, inclua também IDs que possam já estar registrados em outra data.
     versoes = {
-        pedido: (dia, versao, identity(titular))
-        for pedido, dia, versao, titular in db.execute(
-            """SELECT pedido,dia,xmin::text,registro->>'owner' FROM pedidos
+        pedido: (
+            dia,
+            versao,
+            identity(titular),
+            data_comprovada(dia, pedido, oid, segmento, emissao),
+        )
+        for pedido, dia, versao, titular, oid, segmento, emissao in db.execute(
+            """SELECT pedido,dia,xmin::text,registro->>'owner',registro->>'id',
+                      registro->>'segment',registro->>'date' FROM pedidos
                WHERE dia=ANY(%s) OR pedido=ANY(%s)""",
             (dias, list(recebidos)),
         )
     }
-    return dias, fila, progressos, versoes
+    comprovados = {
+        dia
+        for dia, progresso in progressos.items()
+        if progresso and prova_anterior(db, dia, fila[dia][1], progresso, versoes)
+    }
+    return dias, fila, progressos, versoes, comprovados
 
 
 def prazo_429(valor):
@@ -194,7 +290,7 @@ def prazo_429(valor):
     return agora + timedelta(seconds=60)
 
 
-def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes):
+def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes, *, comprovado=False):
     from time import monotonic
 
     stamp = str(dia)
@@ -281,6 +377,25 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes):
             )
             return codigo, None
 
+    titulares_ancora = {}
+
+    def observar_ancora(oid, raw, herdada):
+        titular = identity(raw["capa"].get("codCliente"))
+        anterior = versoes[oid][2] if oid in versoes else None
+        observado = registros.get(oid, {}).get("owner")
+        if not titular:
+            pendentes.add(oid)
+        elif any(
+            t and t != titular for t in (anterior, observado, titulares_ancora.get(oid))
+        ):
+            divergentes.add(oid)
+        elif herdada and anterior and not comprovado:
+            # O controle inicial já é uma leitura oficial da posição zero.
+            aceitar(oid, raw)
+        titulares_ancora[oid] = titular
+        if oid in pendentes or oid in divergentes:
+            registros.pop(oid, None)
+
     def aceitar(oid, raw):
         record = normalize_order(raw, "PET", datetime.now(ZONE))
         if record["id"] != oid or record["segment"] != "PET":
@@ -290,9 +405,13 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes):
         titular = versoes[oid][2] if oid in versoes else None
         if not record["owner"]:
             pendentes.add(oid)
-        elif titular and titular != record["owner"]:
+        elif (titular and titular != record["owner"]) or (
+            oid in titulares_ancora and titulares_ancora[oid] != record["owner"]
+        ):
             divergentes.add(oid)
-        else:
+        elif not record["date"]:
+            pendentes.add(oid)
+        elif oid not in pendentes and oid not in divergentes:
             registros[oid] = record
 
     invalidacoes = []
@@ -305,6 +424,8 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes):
         lambda: monotonic() < fim and chamadas < 24,
         relatar=relatar,
         invalidar=invalidacoes.append,
+        comprovado=comprovado,
+        observar_ancora=observar_ancora,
     )
     # Se a âncora ou a contagem mudou, a página pertence a outro recorte.
     if progresso is None:
@@ -483,7 +604,7 @@ def coletar_pedidos(db, rotina, execucao):
             raise HTTPException(503, "Esquema de controle PET ausente ou incompatível")
         corte = corte_pedidos(db, hoje, noturno)
 
-    dias, fila, anteriores, versoes = corte
+    dias, fila, anteriores, versoes, comprovados = corte
     controles = {}
     novas = set()
     for dia, (atualizado, controle, _, fechado) in fila.items():
@@ -543,7 +664,7 @@ def coletar_pedidos(db, rotina, execucao):
             geracao_anterior = controle["geracao"]
             progresso = preparar_retomada(anteriores.get(dia), controle)
             resumo, progresso, registros, espera, mudou = ler_janela_pedidos(
-                sess, dia, hoje, progresso, versoes
+                sess, dia, hoje, progresso, versoes, comprovado=dia in comprovados
             )
             if (
                 controle.get("conferido_ate_o_corte")
@@ -579,6 +700,19 @@ def coletar_pedidos(db, rotina, execucao):
                     recebidas.append(controle["id"])
                     if "geracao_embutida" in controle:
                         controle["noturno_consumido"] = repasse["execucao"]
+            controle.pop("prova_posicoes", None)
+            # Sem recibo anterior válido, assinar apenas o que a rodada leu.
+            assinatura = assinatura_posicoes(
+                dia,
+                controle,
+                progresso,
+                versoes if dia in comprovados else {},
+                registros,
+            )
+            if assinatura:
+                controle["prova_posicoes"] = dict(
+                    rotina=rotina, execucao=execucao, sha256=assinatura
+                )
             progressos[dia] = atualizar_fila_legada(
                 progresso, anteriores.get(dia), controle
             )

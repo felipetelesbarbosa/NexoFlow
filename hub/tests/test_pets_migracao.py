@@ -1039,3 +1039,130 @@ def test_origem_privada_fica_no_controle_e_fora_do_recibo(pet, legado, clock):
         "origem-ficticia",
         "origem-ficticia",
     )
+
+
+@pytest.mark.parametrize("oid", ["99", "13"])
+def test_segunda_posicao_sem_prova_exige_releitura(pet, legado, clock, oid):
+    db = pet.observer
+    legado["repasses"]["2026-12-12"]["fila"] = [[1, 1]]
+    db.execute(
+        """UPDATE janelas SET progresso=progresso || %s WHERE dia='2026-12-12'""",
+        (Jsonb(dict(fila=[[1, 1]], lidos={"1": oid})),),
+    )
+    db.execute(
+        """INSERT INTO pedidos VALUES(%s,'2026-12-12','{"owner":"12"}')""", (oid,)
+    )
+    migrar(db, legado, aplicar=migrar(db, legado)["sha256"])
+    chamadas = []
+
+    def get(url, *, params, **kw):
+        if params["dataInicio"] == "2026-12-12":
+            chamadas.append((params["limite"], params["pagina"]))
+            return page(params, total=2, base=12)
+        return response(params)
+
+    pet.session.get.side_effect = get
+    primeiro = pet.run("primeiro-teste")
+    janela = primeiro["dias"]["2026-12-12"]
+    if oid == "99":
+        assert not janela["fechado"]
+        assert janela["motivo_releitura"] == "POSICAO_DIVERGENTE"
+        assert janela["geracao_invalidada"] == "geracao-12"
+        assert pet.run("primeiro-teste") == primeiro
+        janela = pet.run("reler", "noturno")["dias"]["2026-12-12"]
+    assert (1, 2) in chamadas
+    assert janela["fechado"] and janela["lidos"] == janela["informados"] == 2
+    assert db.execute(
+        """SELECT count(*) FROM pedidos WHERE dia='2026-12-12' AND pedido IN ('12','13')"""
+    ).fetchone() == (2,)
+
+
+def test_titular_da_ancora_diverge_da_posicao_zero_herdada(pet, legado, clock):
+    db = pet.observer
+    primeira_posicao(db, legado, "12")
+    db.execute("""INSERT INTO pedidos VALUES('12','2026-12-12','{"owner":"99"}')""")
+    migrar(db, legado, aplicar=migrar(db, legado)["sha256"])
+
+    def get(url, *, params, **kw):
+        if params["dataInicio"] == "2026-12-12":
+            return page(params, total=2, base=12)
+        return response(params)
+
+    pet.session.get.side_effect = get
+    janela = pet.run("titular-conflitante")["dias"]["2026-12-12"]
+    assert not janela["fechado"] and janela["titulares_divergentes"] == 1
+    assert db.execute(
+        "SELECT registro->>'owner' FROM pedidos WHERE pedido='12'"
+    ).fetchone() == ("99",)
+
+
+@pytest.mark.parametrize("limite,pagina", [(1, 999), (999, 999), (501, 1), (2, 2)])
+def test_pagina_impossivel_nao_justifica_inversao_do_recebimento(
+    pet, legado, limite, pagina
+):
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=True)
+    inverter_recebimento(db)
+    espera = dict(
+        segmento="PET",
+        dia="2026-12-07",
+        geracao="geracao-7",
+        limite=limite,
+        pagina=pagina,
+        retomar_em="2026-12-13T00:30:00-03:00",
+    )
+    db.execute(
+        """UPDATE recibos SET resultado=jsonb_set(resultado,'{dias,2026-12-07,espera}',%s)
+                  WHERE rotina='noturno'""",
+        (Jsonb(espera),),
+    )
+    with pytest.raises(ValueError, match="Interrupção"):
+        migrar(db, legado)
+
+
+def test_heranca_em_blocos_respeita_orcamento_e_mantem_a_fila(pet, clock):
+    db = pet.observer
+    dia = "2026-12-13"
+    total = 194
+    progresso = dict(
+        total=total,
+        primeiro="100",
+        lidos={str(i): str(100 + i) for i in range(1, total)},
+        fila=[[1, 1]],
+        _nf_fila=dict(
+            id="anterior",
+            geracao="registro",
+            tentativas=1,
+            primeira_observacao="2026-12-13T06:00:00-03:00",
+        ),
+    )
+    db.execute(
+        """INSERT INTO janelas(dia,progresso,fechado,atualizado)
+                  VALUES (%s,%s,false,'2026-12-13 09:00-03')""",
+        (dia, Jsonb(progresso)),
+    )
+    mapa = dict(segmento="PET", ambiente="homologacao", repasses={}, sem_repasse=[dia])
+    plano = migrar(db, mapa)
+    assert plano["posicoes_a_revalidar"] == total - 1
+    migrar(db, mapa, aplicar=plano["sha256"])
+    chamadas = []
+
+    def obter(url, *, params, **kw):
+        chamadas.append([params["limite"], params["pagina"]])
+        return page(params, total=total)
+
+    pet.session.get.side_effect = obter
+    parcial = pet.run("primeiro")
+    assert parcial["estado"] == "parcial" and len(chamadas) == 24
+    registrado, controle = db.execute(
+        "SELECT progresso,controle_pet FROM janelas"
+    ).fetchone()
+    fila = registrado["fila"]
+    assert fila and fila[0][0] == 8 and registrado["revalidar"]
+    assert parcial["dias"][dia]["prova_posicoes"] == controle["prova_posicoes"]
+    assert pet.run("primeiro") == parcial
+    completo = pet.run("segundo")
+    assert chamadas[24:] == [[1, 1], *fila, [1, 1]]
+    assert completo["estado"] == "concluida"
+    assert completo["dias"][dia]["lidos"] == total
+    assert db.execute("SELECT count(*) FROM pedidos").fetchone() == (total,)

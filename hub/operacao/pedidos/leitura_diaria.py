@@ -1,8 +1,42 @@
 """Retoma páginas oficiais por posição e isola registros com HTTP 5xx."""
+
 from order_history import HistoryQuery, identity, page_envelope
 
 
-def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel, *, relatar=None, invalidar=None):
+def revalidar_posicoes(progresso):
+    """Devolve à fila apenas as posições herdadas sem prova de leitura."""
+    lidos = progresso["lidos"]
+    herdadas = {k: lidos.pop(k) for k in list(lidos) if k != "0"}
+    if not herdadas:
+        return
+    progresso.setdefault("revalidar", {}).update(herdadas)
+    # Manter primeiro as pendências, inclusive a página interrompida por 429.
+    # Agrupar páginas inteiras sem sobrepor nenhuma posição já pendente.
+    faltam = set(map(int, herdadas))
+    for pos in sorted(faltam):
+        if pos not in faltam:
+            continue
+        bloco = range(pos, min(pos + 8, progresso["total"]))
+        if pos % 8 == 0 and len(bloco) > 1 and faltam.issuperset(bloco):
+            progresso["fila"].append([8, pos // 8 + 1])
+            faltam.difference_update(bloco)
+        else:
+            progresso["fila"].append([1, pos + 1])
+
+
+def ler_dia(
+    segmento,
+    dia,
+    anterior,
+    ler,
+    aceitar,
+    disponivel,
+    *,
+    relatar=None,
+    invalidar=None,
+    comprovado=False,
+    observar_ancora=None,
+):
     def isolar(motivo):
         if invalidar is not None:
             invalidar(motivo)
@@ -16,14 +50,25 @@ def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel, *, relatar=None, 
             raise ValueError("PAGINA_INCOMPLETA")
         for linha in linhas:
             capa = linha["capa"]
-            if capa.get("segmento", "").upper() != segmento or not consulta.contains(capa.get("emissao")):
+            if capa.get("segmento", "").upper() != segmento or not consulta.contains(
+                capa.get("emissao")
+            ):
                 raise ValueError("DATA_OU_SEGMENTO_DIVERGENTE")
         return linhas, total
 
     def pagina(tamanho, numero, etapa="pagina"):
         consulta = HistoryQuery(segmento, dia, dia, tamanho)
         status, dados = ler(consulta, numero)
-        if dados is not None:
+        # O adaptador converte exclusivamente o 404 oficial sem pedidos
+        # da página inicial em envelope vazio. Nunca aceitar linhas de erro.
+        vazio = (
+            status == 404
+            and numero == 1
+            and isinstance(dados, dict)
+            and dados.get("pedidos") == []
+            and dados.get("totalRegistros") == 0
+        )
+        if dados is not None and (status == 200 or vazio):
             try:
                 return status, conferir(dados, consulta, numero)
             except (ValueError, KeyError, AttributeError, TypeError):
@@ -48,14 +93,23 @@ def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel, *, relatar=None, 
                 return isolar("POSICAO_INVALIDA")
             if (pos == "0") != (oid == anterior["primeiro"]):
                 return isolar("ANCORA_DIVERGENTE")
+        if segmento == "PET" and not comprovado:
+            revalidar_posicoes(anterior)
     if amostra is None:
         return anterior, False
     linhas, total = amostra
     primeiro = identity(linhas[0]["capa"]["id"]) if linhas else ""
     if not anterior or (anterior["total"], anterior["primeiro"]) != (total, primeiro):
-        anterior = {"total": total, "primeiro": primeiro, "lidos": {},
-                    "fila": [[8, i] for i in range(1, (total + 7) // 8 + 1)]}
+        anterior = {
+            "total": total,
+            "primeiro": primeiro,
+            "lidos": {},
+            "fila": [[8, i] for i in range(1, (total + 7) // 8 + 1)],
+        }
     lidos = anterior["lidos"]
+    if linhas and observar_ancora is not None:
+        observar_ancora(primeiro, linhas[0], "0" in lidos)
+    revalidar = anterior.get("revalidar", {})
     fila = list(anterior["fila"])
     repetir = []
     while fila and disponivel():
@@ -71,7 +125,9 @@ def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel, *, relatar=None, 
                 break
             if tamanho > 1 and 500 <= status < 600:
                 inicio = (numero - 1) * tamanho + 1
-                fila.extend([1, i] for i in range(inicio, min(total + 1, inicio + tamanho)))
+                fila.extend(
+                    [1, i] for i in range(inicio, min(total + 1, inicio + tamanho))
+                )
             else:
                 repetir.append([tamanho, numero])
                 if status in (401, 403):
@@ -84,17 +140,26 @@ def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel, *, relatar=None, 
             oid = identity(registro["capa"]["id"])
             if (i == 0) != (oid == primeiro):
                 return isolar("ANCORA_DIVERGENTE")
+            pos = str(i)
+            if revalidar.pop(pos, oid) != oid or lidos.get(pos, oid) != oid:
+                return isolar("POSICAO_DIVERGENTE")
             aceitar(oid, registro)
-            lidos[str(i)] = oid
+            lidos[pos] = oid
     anterior["fila"] = fila + repetir
+    if not revalidar:
+        anterior.pop("revalidar", None)
     if anterior["fila"] or not disponivel():
         return anterior, False
     _, fim = pagina(1, 1, "controle_final")
     if fim is None:
         return anterior, False
-    mesma_origem = fim[1] == total and (not total or identity(fim[0][0]["capa"]["id"]) == primeiro)
+    mesma_origem = fim[1] == total and (
+        not total or identity(fim[0][0]["capa"]["id"]) == primeiro
+    )
     if not mesma_origem or (total and lidos.get("0") != primeiro):
         return isolar("ANCORA_DIVERGENTE")
-    if len(lidos) != len(set(lidos.values())) or len(lidos) != total:
+    if total and observar_ancora is not None:
+        observar_ancora(primeiro, fim[0][0], False)
+    if revalidar or len(lidos) != len(set(lidos.values())) or len(lidos) != total:
         return isolar("POSICOES_DIVERGENTES")
     return anterior, True

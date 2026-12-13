@@ -13,6 +13,7 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 ZONE = ZoneInfo("America/Belem")
+MAXIMO_POR_PAGINA = 500  # Mesmo limite de HistoryQuery no leitor de pedidos.
 
 
 def exigir(condicao, motivo):
@@ -65,7 +66,8 @@ def validar_posicoes(progresso):
         exigir(
             isinstance(par, list)
             and len(par) == 2
-            and all(type(n) is int and n > 0 for n in par),
+            and all(type(n) is int and n > 0 for n in par)
+            and par[0] <= MAXIMO_POR_PAGINA,
             "Par de limite e página não comprovado",
         )
         limite, pagina = par
@@ -223,7 +225,7 @@ def ler_recibos(db, dias):
     return fontes, historico
 
 
-def ordem_recebimento(dia, controle, espera, envio, recebimento):
+def ordem_recebimento(dia, controle, espera, total_envio, envio, recebimento):
     # O executor retoma primeiro uma interrupção por 429 comprovada no
     # recibo anterior. Depois vem o dia obrigatório e a ordem do Noturno.
     if espera is not None:
@@ -235,6 +237,14 @@ def ordem_recebimento(dia, controle, espera, envio, recebimento):
             and all(
                 type(espera.get(k)) is int and espera[k] > 0
                 for k in ("limite", "pagina")
+            )
+            and espera["limite"] <= MAXIMO_POR_PAGINA
+            and (
+                (espera["limite"], espera["pagina"]) == (1, 1)
+                or (
+                    type(total_envio) is int
+                    and (espera["pagina"] - 1) * espera["limite"] < total_envio
+                )
             )
             and envio["instante"]
             <= instante(espera["retomar_em"])
@@ -251,7 +261,7 @@ def ordem_recebimento(dia, controle, espera, envio, recebimento):
 
 def reconstruir(dia, eventos, controle, fila, recebimentos):
     """Uma tentativa Incremental consome a prioridade mesmo sem baixa."""
-    pendente = consumido = anterior = espera = None
+    pendente = consumido = anterior = espera = total_envio = None
     tentativas = 0
     for evento in sorted(eventos, key=lambda e: e["corte"]):
         dados = evento["dados"]
@@ -303,11 +313,14 @@ def reconstruir(dia, eventos, controle, fila, recebimentos):
                 )
                 consumido = pendente["execucao"]
                 recebimentos.setdefault((consumido, evento["execucao"]), []).append(
-                    ordem_recebimento(dia, controle, espera, pendente, evento)
+                    ordem_recebimento(
+                        dia, controle, espera, total_envio, pendente, evento
+                    )
                 )
                 pendente = None
         elif ordem is not None:
             espera = dados.get("espera")
+            total_envio = dados.get("informados")
             if pendente:
                 exigir(origem == pendente["execucao"], "Novo envio antes do consumo")
                 continue
@@ -510,6 +523,7 @@ def controles_legados(db, mapa):
         posicoes_com_prioridade=0,
         leituras_pendentes=0,
         leituras_pendentes_repasses=0,
+        posicoes_a_revalidar=0,
         janelas_sem_total=0,
     )
     for dia in sorted(dias):
@@ -520,6 +534,8 @@ def controles_legados(db, mapa):
         if not progresso or progresso["total"] is None:
             contagens["janelas_sem_total"] += 1
         else:
+            # Sem recibo de posições, só a âncora é conferida nos controles.
+            contagens["posicoes_a_revalidar"] += len(progresso["lidos"].keys() - {"0"})
             faltam = progresso["total"] - len(progresso["lidos"])
             contagens["leituras_pendentes"] += faltam
             if "origem_noturno" in controle:
