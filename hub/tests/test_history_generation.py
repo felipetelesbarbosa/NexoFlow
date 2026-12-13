@@ -1,0 +1,168 @@
+"""Tarefas distintas podem consultar a mesma janela durante uma retentativa."""
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
+import pytest
+from nexoflow_hub.history import SyntheticHistorySource, run_history
+from nexoflow_hub.worker import run_once
+from test_history import create
+from test_hub import settings as fixture_settings
+from test_hub import store as fixture_store
+
+from order_history import HistoryError
+
+settings = fixture_settings
+store = fixture_store
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+@pytest.mark.parametrize("failed_page", [1, 2])
+@pytest.mark.parametrize("restart", [False, True])
+def test_interleaved_same_window_retries_own_page_and_keeps_own_receipt(
+    store, monkeypatch, segment, failed_page, restart
+):
+    first = create(store, segment, dict(limite=2, quantidade_sintetica=3))
+    second = create(
+        store, segment, dict(limite=2, quantidade_sintetica=1, reiniciar=restart)
+    )
+    entered, release = Event(), Event()
+    calls = []
+    read = SyntheticHistorySource.get_pedidos_history
+
+    def source(self, query, page):
+        calls.append((self.count, page))
+        if self.count == 3 and page == failed_page and not entered.is_set():
+            entered.set()
+            assert release.wait(20)
+            raise TimeoutError()
+        payload = read(self, query, page)
+        if self.count == 1:
+            row = payload["pedidos"][0]
+            row["capa"].update(id=101, codCliente=20)
+            row["itens"][0]["codPedido"] = 101
+        return payload
+
+    monkeypatch.setattr(SyntheticHistorySource, "get_pedidos_history", source)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        running = pool.submit(run_once, store)
+        try:
+            assert entered.wait(20)
+            # A consulta ocorre fora de transação, com a reserva do segmento.
+            assert not pool.submit(run_once, store).result(timeout=20)
+        finally:
+            release.set()
+        assert running.result(timeout=20)
+        assert store.get(segment, first["id"])["estado"] == "aguardando"
+        with store.connect() as db:
+            db.execute(
+                "UPDATE hub.tarefas SET disponivel_em=clock_timestamp()+interval '1 hour' WHERE id=%s",
+                (first["id"],),
+            )
+        before = store.checkpoints(first)
+        assert pool.submit(run_once, store).result(timeout=20)
+        other = store.get(segment, second["id"])
+        assert other["estado"] == "concluida"
+        assert other["resultado"]["received"] == 1
+        assert other["resultado"]["faturamento_centavos"] == 8000
+        assert before == store.checkpoints(first)
+        with store.connect() as db:
+            db.execute(
+                "UPDATE hub.tarefas SET disponivel_em=clock_timestamp() WHERE id=%s",
+                (first["id"],),
+            )
+        assert pool.submit(run_once, store).result(timeout=20)
+
+    actual = store.get(segment, first["id"])
+    assert actual["estado"] == "concluida"
+    assert actual["resultado"]["received"] == actual["resultado"]["total"] == 3
+    assert actual["resultado"]["faturamento_centavos"] == 24000
+    assert actual["resultado"]["paginas_confirmadas"] == 2
+    assert other["resultado"]["paginas_confirmadas"] == 1
+    assert actual["resultado"]["saldo_segmento"]["faturamento_centavos"] == 32000
+    assert store.get(segment, second["id"]) == other
+    assert (
+        calls
+        == {
+            1: [(3, 1), (1, 1), (3, 1), (3, 2)],
+            2: [(3, 1), (3, 2), (1, 1), (3, 2)],
+        }[failed_page]
+    )
+    first_steps = store.checkpoints(first)
+    second_steps = store.checkpoints(second)
+    assert list(first_steps) == [0, 1, 2]
+    assert list(second_steps) == [0, 1]
+    assert first_steps[0]["janela"] == second_steps[0]["janela"]
+    assert first_steps[0]["geracao"] != second_steps[0]["geracao"]
+    assert actual["resultado"]["geracao"] == first_steps[0]["geracao"]
+    assert other["resultado"]["geracao"] == second_steps[0]["geracao"]
+    with store.connect() as db:
+        rows = db.execute(
+            """SELECT janela, array_agg(pedido_id ORDER BY pedido_id) AS pedidos
+               FROM hub.historico_recebidos WHERE segmento=%s GROUP BY janela""",
+            (segment,),
+        ).fetchall()
+    assert {row["janela"]: row["pedidos"] for row in rows} == {
+        first_steps[0]["geracao"]: ["1", "2", "3"],
+        second_steps[0]["geracao"]: ["101"],
+    }
+    assert [first_steps[i]["pagina"] for i in (1, 2)] == [1, 2]
+    assert second_steps[1]["pagina"] == 1
+
+
+def test_sequential_change_of_source_rechecks_completed_window(store):
+    first = create(store, changes={"quantidade_sintetica": 1})
+    assert run_once(store)
+    second = create(store, changes={"quantidade_sintetica": 3})
+    assert run_once(store)
+    assert store.get("PET", first["id"])["resultado"]["received"] == 1
+    assert store.get("PET", second["id"])["resultado"]["received"] == 3
+    assert list(store.checkpoints(second)) == [0, 1]
+
+
+def test_same_parameters_queued_before_previous_completion_get_own_pages(store):
+    params = dict(limite=2, quantidade_sintetica=3)
+    first = create(store, changes=params)
+    second = create(store, changes=params)
+    for task in (first, second):
+        assert run_once(store)
+        assert store.get("PET", task["id"])["resultado"]["received"] == 3
+        assert [store.checkpoints(task)[i]["pagina"] for i in (1, 2)] == [1, 2]
+    assert (
+        store.get("PET", second["id"])["resultado"]["saldo_segmento"]["pedidos_validos"]
+        == 3
+    )
+
+
+def test_only_terminal_partial_task_can_lend_a_budget_cursor(store):
+    params = dict(limite=2, quantidade_sintetica=3, max_paginas=1)
+    first = create(store, changes=params)
+    assert run_once(store)
+    before = store.checkpoints(first)
+    second = create(store, changes=params)
+    assert run_once(store)
+    after = store.checkpoints(second)
+    assert before == store.checkpoints(first)
+    assert before[1]["pagina"] == 1 and after[1]["pagina"] == 2
+    assert before[0]["geracao"] != after[0]["geracao"]
+    assert after[0]["geracao_base"] == before[0]["geracao"]
+    assert after[0]["received"] == 2 and after[1]["received"] == 3
+    assert store.get("PET", first["id"])["estado"] == "parcial"
+    assert store.get("PET", second["id"])["estado"] == "concluida"
+
+
+def test_resume_rejects_foreign_generation_before_fetch(store):
+    create(store)
+    item = store.claim()
+    with pytest.raises(SystemExit):
+        run_history(store, item, interrupt_after=1)
+    with store.connect() as db:
+        db.execute(
+            """UPDATE hub.checkpoints SET resultado=jsonb_set(resultado,'{geracao}','"outra"')
+               WHERE segmento=%s AND tarefa_id=%s AND etapa=1""",
+            (item["segmento"], item["id"]),
+        )
+    before = store.checkpoints(item)
+    with pytest.raises(HistoryError, match="RECIBO_DIVERGENTE_DA_GERACAO"):
+        run_history(store, item, source=object())
+    assert store.checkpoints(item) == before
