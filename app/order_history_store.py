@@ -13,6 +13,7 @@ from order_history import (
     canonical,
     digest,
     financial_record_digest,
+    identity,
     ltv,
     normalize_order,
     page_envelope,
@@ -164,7 +165,7 @@ class HistoryStore:
     def upsert(self, record, *, now, mode):
         oid = record["id"]
         old = self.db.execute(
-            "SELECT record FROM history_orders WHERE segment=? AND id=?",
+            "SELECT record,owner FROM history_orders WHERE segment=? AND id=?",
             (self.segment, oid),
         ).fetchone()
         old_record = json.loads(old[0]) if old else None
@@ -175,8 +176,19 @@ class HistoryStore:
             or (old_record and record["state"] == "ignorado")
             else ""
         )
-        if old_record and old_record["owner"] != record["owner"]:
-            reason = "CLIENTE_OFICIAL_CONFLITANTE"
+        if old_record and old and (
+            old_record["owner"] != record["owner"] or old[1] != old_record["owner"]
+        ):
+            # Permite só o primeiro titular após a correção oficial. A divergência
+            # entre dois titulares continua exigindo conferência.
+            missing = (
+                not old_record["owner"]
+                and not old[1]
+                and old_record["state"] == "pendente"
+                and old_record["reason"] == "CLIENTE_OFICIAL_AUSENTE"
+            )
+            if not missing:
+                reason = "CLIENTE_OFICIAL_CONFLITANTE"
         if (
             old_record
             and old_record["date"]
@@ -194,6 +206,7 @@ class HistoryStore:
             and current
             and (current.date() - old_date.date()).days > 20
             and mode != "reconciliacao"
+            and not reason
         ):
             if old_record and financial_digest(old_record) != financial_digest(record):
                 reason = "FECHAMENTO_ANTIGO_REQUER_RECONCILIACAO"
@@ -300,14 +313,16 @@ class HistoryStore:
         ).fetchone():
             return
         with self.db:
+            # O índice composto (segment, id) evita uma ida Python/SQLite por
+            # observação e impede a leitura de payloads já incorporados.
             for oid, raw, observed in self.db.execute(
-                "SELECT id,payload,last_seen FROM orders"
+                """SELECT o.id,o.payload,o.last_seen FROM orders AS o
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM history_orders AS h
+                       WHERE h.segment=? AND h.id=o.id
+                   )""",
+                (self.segment,),
             ):
-                if self.db.execute(
-                    "SELECT 1 FROM history_orders WHERE segment=? AND id=?",
-                    (self.segment, oid),
-                ).fetchone():
-                    continue
                 snapshot = json.loads(raw)
                 header = snapshot.get("ultimoPedido")
                 if (
@@ -315,6 +330,8 @@ class HistoryStore:
                     or str(header.get("segmento", "")).upper() != self.segment
                 ):
                     continue
+                if not identity(oid) or identity(header.get("id")) != identity(oid):
+                    raise HistoryError("OBSERVACAO_ID_DIVERGENTE")
                 emission_cutoff = now
                 if use_observation_time:
                     emission_cutoff = business_order_datetime(observed) or now

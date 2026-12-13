@@ -211,7 +211,8 @@ class PgHistory:
                 ).fetchone():
                     raise HistoryError("PAGINA_REPETIDA_RECONCILIAR")
                 self.upsert(db, record, now=now, mode=mode)
-                affected.add(record["owner"])
+                if record["owner"]:
+                    affected.add(record["owner"])
                 db.execute(
                     "INSERT INTO hub.historico_recebidos VALUES(%s,%s,%s,%s)",
                     (self.segment, query.key, record["id"], page),
@@ -224,17 +225,18 @@ class PgHistory:
                 "UPDATE hub.historico_janelas SET proxima_pagina=%s,total=%s,paginas=%s,estado=%s,motivo='',atualizada_em=clock_timestamp() WHERE segmento=%s AND chave=%s",
                 (page + 1, total, pages, status, self.segment, query.key),
             )
-            for owner in affected:
+            if affected:
+                owners = sorted(affected)
                 db.execute(
-                    "DELETE FROM hub.historico_ltv WHERE segmento=%s AND cliente_id=%s",
-                    (self.segment, owner),
+                    "DELETE FROM hub.historico_ltv WHERE segmento=%s AND cliente_id=ANY(%s)",
+                    (self.segment, owners),
                 )
                 db.execute(
                     """INSERT INTO hub.historico_ltv(segmento,cliente_id,valor_centavos,compras,primeira,ultima)
                     SELECT segmento,cliente_id,sum((registro->>'revenue_cents')::bigint),count(*)::integer,min(registro->>'date'),max(registro->>'date')
-                    FROM hub.historico_pedidos WHERE segmento=%s AND cliente_id=%s AND registro->>'state'='valido'
-                    GROUP BY segmento,cliente_id""",
-                    (self.segment, owner),
+                    FROM hub.historico_pedidos WHERE segmento=%s AND cliente_id=ANY(%s) AND registro->>'state'='valido'
+                    GROUP BY segmento,cliente_id ORDER BY cliente_id""",
+                    (self.segment, owners),
                 )
             result = self.state(db, query)
             db.execute(
@@ -259,7 +261,7 @@ class PgHistory:
 
     def upsert(self, db, record, *, now, mode):
         found = db.execute(
-            "SELECT registro FROM hub.historico_pedidos WHERE segmento=%s AND pedido_id=%s",
+            "SELECT cliente_id,registro FROM hub.historico_pedidos WHERE segmento=%s AND pedido_id=%s",
             (self.segment, record["id"]),
         ).fetchone()
         old = found["registro"] if found else None
@@ -269,10 +271,23 @@ class PgHistory:
             if record["state"] == "pendente" or (old and record["state"] == "ignorado")
             else ""
         )
-        if old and old["owner"] != record["owner"]:
-            reason = "CLIENTE_OFICIAL_CONFLITANTE"
         if old and old["date"] and record["date"] and old["date"] != record["date"]:
             reason = "EMISSAO_CONFLITANTE"
+        if (
+            old
+            and found
+            and (old["owner"] != record["owner"] or found["cliente_id"] != old["owner"])
+        ):
+            # O normalizador já verificou o ID, o segmento e a evidência oficial.
+            # Só o marcador sem titular pode receber seu primeiro vínculo.
+            missing = (
+                not old["owner"]
+                and not found["cliente_id"]
+                and old["state"] == "pendente"
+                and old["reason"] == "CLIENTE_OFICIAL_AUSENTE"
+            )
+            if not missing:
+                reason = "CLIENTE_OFICIAL_CONFLITANTE"
         current = business_order_datetime(now)
         prior = business_order_datetime(old["date"]) if old else None
         if (
@@ -281,6 +296,7 @@ class PgHistory:
             and current
             and (current.date() - prior.date()).days > 20
             and mode != "reconciliacao"
+            and not reason
         ):
             if financial_record_digest(old) != financial_record_digest(record):
                 reason = "FECHAMENTO_ANTIGO_REQUER_RECONCILIACAO"
@@ -316,9 +332,30 @@ class PgHistory:
             )
         db.execute(
             """INSERT INTO hub.historico_pedidos(segmento,pedido_id,cliente_id,registro) VALUES(%s,%s,%s,%s)
-            ON CONFLICT(segmento,pedido_id) DO UPDATE SET registro=EXCLUDED.registro,atualizado_em=clock_timestamp()""",
+            ON CONFLICT(segmento,pedido_id) DO UPDATE SET cliente_id=EXCLUDED.cliente_id,
+            registro=EXCLUDED.registro,atualizado_em=clock_timestamp()""",
             (self.segment, record["id"], record["owner"], Jsonb(record)),
         )
+
+    def window_totals(self, query):
+        """Apura somente os IDs recebidos nesta janela, inclusive em retomadas."""
+        with self.store.connect() as db:
+            result = db.execute(
+                """SELECT
+                   coalesce(sum((p.registro->>'revenue_cents')::bigint)
+                       FILTER (WHERE p.registro->>'state'='valido'),0)::bigint AS faturamento_centavos,
+                   count(*) FILTER (WHERE p.registro->>'state'='valido') AS pedidos_validos,
+                   count(DISTINCT p.cliente_id) FILTER (WHERE p.registro->>'state'='valido') AS clientes_oficiais,
+                   count(f.pedido_id) AS pendencias,
+                   count(*) FILTER (WHERE p.registro->'warnings' @> '[{"reason":"FRETE_DIVERGENTE"}]'::jsonb) AS avisos_frete
+                   FROM hub.historico_recebidos r
+                   JOIN hub.historico_pedidos p USING (segmento,pedido_id)
+                   LEFT JOIN hub.historico_pendencias f USING (segmento,pedido_id)
+                   WHERE r.segmento=%s AND r.janela=%s""",
+                (self.segment, query.key),
+            ).fetchone()
+            assert result is not None
+            return result
 
     def totals(self):
         with self.store.connect() as db:
@@ -382,7 +419,8 @@ def run_history(store, task, *, source=None, interrupt_after=None):
             raise SystemExit(75)
     result = dict(
         state,
-        **history.totals(),
+        **history.window_totals(query),
+        saldo_segmento=history.totals(),
         sintetico=True,
         externas_gravacoes=0,
         calendario="LIMITES_API_NAO_HOMOLOGADOS",

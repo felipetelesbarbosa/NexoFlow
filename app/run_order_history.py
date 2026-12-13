@@ -409,7 +409,7 @@ def run(argv=None):
                 )
                 weni = _make_weni_client()
                 try:
-                    summary.update(history.link(directory, weni.list_contacts()))
+                    summary.update(history.link(directory, weni.iter_contacts()))
                     summary["execution"]["clientes_cadastrais_carregados"] = len(
                         directory.by_id
                     )

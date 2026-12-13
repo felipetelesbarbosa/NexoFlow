@@ -70,6 +70,7 @@ def evaluate(segment, scenario):
         if scenario == "segmento_desconhecido"
         else ("OUTRO" if scenario == "segmento_divergente" else segment),
         confirmed=True,
+        identity_matches=1,
         order_id="fixture-order",
         customer_id="fixture-client",
         owner_id="outro" if scenario == "identidade_divergente" else "fixture-client",

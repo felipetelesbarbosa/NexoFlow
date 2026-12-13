@@ -26,6 +26,12 @@ O worker valida proprietário/lease sob lock antes de gravar. Worker antigo é r
 
 Pedidos oficiais sem Weni integram LTV por `codCliente`. Não inventar contato, CPF, Opt-In ou anúncio. O índice puro de vínculo Weni está disponível para a futura fase cadastral; não há leitura nem escrita comercial Weni no worker sintético. As regras de valor/cancelamento seguem o Windows. Cancelamento antigo requer reconciliação explícita; omissões ou dados inválidos preservam fato anterior e registram pendência.
 
+## Vínculo de cliente e recibo por janela
+
+Se a primeira leitura deixar o pedido pendente por falta de `codCliente`, uma releitura oficial válida no mesmo segmento pode preencher esse vínculo. O Hub grava `cliente_id`, documento JSON, revisão e LTV e baixa a pendência na mesma transação da página. A repetição da leitura mantém uma única venda. Uma mudança entre dois clientes identificados gera `CLIENTE_OFICIAL_CONFLITANTE` e preserva o vínculo anterior para revisão. A consulta à fonte ocorre antes da transação de gravação.
+
+No recibo, `pedidos_validos`, `clientes_oficiais`, `faturamento_centavos`, `avisos_frete` e `pendencias` correspondem aos IDs recebidos na janela, inclusive nas páginas já confirmadas em tentativas anteriores. O objeto `saldo_segmento` apresenta os mesmos indicadores acumulados no segmento. Uma janela sem pendências próprias pode concluir com pendências antigas ainda abertas. Uma janela vazia exibe zero nos indicadores da janela.
+
 ## Executar e verificar
 
 Use os comandos Docker e os segredos temporários do [guia do Hub](README.md). O helper `hub/tests/run_docker_hml.py --build --pytest` inclui os testes históricos, API HTTP real no contêiner, worker real e PostgreSQL 18.6. Após reinício dos serviços, confere a tarefa e os resultados persistidos. Nenhuma porta pública ou infraestrutura existente é alterada.
