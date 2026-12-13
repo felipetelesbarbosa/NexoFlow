@@ -20,8 +20,8 @@ type Dia = Totais & { data: string };
 type Vendas = Publicacao & {
   totais: Totais;
   dias: Dia[];
-  cobertura?: { dias: { data: string; situacao: string; pedidos_pendentes?: number;
-    vinculos_pendentes?: number; quantidade_desconhecida?: boolean }[] };
+  cobertura?: { dias: { data: string; situacao: string; funcionamento?: "aberto" | "fechado" | "programado";
+    pedidos_pendentes?: number; vinculos_pendentes?: number; quantidade_desconhecida?: boolean }[] };
 };
 type Indicador = "faturamento_centavos" | "pedidos";
 
@@ -56,18 +56,31 @@ function lerVendas(data: Vendas, periodo: Periodo) {
   if (!Array.isArray(leituras) || leituras.length > 366 ||
       leituras.some(d => !d || !dataValida(d.data) || d.data < data.inicio || d.data > data.fim ||
         typeof d.situacao !== "string" ||
+        (d.funcionamento != null && !["aberto", "fechado", "programado"].includes(d.funcionamento)) ||
+        (d.quantidade_desconhecida != null && typeof d.quantidade_desconhecida !== "boolean") ||
         [d.pedidos_pendentes, d.vinculos_pendentes].some(n => n != null && (!Number.isSafeInteger(n) || n < 0))) ||
       new Set(leituras.map(d => d.data)).size !== leituras.length) {
     throw new Error("Não foi possível conferir a cobertura dos dias.");
   }
   const hoje = dataLocal(new Date());
   if (data.dias.some(d => d.pedidos > 0 && d.data > hoje)) throw new Error(emissaoFutura);
-  const completos = new Set(leituras.filter(d => d.situacao === "completo" && d.data < hoje &&
-    !d.pedidos_pendentes && !d.vinculos_pendentes && !d.quantidade_desconhecida).map(d => d.data));
-  // Zeros antigos sem uma conferência diária não se tornam pontos no gráfico.
-  const dias = data.dias.filter(d => d.pedidos > 0 || completos.has(d.data));
+  // O zero diário depende da cobertura, mesmo quando a visão omite o dia.
+  // Preservar as vendas parciais e não transformar um fechamento em venda zero.
+  const porDia = new Map(data.dias.filter(d => d.pedidos > 0).map(d => [d.data, d]));
+  let completos = 0;
+  for (const d of leituras) {
+    if (d.situacao !== "completo" || d.data >= hoje || d.pedidos_pendentes ||
+        d.vinculos_pendentes || d.quantidade_desconhecida) continue;
+    const venda = porDia.has(d.data);
+    if (venda && d.funcionamento === "fechado") continue;
+    completos++;
+    if (!venda && d.funcionamento !== "fechado") {
+      porDia.set(d.data, { data: d.data, pedidos: 0, produtos_centavos: 0, frete_centavos: 0, faturamento_centavos: 0 });
+    }
+  }
+  const dias = Array.from(porDia.values()).sort((a, b) => a.data.localeCompare(b.data));
   return { ...data, dias, futuro: data.fim > hoje,
-    integral: completos.size === 1 + (Date.parse(data.fim) - Date.parse(data.inicio)) / umDia };
+    integral: completos === 1 + (Date.parse(data.fim) - Date.parse(data.inicio)) / umDia };
 }
 
 function serie(report: Vendas, indicador: Indicador) {

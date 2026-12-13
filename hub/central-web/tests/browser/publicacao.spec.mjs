@@ -98,3 +98,43 @@ test("Vendas e Produtos preservam a revisão até conflito ou mudança de perío
   await expect(page.locator(".metricas-source")).toContainText("30/11/2026");
   expect(consultas).toEqual([null, primeira, primeira, null, segunda, null, segunda, null, null]);
 });
+
+test("Vendas inclui zero comprovado sem linha e preserva lacunas na impressão", async ({ page }) => {
+  const inicio = "2026-12-08", fim = "2026-12-09";
+  let leitura = { funcionamento: "aberto" };
+  await abrir(page, dados => {
+    if (dados.inicio !== inicio) return { json: dados };
+    return { json: { ...dados, dias: [{ data: fim, ...venda }], cobertura: { dias: [
+      { data: fim, situacao: "completo" }, { data: inicio, situacao: "completo", ...leitura },
+    ] } } };
+  });
+  const aplicar = page.getByRole("button", { name: "Aplicar período" });
+  await page.getByLabel("Início", { exact: true }).fill(inicio);
+  await page.getByLabel("Fim", { exact: true }).fill(fim);
+  await aplicar.click();
+  const linhas = page.locator(".metricas-table tbody tr");
+  await expect(linhas).toHaveCount(2);
+  await expect(page.locator(".metricas-unit")).not.toContainText("sem ponto");
+  await page.emulateMedia({ media: "print" });
+  await expect(linhas.first()).toContainText("08/12/2026");
+  await expect(linhas.first().locator("td")).toHaveText(["0", /0,00/, /0,00/, /0,00/]);
+  await expect(linhas.last()).toContainText("105,00");
+  await page.emulateMedia({ media: "screen" });
+  for (leitura of [{ funcionamento: "fechado" }, { pedidos_pendentes: 1 },
+    { vinculos_pendentes: 1 }, { quantidade_desconhecida: true }, { situacao: "sem_cobertura" }]) {
+    await aplicar.click();
+    await expect(linhas).toHaveCount(1);
+    await expect(linhas.first()).toContainText("09/12/2026");
+    await expect(page.locator(".metricas-unit")).toContainText("sem ponto");
+  }
+});
+
+test("Produtos com emissão futura desativa o ranking e a impressão", async ({ page }) => {
+  await abrir(page, dados => dados.ranking && dados.fim === "2026-12-14"
+    ? { status: 503, json: { detail: "VENDAS_COM_EMISSAO_FUTURA" } } : { json: dados });
+  await page.getByRole("link", { name: "Produtos mais vendidos" }).click();
+  await expect(page.getByRole("region", { name: "Indicadores de produtos" })).toBeVisible();
+  await page.getByLabel("Fim", { exact: true }).fill("2026-12-14");
+  await page.getByRole("button", { name: "Aplicar período" }).click();
+  await bloqueado(page, "emissão futura em Belém");
+});
