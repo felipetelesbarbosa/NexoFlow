@@ -11,6 +11,10 @@ O PostgreSQL privado e o NexoFlow Métricas são os destinos oficiais. O Windows
 - Confira a mesma revisão nas cinco telas de vendas e clientes. Apure separadamente cobertura, centavos e pedidos únicos. Acompanhe tentativas e idade do que permanece aberto.
 - Em Anúncios do Delivery, o CAC do período divide o investimento elegível pelos compradores distintos com pedido atribuído no recorte. A recorrência histórica não exclui esse comprador. O CPA usa pedidos. A janela de até 168 horas começa no clique que abriu a conversa. O filtro de Anúncios usa o dia do clique no fuso da conta e Vendas usa o dia do pedido.
 
+### Destinos retirados de uso
+
+Felipe confirmou em 13/12 a retirada das planilhas, dos Apps Scripts e dos painéis antigos. Tanto na homologação como na produção de FarmaLíder e Pets Líder, use exclusivamente o PostgreSQL da VPS para publicação e o NexoFlow Métricas para leitura. A importação de arquivos XLSX locais da Weni continua disponível. O nome técnico `datastudio` ainda identifica contratos privados do PostgreSQL. Na falha, preserve o estado e confirme o recibo no destino autorizado antes de retomar. Toda menção anterior a restaurar planilhas, autorizar uma conta Google ou usar o Looker como contingência está superada.
+
 ## Auditoria operacional de 03/12/2026
 
 A distribuição Windows comprovada é a **1.5.64**. No corte de 03/12, os recibos confirmam Anúncios e Métricas FARMA em produção, a publicação READY v34 e a Recompra em nuvem com resultado parcial. A tarefa do fechamento de 00h10 e a trava entre o Windows instalado e o Hub ainda exigem comprovação operacional. [Auditoria de 03/12](../auditoria/2026-12-03/README.md)

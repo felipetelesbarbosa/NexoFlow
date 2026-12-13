@@ -45,8 +45,6 @@ CONNECTORS = {
         "Weni",
         "MetaAds",
         "GoogleAds",
-        "GoogleSheets",
-        "DataStudio",
         "HistoricoPedidos",
     )
 }

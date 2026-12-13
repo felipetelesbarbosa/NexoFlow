@@ -111,7 +111,7 @@ O Setup instala os aplicativos Windows. Para atribuir uma tarefa comercial a um 
 
 O código fica em [app/](app/README.md), os comandos Windows em [comandos/](comandos/README.md) e os modelos em [configuracao/](configuracao/README.md). Os guias por assunto estão em [docs/](docs/README.md).
 
-[Weni](docs/README%20WENI.md) · [Planilha](docs/README%20DELIVERY.md) · [Recompra](docs/README%20RECOMPRA.md) · [Terminal](<docs/README TERMINAL.md>) · [Google Sheets](docs/GOOGLE%20SETUP.md) · [Data Studio](docs/DATA%20STUDIO.md)
+[Weni](docs/README%20WENI.md) · [XLSX da Weni](docs/README%20DELIVERY.md) · [Recompra](docs/README%20RECOMPRA.md) · [Terminal](<docs/README TERMINAL.md>) · [PostgreSQL e Métricas](docs/OPERACAO_WINDOWS_VPS.md)
 
 O projeto é distribuído sem chaves, tokens ou credenciais. Use os seus próprios acessos e mantenha-os privados. Consulte [Segurança](SECURITY.md).
 
@@ -121,7 +121,7 @@ Os executáveis de referência ficam em `native_launcher/prebuilt/`; os pacotes 
 
 A integração dos dois segmentos usa produção. A leitura da base completa pode aguardar até 10 minutos por tentativa; consultas individuais mantêm 90 segundos. Quando necessário, o NexoFlow consulta o CPF e exige confirmação do segmento antes de usar os dados.
 
-Os três IDs de planilha podem ser configurados em cada perfil do `secrets_config.py`: Dashboard, Operação e Histórico. O mapa `NexoFlow_Arquivos`, quando existir, deve coincidir com esses IDs. Consulte o relatório de cada execução: HTTP 200 não dispensa a validação do conteúdo e do segmento.
+Confira segmento, ambiente, revisão e recibo no publicador PostgreSQL. Uma resposta HTTP 200 pode trazer uma operação parcial.
 
 ## Anúncios Meta e IA Manager
 

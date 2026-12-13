@@ -796,3 +796,21 @@ def test_falha_no_log_nao_muda_a_resposta_da_api(store, monkeypatch, caplog):
     assert response.status_code == 200
     assert "TELEMETRIA_API_INDISPONIVEL" in caplog.text
     assert "NAO_EXIBIR_ERRO_BRUTO" not in caplog.text
+
+
+def test_publicacao_do_hub_sem_conectores_de_planilhas():
+    from synthetic_settings import ARMAZENAMENTO_BACKEND
+
+    assert ARMAZENAMENTO_BACKEND == "postgres"
+    assert not {"GoogleSheets", "DataStudio"}.intersection(CONNECTORS)
+    root = Path(__file__).resolve().parents[1]
+    for directory in ("operacao", "nexoflow_hub", "central-web/src"):
+        for file in (root / directory).rglob("*"):
+            if file.suffix not in {".py", ".ts", ".tsx", ".sh"}:
+                continue
+            source = file.read_text(encoding="utf-8").lower()
+            for retired in (
+                "sheets.googleapis.com", "docs.google.com/spreadsheets", "script.google.com",
+                "datastudio.google.com", "lookerstudio.google.com", "gspread.service_account",
+            ):
+                assert retired not in source, file.relative_to(root)
