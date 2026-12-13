@@ -208,12 +208,41 @@ def test_readonly_store_refuses_checkpoint_and_publication(client, tmp_path):
         store.close()
 
 
+@pytest.fixture
+def nightly_client(client):
+    # A abertura usa o Client real e o contrato HTTP do publicador em memória.
+    respond = client.call.side_effect
+    revisions = {}
+
+    def transport(path, data=None):
+        if path == "/v1/revisoes":
+            revision = data["revision"]
+            revisions[revision] = dict(revision=revision, state="WRITING")
+            return revisions[revision]
+        if path.startswith("/v1/revisoes/"):
+            return revisions[path.split("/")[-1]]
+        result = respond(path, data)
+        if path == "/v1/selar":
+            revisions[data["revision"]]["sealed_manifest"] = data["manifest"]
+        if path == "/v1/confirmar":
+            revisions[data["revision"]].update(
+                state="READY", version=result["version"], receipt=result
+            )
+            client.info["version"] = result["version"]
+        return result
+
+    client.begin = Mock(side_effect=lambda *args: runtime.Client.begin(client, *args))
+    client.call.side_effect = transport
+    return client
+
+
 @pytest.mark.parametrize("stage", [5, 6, 10, 11])
 def test_noturno_reconfere_recibo_parcial_da_propria_etapa(
-    client, tmp_path, monkeypatch, stage
+    nightly_client, tmp_path, monkeypatch, stage
 ):
     import run_noturno
 
+    client = nightly_client
     calls = []
     receipt = {}
 
@@ -237,15 +266,27 @@ def test_noturno_reconfere_recibo_parcial_da_propria_etapa(
             receipt.update(runtime.complete(store))
             proof = json.loads(path.read_text(encoding="utf-8"))
             assert proof["revision"] == store.revision and proof["state"] == "READY"
+            opening = next(
+                call.args[1]
+                for call in client.call.call_args_list
+                if call.args[0] == "/v1/revisoes"
+            )
+            assert opening["purpose"] == purpose
+            assert (
+                opening["evidence"]
+                == proof["evidence"]
+                == writing["evidence"]
+                == {
+                    "noturno": {
+                        "run_id": path.parent.name,
+                        "step": stage,
+                        "purpose": purpose,
+                        "target": client.expected_target,
+                    }
+                }
+            )
         finally:
             store.close()
-        client.info["version"] = receipt["version"]
-        client.call.side_effect = lambda path: dict(
-            state="READY",
-            revision=receipt["revision"],
-            version=receipt["version"],
-            receipt=receipt,
-        )
         return 3
 
     assert run_noturno.execute(tmp_path, runner=runner) == 3
@@ -261,33 +302,37 @@ def test_noturno_reconfere_recibo_parcial_da_propria_etapa(
 
 
 def test_noturno_recusa_prova_incompleta_ou_de_outra_revisao(
-    client, tmp_path, monkeypatch
+    nightly_client, tmp_path, monkeypatch
 ):
     import run_noturno
 
+    client = nightly_client
     token = "20261213T120000Z_01234567/publicacao_6.json"
     monkeypatch.setenv(runtime.NIGHTLY_PUBLICATION, token)
     path = tmp_path / run_noturno.profile_path("logs") / "noturno" / token
     store = runtime.open_store(project_paths.load_private_settings(), None)
     try:
         with pytest.raises(StorageError, match="DS_REVISAO_NAO_CONFIRMADA"):
-            run_noturno.pending_publications(path)
+            run_noturno.pending_publications(path, purpose="analytics")
         receipt = runtime.complete(store)
     finally:
         store.close()
-    status = dict(
-        state="READY",
-        revision=receipt["revision"],
-        version=receipt["version"],
-        receipt=receipt,
-    )
+    status = client.call("/v1/revisoes/" + receipt["revision"])
     client.call.side_effect = lambda _path: status
     for version in (True, 0, "2", None):
         client.info["version"] = version
         with pytest.raises(StorageError, match="DS_RESPOSTA_NAO_CONFIRMADA_RETOMAR"):
-            run_noturno.pending_publications(path)
+            run_noturno.pending_publications(path, purpose="analytics")
     client.info["version"] = receipt["version"]
+    with pytest.raises(StorageError, match="DS_REVISAO_NOTURNO_DIVERGENTE"):
+        run_noturno.pending_publications(path, purpose="recompra")
+    other = path.with_name("publicacao_11.json")
+    other.write_bytes(path.read_bytes())
+    with pytest.raises(StorageError, match="DS_REVISAO_NOTURNO_DIVERGENTE"):
+        run_noturno.pending_publications(other, purpose="analytics")
     for change in (
+        {"sealed_manifest": None},
+        {"sealed_manifest": dict(status["sealed_manifest"], batches={"outro": "lote"})},
         {"revision": "outra"},
         {"state": "ABORTADA"},
         {"version": 9},
@@ -296,8 +341,67 @@ def test_noturno_recusa_prova_incompleta_ou_de_outra_revisao(
     ):
         client.call.side_effect = lambda _path, change=change: dict(status, **change)
         with pytest.raises(StorageError, match="DS_RECIBO_DIVERGENTE"):
-            run_noturno.pending_publications(path)
+            run_noturno.pending_publications(path, purpose="analytics")
     assert client.begin.call_count == 1
     assert [call.args[0] for call in client.call.call_args_list].count(
         "/v1/confirmar"
     ) == 1
+
+
+@pytest.mark.parametrize("case", ["copia", "copia_renomeada", "manifesto"])
+def test_noturno_bloqueia_prova_anterior_ou_manifesto_alterado(
+    nightly_client, monkeypatch, tmp_path, case
+):
+    import run_noturno
+
+    calls = []
+    proofs = []
+    client = nightly_client
+
+    def runner(arguments, **kwargs):
+        calls.append(arguments)
+        if len(calls) != 6:
+            return 0
+        path = kwargs["publication"]
+        proofs.append(path)
+        if len(proofs) > 1:
+            path.write_bytes(proofs[0].read_bytes())
+            if case == "copia_renomeada":
+                proof = json.loads(path.read_text(encoding="utf-8"))
+                proof["evidence"]["noturno"]["run_id"] = path.parent.name
+                path.write_text(json.dumps(proof), encoding="utf-8")
+            return 3
+        monkeypatch.setenv(
+            runtime.NIGHTLY_PUBLICATION, f"{path.parent.name}/{path.name}"
+        )
+        store = runtime.open_store(project_paths.load_private_settings(), None)
+        try:
+            runtime.complete(store)
+            if case == "manifesto":
+                status = client.call("/v1/revisoes/" + store.revision)
+                status["sealed_manifest"]["complete_sources"] = False
+        finally:
+            store.close()
+        return 3
+
+    if case != "manifesto":
+        assert run_noturno.execute(tmp_path, runner=runner) == 3 and len(calls) == 11
+        calls.clear()
+    assert run_noturno.execute(tmp_path, runner=runner) == 1
+    assert len(calls) == 6
+    if case == "copia":
+        assert proofs[0].parent != proofs[-1].parent
+        assert proofs[-1].read_bytes() == proofs[0].read_bytes()
+    report = json.loads(
+        proofs[-1].with_name("resultado.json").read_text(encoding="utf-8")
+    )
+    assert not report["fluxo_completo"]
+    assert report["etapas"][-1]["codigo"] == 3
+    assert report["etapas"][-1]["verificacao_publicacao"] == (
+        "DS_RECIBO_DIVERGENTE"
+        if case == "manifesto"
+        else "DS_REVISAO_NOTURNO_DIVERGENTE"
+    )
+    assert client.begin.call_count == 1
+    paths = [call.args[0] for call in client.call.call_args_list]
+    assert paths.count("/v1/revisoes") == paths.count("/v1/confirmar") == 1

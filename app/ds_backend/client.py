@@ -7,7 +7,7 @@ import logging
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import requests
 
@@ -31,6 +31,12 @@ _TRANSIENT_SERVER_ERRORS = {
     "DS_HTTP_524",
 }
 UNCERTAIN_RESPONSE_ERRORS = _TRANSIENT_SERVER_ERRORS | {"DS_RESPOSTA_NAO_CONFIRMADA_RETOMAR"}
+
+
+def nightly_revision(evidence):
+    # O destino guarda a evidência com a revisão e recusa reabrir o mesmo
+    # UUID com evidência diferente. O GET devolve o UUID, sem expor a evidência.
+    return str(uuid5(NAMESPACE_URL, "urn:nexoflow:noturno:v1:" + digest(evidence)))
 
 
 def replay_revision_request(call, path, data):
@@ -263,7 +269,11 @@ class Client:
             number += 1
 
     def begin(self, purpose, evidence=None):
-        revision = str(uuid4())
+        revision = (
+            nightly_revision(evidence)
+            if evidence and "noturno" in evidence
+            else str(uuid4())
+        )
         result = replay_revision_request(
             self.call,
             "/v1/revisoes",

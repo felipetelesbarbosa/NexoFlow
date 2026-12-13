@@ -98,6 +98,7 @@ class PostgresStore(GoogleSheetsStore):
     ):
         # Não chamar GoogleSheetsStore.__init__: credenciais Google são dispensáveis.
         self.client = client
+        self.evidence = evidence
         self._owns_analytics_revision = purpose == "analytics" and revision is None and not readonly
         self._finalization_started = False
         self.readonly = readonly

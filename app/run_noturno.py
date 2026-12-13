@@ -13,7 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import reservas_farma
-from ds_backend.runtime import NIGHTLY_PUBLICATION
+from ds_backend.runtime import NIGHTLY_PUBLICATION, nightly_evidence
 from network_session import session_scope
 from recompra import atomic_json, read_review
 from recompra_lock import execution_file_lock
@@ -24,8 +24,9 @@ from runtime_profile import segment
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _verify_publication(client, publication: Path, version: int) -> None:
-    from ds_backend.contract import StorageError, identifier
+def _verify_publication(client, publication: Path, version: int, purpose: str) -> None:
+    from ds_backend.client import nightly_revision
+    from ds_backend.contract import SCHEMA_HASH, StorageError, digest, identifier
     from publication_receipt import ready_receipt_matches
 
     try:
@@ -37,7 +38,15 @@ def _verify_publication(client, publication: Path, version: int) -> None:
     revision = identifier(proof.get("revision"))
     if proof.get("state") != "READY":
         raise StorageError("DS_REVISAO_NAO_CONFIRMADA")
+    # A origem esperada vem da execução em andamento e do comando, nunca
+    # do arquivo que está sendo conferido.
+    expected = nightly_evidence(
+        f"{publication.parent.name}/{publication.name}", purpose, client.expected_target
+    )
+    if proof.get("evidence") != expected or revision != nightly_revision(expected):
+        raise StorageError("DS_REVISAO_NOTURNO_DIVERGENTE")
     status = client.call("/v1/revisoes/" + revision)
+    manifest = status.get("sealed_manifest")
     if (
         status.get("revision") != revision
         or status.get("state") != "READY"
@@ -45,7 +54,11 @@ def _verify_publication(client, publication: Path, version: int) -> None:
         or status["version"] != version
         or type(proof.get("version")) is not int
         or proof["version"] != version
-        or not proof.get("manifest_hash")
+        or not isinstance(manifest, dict)
+        or manifest.get("complete_sources") is not True
+        or manifest.get("schema_hash") != SCHEMA_HASH
+        or not isinstance(manifest.get("batches"), dict)
+        or digest(manifest) != proof.get("manifest_hash")
         or not ready_receipt_matches(
             status.get("receipt"),
             revision=revision,
@@ -56,7 +69,7 @@ def _verify_publication(client, publication: Path, version: int) -> None:
         raise StorageError("DS_RECIBO_DIVERGENTE")
 
 
-def pending_publications(publication: Path | None = None):
+def pending_publications(publication: Path | None = None, *, purpose: str = ""):
     from ds_backend.client import Client
     from ds_backend.contract import StorageError
     from project_paths import load_private_settings
@@ -77,7 +90,7 @@ def pending_publications(publication: Path | None = None):
         if type(version) is not int or version < 1:
             raise StorageError("DS_RESPOSTA_NAO_CONFIRMADA_RETOMAR")
         if publication is not None:
-            _verify_publication(client, publication, version)
+            _verify_publication(client, publication, version, purpose)
         return []
     finally:
         client.close()
@@ -162,7 +175,13 @@ def execute(root: Path = ROOT, *, runner=run_step, full: bool = False, reservas_
     def step(name: str, arguments: list[str], *, full_sync: bool = False) -> int:
         print(f"\n[ETAPA] {name}", flush=True)
         publication = None
+        purpose = ""
         if postgres and (arguments[0] == "app/run_main.py" or "--apply" in arguments):
+            purpose = {
+                "app/run_main.py": "analytics",
+                "app/run_update_weni.py": "weni",
+                "app/run_recompra.py": "recompra",
+            }[arguments[0]]
             publication = directory / f"publicacao_{len(summary['etapas']) + 1}.json"
         result = runner(
             arguments,
@@ -190,7 +209,7 @@ def execute(root: Path = ROOT, *, runner=run_step, full: bool = False, reservas_
             from ds_backend.contract import StorageError
 
             try:
-                pending = pending_publications(publication)
+                pending = pending_publications(publication, purpose=purpose)
                 if pending:
                     record["revisoes_pendentes"] = pending
                     for revision in pending:

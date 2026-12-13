@@ -13,18 +13,36 @@ CURRENT_STORE = None
 NIGHTLY_PUBLICATION = "NEXOFLOW_NOTURNO_PUBLICACAO"
 
 
+def nightly_evidence(token: str, purpose: str, target: str) -> dict:
+    match = re.fullmatch(
+        r"([0-9]{8}T[0-9]{6}Z_[a-f0-9]{8})/publicacao_([1-9][0-9]?)\.json", token
+    )
+    if not match or purpose not in {"analytics", "weni", "recompra"}:
+        raise StorageError("DS_REGISTRO_NOTURNO_INVALIDO")
+    return {
+        "noturno": {
+            "run_id": match[1],
+            "step": int(match[2]),
+            "purpose": purpose,
+            "target": target,
+        }
+    }
+
+
 def _record_publication(store, *, receipt=None):
-    """O Noturno precisa distinguir a própria revisão de uma READY anterior."""
-    token = os.getenv(NIGHTLY_PUBLICATION)
-    if not token:
+    """A abertura e o recibo devem pertencer à mesma etapa do Noturno."""
+    if not isinstance(store.evidence, dict) or "noturno" not in store.evidence:
         return
     from recompra import atomic_json
     from runtime_profile import scoped_path
 
-    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z_[a-f0-9]{8}/publicacao_[0-9]+\.json", token):
-        raise StorageError("DS_REGISTRO_NOTURNO_INVALIDO")
+    context = store.evidence["noturno"]
+    token = f"{context['run_id']}/publicacao_{context['step']}.json"
     proof = dict(
-        target=store.client.expected_target, revision=store.revision, state="WRITING"
+        target=store.client.expected_target,
+        revision=store.revision,
+        state="WRITING",
+        evidence=store.evidence,
     )
     if receipt is not None:
         # finish já conferiu o ID, o manifesto, o estado e a versão do recibo.
@@ -66,7 +84,13 @@ def open_store(settings, google_factory, *, purpose="analytics", readonly=False)
             state = client.call("/v1/estados/ler", {"name": "weni_update"})
             if state.get("document") is None:
                 raise StorageError("DS_ESTADO_EXIGE_MIGRACAO_INICIAL")
-        store = PostgresStore(client, purpose=purpose, readonly=readonly)
+        token = os.getenv(NIGHTLY_PUBLICATION)
+        evidence = (
+            nightly_evidence(token, purpose, client.expected_target)
+            if token and not readonly
+            else None
+        )
+        store = PostgresStore(client, purpose=purpose, readonly=readonly, evidence=evidence)
         if not readonly:
             _record_publication(store)
         CURRENT_STORE = store
