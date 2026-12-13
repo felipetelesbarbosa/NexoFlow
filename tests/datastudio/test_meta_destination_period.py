@@ -78,6 +78,7 @@ def test_two_stage_population_shared_grain_and_lost_ack(store):  # noqa: F811
                 "cobertura": "conferida",
                 "criterio": "clique_168h",
                 "geracao": "7aa50f90-9b7b-4b38-89fe-bc07346ec756",
+                "quantidade_pedidos": 1,
                 "pedidos": [
                     {
                         "pedido": "p1",
@@ -472,6 +473,7 @@ def test_cac_counts_distinct_buyers_across_ads_by_click_date(store):  # noqa: F8
                     if account != "legacy":
                         packet["criterio"] = "clique_168h"
                         packet["geracao"] = "7aa50f90-9b7b-4b38-89fe-bc07346ec756"
+                        packet["quantidade_pedidos"] = 1
                         purchase["pedido"] = f"{account}-{ad}"
                         purchase["clique"] = "2026-11-30"
                         if account != "unknown":
@@ -511,6 +513,9 @@ def test_cac_counts_distinct_buyers_across_ads_by_click_date(store):  # noqa: F8
         assert numbers[4:] == [0, customers, Decimal(cac)]
         assert values[-1] is None
     assert november["legacy"] == [None] * 7 + ["Sem dados suficientes"]
+    assert [Decimal(str(x)) for x in november["unknown"][:3]] == [
+        2, Decimal("312.20"), Decimal("216.93")
+    ]
     assert november["unknown"][-3:] == [None, None, "Sem dados suficientes"]
     december = summary("2026-12-01")
     assert Decimal(december["same"][0]) == 0
@@ -570,6 +575,7 @@ def test_period_validates_links_and_generation_before_filtering_ads(store):  # n
             inicio="2026-11-01",
             fim="2026-12-05",
             cobertura="conferida",
+            quantidade_pedidos=len({item["pedido"] for item in orders}),
             pedidos=orders,
         )
         packet.update(changes)
@@ -591,6 +597,10 @@ def test_period_validates_links_and_generation_before_filtering_ads(store):  # n
         return item | changes
 
     ad("duplicate", [purchase("one"), purchase("one")])
+    ad("nobuyer", [purchase("known"), purchase("anonymous", comprador="")])
+    ad("short", [purchase("remaining")], quantidade_pedidos=2)
+    ad("truncated", [], quantidade_pedidos=1)
+    ad("nocount", [], quantidade_pedidos=None)
     ad("missing", [purchase("no1", vinculo=None), purchase("no2", vinculo="outro")])
     ad("partial", [purchase("good"), purchase("missing", pedido=None)])
     ad("amount", [purchase("conflict"), purchase("conflict", receita="42.50")])
@@ -637,10 +647,15 @@ def test_period_validates_links_and_generation_before_filtering_ads(store):  # n
         for r in totals:
             account = r["conta_id"]
             detail = by_account[account]
-            complete = account in {"duplicate", "zone", "empty"}
+            complete = account in {"duplicate", "zone", "empty", "nobuyer"}
             assert detail["completa"] is complete
-            assert (r["parciais"] == 0) is complete
-            if account in {"duplicate", "zone", "partial"}:
+            assert (r["parciais"] == 0) is (complete and account != "nobuyer")
+            if account == "nobuyer":
+                assert detail["n"] == r["pedidos"] == 2
+                assert detail["valor"] == r["receita"] == Decimal("312.20")
+                assert r["compradores"] is None
+                assert r["primeiros"] is None
+            elif account in {"duplicate", "zone", "partial", "short"}:
                 assert detail["n"] == r["pedidos"] == r["compradores"] == 1
                 assert detail["valor"] == r["receita"] == Decimal("156.10")
             elif account == "empty":

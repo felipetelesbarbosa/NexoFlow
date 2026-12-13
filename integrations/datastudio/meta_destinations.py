@@ -388,7 +388,6 @@ def install_period_attribution(conn):
         SELECT u.*,coalesce(
           count(*) OVER(PARTITION BY geracao,item->>'pedido')=1
           AND jsonb_typeof(item->'pedido')='string' AND item->>'pedido' ~ '^[a-zA-Z0-9_-]+$'
-          AND jsonb_typeof(item->'comprador')='string' AND item->>'comprador' ~ '^[a-zA-Z0-9_-]+$'
           AND item->>'vinculo' IN ('direto','posterior','sem_vinculo_conversa')
           AND item->>'receita' ~ '^[0-9]{1,30}([.][0-9]{1,2})?$'
           AND item->>'clique' BETWEEN de AND ate
@@ -413,14 +412,21 @@ def install_period_attribution(conn):
           ),false) valido
         FROM unicos u
       ), controle AS (
-        SELECT conta_id,moeda,fuso,politica_atribuicao,anuncio_id,bool_and(valido) integro
+        SELECT conta_id,moeda,fuso,politica_atribuicao,anuncio_id,bool_and(valido) integro,
+          count(DISTINCT item->>'pedido') quantidade
         FROM itens GROUP BY 1,2,3,4,5
       )
       SELECT a.conta_id,a.moeda,a.fuso,a.politica_atribuicao,a.anuncio_id,
         coalesce(c.presente,false),
         coalesce(g.coerente AND c.ev->>'cobertura'='conferida' AND coalesce(integro,true)
+          AND jsonb_typeof(c.ev->'quantidade_pedidos')='number'
+          AND c.ev->>'quantidade_pedidos'=coalesce(quantidade,0)::text
           AND (c.ev->>'inicio')::date<=inicio AND (c.ev->>'fim')::date>=fim,false),
-        i.item
+        -- A cobertura acima é de pedidos. Um vínculo válido sem comprador
+        -- identificado sustenta o pedido e a receita, mas não o cálculo do CAC.
+        CASE WHEN jsonb_typeof(i.item->'comprador')='string'
+          AND i.item->>'comprador' ~ '^[a-zA-Z0-9_-]+$'
+          THEN i.item ELSE i.item-'comprador' END
       FROM ativos a LEFT JOIN conferidos c USING(conta_id,moeda,fuso,politica_atribuicao,anuncio_id)
       LEFT JOIN geracoes g USING(conta_id,moeda,fuso,politica_atribuicao)
       LEFT JOIN controle USING(conta_id,moeda,fuso,politica_atribuicao,anuncio_id)
@@ -452,7 +458,9 @@ def install_period_attribution(conn):
           count(*) FILTER(WHERE (pedido->>'emissao')::date BETWEEN inicio AND fim
             AND ((pedido->>'compra_anterior') IS NULL OR (pedido->>'compra_anterior')::date<inicio)
             AND ((pedido->>'primeira_compra_desde') IS NULL OR (pedido->>'primeira_compra_desde')::date>inicio)) incertos,
-          count(DISTINCT anuncio_id) FILTER(WHERE NOT completa) parciais,
+          count(DISTINCT anuncio_id) FILTER(WHERE NOT completa
+            OR (pedido IS NOT NULL AND pedido->>'comprador' IS NULL)) parciais,
+          count(pedido->>'comprador') identificados,
           count(DISTINCT pedido->>'comprador') clientes
         FROM farma.ds_atribuicao_linhas_v2(inicio,fim) GROUP BY 1,2,3,4,5
       )
@@ -463,9 +471,9 @@ def install_period_attribution(conn):
         CASE WHEN d>0 OR parciais=0 THEN coalesce(vd,0) END,
         CASE WHEN t>0 OR parciais=0 THEN t END,
         CASE WHEN t>0 OR parciais=0 THEN coalesce(vt,0) END,
-        CASE WHEN novos>0 OR (parciais=0 AND incertos=0) THEN novos END,
+        CASE WHEN identificados=n AND (novos>0 OR (parciais=0 AND incertos=0)) THEN novos END,
         parciais,
-        CASE WHEN n>0 OR parciais=0 THEN clientes END
+        CASE WHEN identificados=n AND (n>0 OR parciais=0) THEN clientes END
       FROM grupos
     $fn$""")
     # A assinatura anterior permanece disponível sem expor as chaves de comprador.

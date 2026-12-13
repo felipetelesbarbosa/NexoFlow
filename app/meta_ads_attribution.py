@@ -886,19 +886,20 @@ def attach_period_evidence(tables, previous, conference, period_evidence, clock)
         if scope not in latest or row["data"] > latest[scope]["data"]:
             latest[scope] = row
 
-    packets = {
-        row["chave"]: dict(
+    packets = {}
+    for row in latest.values():
+        orders = sorted(
+            period_evidence.get(row["anuncio_id"], ()),
+            key=lambda item: item["pedido"],
+        )
+        packets[row["chave"]] = dict(
             criterio="clique_168h",
             inicio=conference["inicio"],
             fim=conference["fim"],
             cobertura=conference["status"],
-            pedidos=sorted(
-                period_evidence.get(row["anuncio_id"], ()),
-                key=lambda item: item["pedido"],
-            ),
+            quantidade_pedidos=len({item["pedido"] for item in orders}),
+            pedidos=orders,
         )
-        for row in latest.values()
-    }
     old = {}
     for row in previous.get("Meta_Ads_Diario", ()):
         if row["segmento"] != "FARMA" or row["classificacao"] != "FARMA":

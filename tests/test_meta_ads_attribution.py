@@ -367,6 +367,7 @@ class ConversationAuditTests(unittest.TestCase):
             ]
             self.assertEqual(len({p["geracao"] for p in packets}), 1)
             self.assertEqual(len({p["coletado_em"] for p in packets}), 1)
+            self.assertEqual([p["quantidade_pedidos"] for p in packets], [1, 1, 0])
             return current, packets[0]["geracao"]
 
         snapshot, generation = publish({}, moment(15))
