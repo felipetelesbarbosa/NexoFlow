@@ -3,6 +3,7 @@
 import importlib
 import json
 import os
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -12,6 +13,7 @@ import psycopg
 import pytest
 import requests
 from fastapi import HTTPException
+from operacao.pets.provisionar import SQL_CONTROLE_JANELAS
 from psycopg import sql
 from psycopg.pq import TransactionStatus
 
@@ -66,6 +68,7 @@ def pet(monkeypatch):
             observer.execute(
                 "CREATE TABLE recibos(rotina text,execucao text,resultado jsonb NOT NULL,PRIMARY KEY(rotina,execucao))"
             )
+            observer.execute(SQL_CONTROLE_JANELAS)
             yield SimpleNamespace(
                 observer=observer,
                 session=session,
@@ -287,3 +290,303 @@ def test_wrong_session_blocks_before_network_access(pet):
     assert failure.value.status_code == 503
     assert connection.execute.call_count == 1
     pet.session.get.assert_not_called()
+
+
+def old_windows(pet):
+    pet.observer.execute("""
+        INSERT INTO janelas(dia,progresso,fechado,atualizado)
+        SELECT date '2026-12-01'+d-1, NULL, false, now() - interval '24 hours' + i*interval '1 hour'
+        FROM unnest(ARRAY[7,4,9,10]) WITH ORDINALITY AS dias(d,i)
+    """)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    executor = importlib.import_module("executor")
+
+    class Clock(datetime):
+        elapsed = 0
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 13, 10, tzinfo=executor.ZONE).astimezone(
+                tz
+            ) + timedelta(seconds=cls.elapsed)
+
+    monkeypatch.setattr(executor, "datetime", Clock)
+    return Clock
+
+
+def test_night_priority_expires_on_receipt_not_on_closure(pet, clock):
+    old_windows(pet)
+
+    def timeout(url, *, params, **kw):
+        if params["limite"] == 8:
+            raise requests.Timeout()
+        return response(params)
+
+    pet.session.get.side_effect = timeout
+    night = pet.run("1", "noturno")
+    assert list(night["dias"]) == ["2026-12-" + d for d in ("12", "13", "07", "04")]
+    assert pet.run("1", "noturno") == night
+    assert pet.session.get.call_count == 8
+    clock.elapsed += 60
+    first = pet.run("2")
+    assert list(first["dias"]) == ["2026-12-" + d for d in ("13", "12", "07")]
+    assert pet.run("2") == first
+    ids = {d: item["id"] for d, item in night["dias"].items()}
+    assert set(night["encaminhadas_ao_incremental"]) == set(ids.values())
+    pending = ids.pop("2026-12-04")
+    assert set(first["recebidas_do_noturno"]) == set(ids.values())
+    assert len(first["recebidas_do_noturno"]) == 3
+    assert first["adiadas"]["2026-12-04"] == {"id": pending, "motivo": "limite_janelas"}
+    for day, window in first["dias"].items():
+        assert window["id"] == ids[day]
+        assert window["tentativas"] == 2
+        assert (
+            window["primeira_observacao"] == night["dias"][day]["primeira_observacao"]
+        )
+        assert window["origem_noturno"] == "1"
+        assert not window["fechado"]
+    pet.session.get.side_effect = lambda url, **kw: response(kw["params"])
+    second = pet.run("3")
+    assert second["recebidas_do_noturno"] == [pending]
+    assert list(second["dias"]) == ["2026-12-" + d for d in ("13", "04", "09")]
+    assert second["dias"]["2026-12-04"]["fechado"]
+    assert second["dias"]["2026-12-09"]["id"] == night["adiadas"]["2026-12-09"]["id"]
+    assert pet.run("4")["recebidas_do_noturno"] == []
+
+
+def page(params, total=10, base=100):
+    size, page = params["limite"], params["pagina"]
+    start = (page - 1) * size
+    rows = [
+        response(params, oid=base + i).json()["pedidos"][0]
+        for i in range(start, min(total, start + size))
+    ]
+    return SimpleNamespace(
+        status_code=200,
+        json=lambda: dict(
+            pedidos=rows,
+            limite=size,
+            pagina=page,
+            totalRegistros=total,
+            totalPaginas=(total + size - 1) // size,
+        ),
+    )
+
+
+def test_retry_after_persists_and_interrupted_page_is_first(pet, clock):
+    calls = []
+
+    def get(url, *, params, **kw):
+        calls.append((params["limite"], params["pagina"]))
+        if len(calls) == 2:
+            return SimpleNamespace(
+                status_code=429, headers={"Retry-After": "90"}, text=""
+            )
+        return page(params)
+
+    pet.session.get.side_effect = get
+    first = pet.run()
+    assert first["estado"] == "parcial"
+    assert calls == [(1, 1), (8, 1)]
+    clock.elapsed = 89
+    early = pet.run("2")
+    assert calls == [(1, 1), (8, 1)]
+    assert early["estado"] == "parcial" and early["dias"] == {}
+    assert pet.run("2") == early
+    assert pet.observer.execute(
+        "SELECT pg_try_advisory_xact_lock(hashtext(current_database()), hashtext('pet-pedidos'))"
+    ).fetchone()[0]
+    assert all(c.closed for c in pet.connections)
+    window = first["dias"]["2026-12-13"]
+    assert window["espera"] == {
+        "segmento": "PET",
+        "dia": "2026-12-13",
+        "geracao": window["geracao"],
+        "limite": 8,
+        "pagina": 1,
+        "retomar_em": "2026-12-13T10:01:30-03:00",
+    }
+    clock.elapsed = 90
+    assert pet.run("3")["estado"] == "concluida"
+    assert calls[2:] == [(1, 1), (8, 1), (8, 2), (1, 1)]
+    assert pet.observer.execute(
+        "SELECT count(*),sum((registro->>'revenue_cents')::int) FROM pedidos"
+    ).fetchone() == (10, 105000)
+
+
+def test_missing_and_conflicting_owner_remain_retryable(pet, clock):
+    owner = None
+
+    def get(url, *, params, **kw):
+        payload = response(params).json()
+        payload["pedidos"][0]["capa"]["codCliente"] = owner
+        return SimpleNamespace(status_code=200, json=lambda: payload)
+
+    pet.session.get.side_effect = get
+    missing = pet.run()
+    assert missing["estado"] == "parcial"
+    assert missing["dias"]["2026-12-13"]["titulares_pendentes"] == 1
+    owner = 12
+    assert pet.run("2")["estado"] == "concluida"
+    assert pet.run("3")["estado"] == "concluida"
+    owner = 13
+    conflict = pet.run("4")
+    assert conflict["estado"] == "parcial"
+    assert conflict["dias"]["2026-12-13"]["titulares_divergentes"] == 1
+    assert pet.observer.execute(
+        "SELECT registro->>'owner',registro->>'revenue_cents' FROM pedidos"
+    ).fetchall() == [("12", "10500")]
+    assert pet.observer.execute("SELECT progresso->'fila' FROM janelas").fetchone()[
+        0
+    ] == [[1, 1]]
+    owner = 12
+    assert pet.run("5")["estado"] == "concluida"
+    assert pet.observer.execute("SELECT count(*) FROM pedidos").fetchone()[0] == 1
+
+
+def test_concurrent_priority_change_outside_selected_days_rejects_write(pet, clock):
+    old_windows(pet)
+
+    def get(url, **kw):
+        if pet.session.get.call_count == 1:
+            pet.observer.execute("""
+                UPDATE janelas
+                SET controle_pet='{"repasse":{"instante":"2026-12-12","ordem":0}}'
+                WHERE dia='2026-12-10'
+            """)
+        return response(kw["params"])
+
+    pet.session.get.side_effect = get
+    with pytest.raises(HTTPException) as failure:
+        pet.run()
+    assert failure.value.status_code == 409
+    assert pet.observer.execute("SELECT count(*) FROM pedidos").fetchone() == (0,)
+    assert pet.observer.execute("SELECT count(*) FROM recibos").fetchone() == (0,)
+    assert pet.observer.execute("SELECT count(*) FROM janelas").fetchone() == (4,)
+
+
+def test_retry_after_on_control_stops_other_days_and_routes(pet, clock):
+    old_windows(pet)
+    pet.session.get.return_value = SimpleNamespace(
+        status_code=429, headers={"Retry-After": "Sun, 13 Dec 2026 13:01:30 GMT"}
+    )
+    night = pet.run("1", "noturno")
+    assert list(night["dias"]) == ["2026-12-12"]
+    assert night["retomar_em"] == "2026-12-13T10:01:30-03:00"
+    assert night["adiadas"]["2026-12-13"]["motivo"] == "http_429"
+    assert pet.session.get.call_count == 1
+    clock.elapsed = 89
+    before = pet.observer.execute("SELECT * FROM janelas ORDER BY dia").fetchall()
+    for route in ("incremental", "noturno"):
+        early = pet.run("2", route)
+        assert early["recebidas_do_noturno"] == []
+        assert early["retomar_em"] == night["retomar_em"]
+    assert pet.session.get.call_count == 1
+    assert (
+        before == pet.observer.execute("SELECT * FROM janelas ORDER BY dia").fetchall()
+    )
+    clock.elapsed = 90
+    pet.session.get.side_effect = lambda url, **kw: response(kw["params"])
+    resumed = pet.run("3")
+    assert list(resumed["dias"]) == ["2026-12-12", "2026-12-13", "2026-12-07"]
+    assert resumed["recebidas_do_noturno"] == night["encaminhadas_ao_incremental"]
+    assert resumed["dias"]["2026-12-12"]["fechado"]
+    assert resumed["estado"] == "concluida"
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_retry_after_second_page_rechecks_generation_and_preserves_progress(
+    pet, clock, changed
+):
+    calls = []
+
+    def get(url, *, params, **kw):
+        calls.append((params["limite"], params["pagina"]))
+        if len(calls) == 3:
+            return SimpleNamespace(status_code=429, headers={"Retry-After": "inválido"})
+        return page(params, base=101 if changed and len(calls) > 3 else 100)
+
+    pet.session.get.side_effect = get
+    first = pet.run()["dias"]["2026-12-13"]
+    assert first["lidos"] == 8
+    assert first["espera"]["pagina"] == 2
+    clock.elapsed = 59
+    assert pet.run("2")["estado"] == "parcial"
+    assert len(calls) == 3
+    clock.elapsed = 60
+    second = pet.run("3")["dias"]["2026-12-13"]
+    assert second["conferido_ate_o_corte"] and second["lidos"] == 10
+    assert first["id"] == second["id"]
+    assert (first["geracao"] != second["geracao"]) is changed
+    assert calls[3:] == (
+        [(1, 1), (8, 1), (8, 2), (1, 1)] if changed else [(1, 1), (8, 2), (1, 1)]
+    )
+
+
+def test_retry_after_final_check_reopens_without_repeating_sale(pet, clock):
+    calls = []
+
+    def get(url, *, params, **kw):
+        calls.append((params["limite"], params["pagina"]))
+        if len(calls) == 6:
+            return SimpleNamespace(status_code=429, headers={})
+        return response(params)
+
+    pet.session.get.side_effect = get
+    complete = pet.run()["dias"]["2026-12-13"]
+    partial = pet.run("2")["dias"]["2026-12-13"]
+    assert partial["reaberta_de"] == complete["id"] != partial["id"]
+    assert partial["lidos"] == 1
+    assert partial["espera"]["retomar_em"] == "2026-12-13T10:01:00-03:00"
+    clock.elapsed = 60
+    resumed = pet.run("3")
+    assert resumed["estado"] == "concluida"
+    assert calls[6:] == [(1, 1), (1, 1)]
+    assert pet.observer.execute("SELECT count(*) FROM pedidos").fetchone() == (1,)
+
+
+def test_legacy_checkpoint_with_unconfirmed_owner_is_retried(pet, clock):
+    pet.observer.execute("""
+        INSERT INTO janelas VALUES('2026-12-13',
+            '{"total":1,"primeiro":"20261213","lidos":{"0":"20261213"},"fila":[]}',false,now())
+    """)
+    pet.observer.execute(
+        """INSERT INTO pedidos VALUES('20261213','2026-12-13','{"owner":""}')"""
+    )
+    pet.observer.execute(SQL_CONTROLE_JANELAS)
+    pet.session.get.side_effect = lambda url, **kw: response(kw["params"])
+    first = pet.run()
+    assert first["estado"] == "parcial"
+    assert first["dias"]["2026-12-13"]["titulares_pendentes"] == 1
+    assert pet.run("2")["estado"] == "concluida"
+    assert pet.observer.execute(
+        "SELECT registro->>'owner' FROM pedidos"
+    ).fetchall() == [("12",)]
+
+
+def test_retry_after_in_split_keeps_children_and_valid_orders(pet, clock):
+    calls = []
+
+    def get(url, *, params, **kw):
+        call = params["limite"], params["pagina"]
+        calls.append(call)
+        if call == (8, 1):
+            return response(params, status=500)
+        if call == (1, 2) and len(calls) == 4:
+            return SimpleNamespace(status_code=429, headers={"Retry-After": "1"})
+        return page(params, total=3)
+
+    pet.session.get.side_effect = get
+    first = pet.run()
+    assert first["estado"] == "parcial"
+    assert first["dias"]["2026-12-13"]["lidos"] == 1
+    assert pet.observer.execute("SELECT progresso->'fila' FROM janelas").fetchone()[
+        0
+    ] == [[1, 2], [1, 3]]
+    clock.elapsed = 1
+    assert pet.run("2")["estado"] == "concluida"
+    assert calls[4:] == [(1, 1), (1, 2), (1, 3), (1, 1)]
+    assert pet.observer.execute("SELECT count(*) FROM pedidos").fetchone() == (3,)

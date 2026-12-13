@@ -4,9 +4,10 @@ import json
 import os
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -15,7 +16,7 @@ from fastapi import FastAPI, Header, HTTPException
 from leitura_diaria import ler_dia
 from psycopg.types.json import Jsonb
 
-from order_history import empty_history_envelope, normalize_order
+from order_history import empty_history_envelope, identity, normalize_order
 
 app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
 AMBIENTE=os.environ["AMBIENTE"]
@@ -63,42 +64,72 @@ def org(sess):
 
 
 def corte_pedidos(db, hoje, noturno, recebidos=()):
-    dias = [hoje - timedelta(days=1), hoje] if noturno else [hoje]
-    for (dia,) in db.execute(
-        "SELECT dia FROM janelas WHERE NOT fechado ORDER BY atualizado,dia LIMIT 2"
-    ):
-        if dia not in dias:
-            dias.append(dia)
-    janelas = {
-        dia: (progresso, fechado, atualizado)
-        for dia, progresso, fechado, atualizado in db.execute(
-            "SELECT dia,progresso,fechado,atualizado FROM janelas WHERE dia=ANY(%s)",
-            (dias,),
+    obrigatorios = [hoje - timedelta(days=1), hoje] if noturno else [hoje]
+    # A prioridade de uma janela fora das duas vagas também pode mudar o corte.
+    fila = {
+        dia: (atualizado, controle or {}, versao)
+        for dia, atualizado, controle, versao in db.execute(
+            """SELECT dia,atualizado,controle_pet,xmin::text FROM janelas
+               WHERE NOT fechado OR dia=ANY(%s) ORDER BY atualizado,dia""",
+            (obrigatorios,),
         )
     }
+
+    def prioridade(dia):
+        _, controle, _ = fila[dia]
+        if controle.get("espera"):
+            return (0,)
+        if not noturno and (repasse := controle.get("repasse")):
+            return (1, repasse["instante"], repasse["ordem"])
+        # A ordenação estável mantém a antiguidade da última tentativa no desempate.
+        return (2,)
+
+    extras = [d for d in fila if d not in obrigatorios]
+    dias = obrigatorios + sorted(extras, key=prioridade)[:2]
+    dias.sort(key=lambda d: not (d in fila and fila[d][1].get("espera")))
+    progressos = dict(
+        db.execute("SELECT dia,progresso FROM janelas WHERE dia=ANY(%s)", (dias,))
+    )
     # xmin serve apenas para comparar versões durante esta coleta. Na segunda
     # leitura, inclua também IDs que possam já estar registrados em outra data.
     versoes = {
-        pedido: (dia, versao)
-        for pedido, dia, versao in db.execute(
-            """SELECT pedido,dia,xmin::text FROM pedidos
+        pedido: (dia, versao, identity(titular))
+        for pedido, dia, versao, titular in db.execute(
+            """SELECT pedido,dia,xmin::text,registro->>'owner' FROM pedidos
                WHERE dia=ANY(%s) OR pedido=ANY(%s)""",
             (dias, list(recebidos)),
         )
     }
-    return dias, janelas, versoes
+    return dias, fila, progressos, versoes
 
 
-def ler_janela_pedidos(sess, dia, hoje, anteriores):
+def prazo_429(valor):
+    agora = datetime.now(ZONE)
+    valor = (valor or "").strip()
+    try:
+        if valor.isascii() and valor.isdecimal():
+            return agora + timedelta(seconds=int(valor))
+        instante = parsedate_to_datetime(valor)
+        if instante.tzinfo is not None:
+            return max(agora, instante.astimezone(ZONE))
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return agora + timedelta(seconds=60)
+
+
+def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes):
     from time import monotonic
 
     stamp = str(dia)
     registros = {}
+    pendentes = set()
+    divergentes = set()
+    espera = None
     fim = monotonic() + 24
     chamadas = 0
 
     def ler(q, p):
-        nonlocal chamadas
+        nonlocal chamadas, espera
         chamadas += 1
         try:
             r = sess.get(
@@ -113,6 +144,15 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores):
                 timeout=(4, 9),
                 allow_redirects=False,
             )
+            if r.status_code == 429:
+                espera = dict(
+                    segmento="PET",
+                    dia=stamp,
+                    limite=q.limit,
+                    pagina=p,
+                    retomar_em=prazo_429(r.headers.get("Retry-After")).isoformat(),
+                )
+                return 429, None
             return (
                 r.status_code,
                 r.json()
@@ -126,7 +166,15 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores):
         record = normalize_order(raw, "PET", datetime.now(ZONE))
         if record["id"] != oid or record["segment"] != "PET":
             raise ValueError("pedido divergente")
-        registros[oid] = record
+        if oid in versoes and versoes[oid][0] != dia:
+            raise HTTPException(409, "Pedido PET com datas divergentes")
+        titular = versoes[oid][2] if oid in versoes else None
+        if not record["owner"]:
+            pendentes.add(oid)
+        elif titular and titular != record["owner"]:
+            divergentes.add(oid)
+        else:
+            registros[oid] = record
 
     progresso, ok = ler_dia(
         "PET",
@@ -139,13 +187,32 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores):
     # Se a âncora ou a contagem mudou, a página pertence a outro recorte.
     if progresso is None:
         registros.clear()
+    else:
+        lidos = progresso["lidos"]
+        if len(lidos) != len(set(lidos.values())):
+            registros.clear()
+            progresso, ok = None, False
+        else:
+            # Uma posição já presente em um checkpoint legado também pode
+            # não ter titular confirmado. Mantenha as demais posições.
+            for pos, oid in list(lidos.items()):
+                if oid not in registros and oid not in divergentes:
+                    if oid not in versoes or not versoes[oid][2]:
+                        pendentes.add(oid)
+                if oid in pendentes or oid in divergentes:
+                    del lidos[pos]
+                    progresso["fila"].append([1, int(pos) + 1])
+                    ok = False
     resumo = {
         "informados": progresso["total"] if progresso else None,
         "lidos": len(progresso["lidos"]) if progresso else 0,
         "conferido_ate_o_corte": ok,
         "fechado": ok and dia < hoje,
+        "titulares_pendentes": len(pendentes),
+        "titulares_divergentes": len(divergentes),
     }
-    return resumo, None if ok else progresso, registros
+    mudou = anteriores is not None and progresso is not anteriores
+    return resumo, None if ok else progresso, registros, espera, mudou
 
 
 def recibo(db, rotina, execucao):
@@ -194,8 +261,19 @@ def executar_pedidos(db, rotina, execucao):
             )
 
 
+def iniciar_controle(instante, rotina, execucao):
+    return {
+        "id": uuid4().hex,
+        "geracao": uuid4().hex,
+        "origem": f"{rotina}:{execucao}",
+        "primeira_observacao": instante.isoformat(),
+        "tentativas": 0,
+    }
+
+
 def coletar_pedidos(db, rotina, execucao):
-    hoje = datetime.now(ZONE).date()
+    agora = datetime.now(ZONE)
+    hoje = agora.date()
     noturno = rotina == "noturno"
     with db.transaction():
         anterior = recibo(db, rotina, execucao)
@@ -203,21 +281,91 @@ def coletar_pedidos(db, rotina, execucao):
             return anterior
         corte = corte_pedidos(db, hoje, noturno)
 
-    dias, janelas, versoes = corte
+    dias, fila, anteriores, versoes = corte
+    controles = {}
+    for dia, (atualizado, controle, _) in fila.items():
+        if controle:
+            controles[dia] = dict(controle)
+            continue
+        # O legado só comprova a última atualização. Gere uma chave local
+        # estável até a primeira tentativa sem regravar as janelas adiadas.
+        legado = atualizado.astimezone(ZONE).isoformat()
+        controles[dia] = dict(
+            iniciar_controle(agora, rotina, execucao),
+            id=uuid5(NAMESPACE_URL, f"PET/{AMBIENTE}/{dia}/{legado}").hex,
+            atualizado_legado=legado,
+        )
     resumos, progressos, pedidos = {}, {}, {}
+    encaminhadas, recebidas = [], []
+    # A cota pertence à fonte pedidos/PET. Uma janela diferente também
+    # precisa aguardar. O agendador fornece um novo ID, sem espera local.
+    prazo = max(
+        (
+            datetime.fromisoformat(c["espera"]["retomar_em"])
+            for c in controles.values()
+            if c.get("espera")
+        ),
+        default=agora,
+    )
+    bloqueado = prazo > agora
     with sessao() as sess:
-        for dia in dias:
+        for ordem, dia in enumerate(dias):
+            if bloqueado:
+                break
             # ler_dia altera a fila recebida. O corte original precisa ficar intacto.
-            progresso = deepcopy(janelas[dia][0]) if dia in janelas else None
-            resumo, progressos[dia], registros = ler_janela_pedidos(
-                sess, dia, hoje, progresso
+            resumo, progressos[dia], registros, espera, mudou = ler_janela_pedidos(
+                sess, dia, hoje, deepcopy(anteriores.get(dia)), versoes
             )
-            resumos[str(dia)] = resumo
+            controle = controles.get(dia) or iniciar_controle(agora, rotina, execucao)
+            if (
+                controle.get("conferido_ate_o_corte")
+                and not resumo["conferido_ate_o_corte"]
+            ):
+                controle = dict(
+                    iniciar_controle(agora, rotina, execucao),
+                    reaberta_de=controle["id"],
+                )
+            if mudou:
+                controle["geracao"] = uuid4().hex
+            controle["tentativas"] += 1
+            controle["conferido_ate_o_corte"] = resumo["conferido_ate_o_corte"]
+            controle.pop("espera", None)
+            if espera:
+                controle["espera"] = dict(espera, geracao=controle["geracao"])
+                prazo = datetime.fromisoformat(espera["retomar_em"])
+                bloqueado = True
+            if noturno and not resumo["conferido_ate_o_corte"]:
+                repasse = controle.setdefault(
+                    "repasse",
+                    dict(execucao=execucao, instante=agora.isoformat(), ordem=ordem),
+                )
+                controle["origem_noturno"] = repasse["execucao"]
+                encaminhadas.append(controle["id"])
+            else:
+                repasse = controle.pop("repasse", None)
+                if repasse and not noturno:
+                    # Receber consome a prioridade uma vez, mesmo em caso de falha.
+                    recebidas.append(controle["id"])
+            controles[dia] = controle
+            resumos[str(dia)] = {**resumo, **controle}
             for oid, registro in registros.items():
-                if oid in pedidos or (oid in versoes and versoes[oid][0] != dia):
+                if oid in pedidos:
                     raise HTTPException(409, "Pedido PET com datas divergentes")
                 pedidos[oid] = (dia, registro)
 
+    # Se o 429 atingir a primeira janela, preserve também uma data obrigatória
+    # ainda ausente do banco. Um adiamento não conta como leitura ou recebimento.
+    for dia in dias:
+        if dia not in controles:
+            controles[dia] = iniciar_controle(agora, rotina, execucao)
+            progressos[dia] = None
+    adiadas = {
+        str(dia): dict(
+            id=c.get("id"), motivo="http_429" if dia in dias else "limite_janelas"
+        )
+        for dia, c in controles.items()
+        if str(dia) not in resumos
+    }
     with db.transaction():
         conferir_sessao(db)
         anterior = recibo(db, rotina, execucao)
@@ -233,18 +381,23 @@ def coletar_pedidos(db, rotina, execucao):
                    WHERE pedidos.registro IS DISTINCT FROM excluded.registro""",
                 (oid, dia, Jsonb(registro)),
             )
-        for dia in sorted(dias):
+        for dia in sorted(progressos):
             progresso = progressos[dia]
             db.execute(
-                """INSERT INTO janelas VALUES(%s,%s,%s,now()) ON CONFLICT(dia) DO UPDATE SET
-                   progresso=excluded.progresso,fechado=excluded.fechado,atualizado=now()""",
+                """INSERT INTO janelas(dia,progresso,fechado,atualizado,controle_pet)
+                   VALUES(%s,%s,%s,now(),%s) ON CONFLICT(dia) DO UPDATE SET
+                   progresso=excluded.progresso,fechado=excluded.fechado,atualizado=now(),
+                   controle_pet=excluded.controle_pet""",
                 (
                     dia,
                     Jsonb(progresso) if progresso else None,
-                    resumos[str(dia)]["fechado"],
+                    resumos.get(str(dia), {}).get("fechado", False),
+                    Jsonb(controles[dia]),
                 ),
             )
-        completo = all(d["conferido_ate_o_corte"] for d in resumos.values())
+        completo = not bloqueado and all(
+            d["conferido_ate_o_corte"] for d in resumos.values()
+        )
         return registrar(
             db,
             rotina,
@@ -252,6 +405,10 @@ def coletar_pedidos(db, rotina, execucao):
             {
                 "dias": resumos,
                 "estado": "concluida" if completo else "parcial",
+                "encaminhadas_ao_incremental": encaminhadas,
+                "recebidas_do_noturno": recebidas,
+                "adiadas": adiadas,
+                "retomar_em": prazo.isoformat() if bloqueado else None,
             },
         )
 

@@ -38,12 +38,16 @@ def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel):
         except (ValueError, TimeoutError, OSError):
             status, resposta = 0, None
         if resposta is None:
+            if status == 429:
+                # A próxima rodada confere a âncora antes de retomar esta página.
+                fila.insert(0, [tamanho, numero])
+                break
             if tamanho > 1 and 500 <= status < 600:
                 inicio = (numero - 1) * tamanho + 1
                 fila.extend([1, i] for i in range(inicio, min(total + 1, inicio + tamanho)))
             else:
                 repetir.append([tamanho, numero])
-                if status in (401, 403, 429):
+                if status in (401, 403):
                     break
             continue
         registros, contagem = resposta

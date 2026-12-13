@@ -5,6 +5,8 @@ import secrets
 import subprocess
 from pathlib import Path
 
+SQL_CONTROLE_JANELAS = "ALTER TABLE janelas ADD COLUMN IF NOT EXISTS controle_pet jsonb;"
+
 
 def cmd(*args,data=None):
     return subprocess.run(list(args),check=True,input=data,text=True,stdout=subprocess.PIPE).stdout.strip()
@@ -73,6 +75,7 @@ CREATE SCHEMA IF NOT EXISTS pet_coleta; REVOKE ALL ON SCHEMA pet_coleta FROM PUB
 SET LOCAL search_path=pet_coleta,pg_catalog;
 CREATE TABLE IF NOT EXISTS pedidos(pedido text PRIMARY KEY,dia date NOT NULL,registro jsonb NOT NULL);
 CREATE TABLE IF NOT EXISTS janelas(dia date PRIMARY KEY,progresso jsonb,fechado boolean NOT NULL,atualizado timestamptz NOT NULL);
+{SQL_CONTROLE_JANELAS}
 CREATE TABLE IF NOT EXISTS lgpd_pendente(uid uuid PRIMARY KEY,retomar timestamptz DEFAULT now() NOT NULL);
 CREATE TABLE IF NOT EXISTS cursores(nome text PRIMARY KEY,instante timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS recibos(rotina text,execucao text,resultado jsonb NOT NULL,PRIMARY KEY(rotina,execucao));
