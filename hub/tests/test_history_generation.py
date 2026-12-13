@@ -166,3 +166,77 @@ def test_resume_rejects_foreign_generation_before_fetch(store):
     with pytest.raises(HistoryError, match="RECIBO_DIVERGENTE_DA_GERACAO"):
         run_history(store, item, source=object())
     assert store.checkpoints(item) == before
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+@pytest.mark.parametrize("count", [0, 1, 3])
+def test_restart_during_real_wait_does_not_replace_pending_page(
+    store, monkeypatch, segment, count
+):
+    """A e B compartilham os IDs. Só B reinicia, sem adiantar o prazo de A."""
+    from time import monotonic, sleep
+
+    original = SyntheticHistorySource.get_pedidos_history
+    calls = []
+
+    def read(self, query, page):
+        calls.append(page)
+        if calls == [1, 2]:
+            raise TimeoutError
+        return original(self, query, page)
+
+    monkeypatch.setattr(SyntheticHistorySource, "get_pedidos_history", read)
+    first = create(store, segment, dict(limite=2, quantidade_sintetica=3))
+    assert run_once(store)
+    started_wait = monotonic()
+    waiting = store.get(segment, first["id"])
+    assert waiting["estado"] == "aguardando"
+    before = store.checkpoints(first)
+    assert list(before) == [0, 1]
+    assert before[1]["received"] == 2 and before[1]["total"] == 3
+    assert before[1]["next_page"] == 2
+    second = create(
+        store, segment, dict(limite=2, quantidade_sintetica=count, reiniciar=True)
+    )
+    assert second["criada_em"] < waiting["disponivel_em"]
+    assert run_once(store)
+    other = store.get(segment, second["id"])
+    assert other["estado"] == "concluida"
+    assert other["resultado"]["received"] == count
+    assert other["resultado"]["faturamento_centavos"] == count * 8000
+    assert store.get(segment, first["id"]) == waiting
+    assert store.checkpoints(first) == before
+    assert calls == [1, 2, 1] + ([2] if count == 3 else [])
+
+    sleep(max(0.0, 2.1 - (monotonic() - started_wait)))
+    assert run_once(store)
+    after = store.checkpoints(first)
+    assert list(after) == [0, 1, 2]
+    assert before[1] == after[1]
+    assert after[2]["pagina"] == 2 and after[2]["received"] == 3
+    assert after[2]["geracao"] == before[0]["geracao"] != other["resultado"]["geracao"]
+    assert calls == [1, 2, 1] + ([2] if count == 3 else []) + [2]
+    result = store.get(segment, first["id"])
+    assert result["estado"] == "concluida" and result["tentativa"] == 2
+    assert result["resultado"]["received"] == result["resultado"]["total"] == 3
+    assert result["resultado"]["faturamento_centavos"] == 24000
+    assert result["resultado"]["saldo_segmento"]["faturamento_centavos"] == 24000
+    assert store.get(segment, second["id"]) == other
+
+
+@pytest.mark.parametrize(("cursor", "total"), [(1, 3), (2, 4)])
+def test_resume_rejects_cursor_or_total_drift(store, cursor, total):
+    create(store, changes=dict(limite=2, quantidade_sintetica=3))
+    item = store.claim()
+    with pytest.raises(SystemExit):
+        run_history(store, item, interrupt_after=1)
+    before = store.checkpoints(item)
+    with store.connect() as db:
+        db.execute(
+            """UPDATE hub.historico_janelas SET proxima_pagina=%s,total=%s
+               WHERE segmento=%s AND chave=%s""",
+            (cursor, total, item["segmento"], before[0]["geracao"]),
+        )
+    with pytest.raises(HistoryError, match="RECIBO_DIVERGENTE_DA_GERACAO"):
+        run_history(store, item, source=object())
+    assert store.checkpoints(item) == before
