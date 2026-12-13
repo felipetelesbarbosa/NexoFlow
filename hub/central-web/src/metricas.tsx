@@ -386,7 +386,9 @@ export function RelatorioVendas({ vendas, segmento, ambiente, busy, children }: 
   }
   if (vendas && vendas.segmento !== segmento) return <p role="alert">Confira o segmento do relatório.</p>;
   if (vendas && movimentoFuturo(vendas.dias)) return <p role="alert">{emissaoFutura}</p>;
-  const edicao = vendas && !busy ? [ambiente, segmento, vendas.inicio, vendas.fim, vendas.revisao, indicador].join("|") : undefined;
+  const edicao = vendas && !busy
+    ? [ambiente, segmento, vendas.inicio, vendas.fim, vendas.revisao, vendas.versao, indicador].join("|")
+    : undefined;
   const totals = vendas?.totais;
   const pontos = vendas ? serie(vendas, "faturamento_centavos") : [];
   const semLeitura = !pontos.some(p => p.total != null || p.completo);

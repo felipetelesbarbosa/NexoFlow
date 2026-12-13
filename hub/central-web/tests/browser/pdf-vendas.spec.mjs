@@ -54,6 +54,24 @@ function exemplo(segmento, inicio, tamanho, tipo) {
       { fonte: "data_studio_producao", revisao: "c18195bf-9a62-42f1-ad55-5fdac45f99cf", versao: 42 }) };
 }
 
+test("FARMA cancela a impressão quando só a versão muda durante o preparo", async ({ page }) => {
+  await abrirRelatorio(page);
+  const dados = exemplo("FARMA", "2026-12-12", 1, "completo");
+  const impressoes = await page.evaluate(async relatorio => {
+    let chamadas = 0;
+    window.print = () => { chamadas++; };
+    window.exibir(relatorio, "FARMA");
+    document.querySelector(".metricas-export button").click();
+    window.exibir({ ...relatorio, versao: relatorio.versao + 1 }, "FARMA");
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return chamadas;
+  }, dados);
+  expect(impressoes).toBe(0);
+  await expect(page.getByText("Revisão publicada v43")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Imprimir" })).toBeEnabled();
+});
+
 for (const segmento of ["FARMA", "PET"]) {
   test(`Vendas ${segmento} bloqueia emissão futura e respeita a virada do dia em Belém`, async ({ page }) => {
     await abrirRelatorio(page);
