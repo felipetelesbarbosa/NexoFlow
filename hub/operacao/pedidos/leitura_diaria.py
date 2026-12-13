@@ -1,0 +1,65 @@
+"""Retoma páginas oficiais por posição e isola registros com HTTP 5xx."""
+from order_history import HistoryQuery, identity, page_envelope
+
+
+def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel):
+    def pagina(tamanho, numero):
+        consulta = HistoryQuery(segmento, dia, dia, tamanho)
+        status, dados = ler(consulta, numero)
+        if dados is None:
+            return status, None
+        linhas, total, _ = page_envelope(dados, consulta, numero)
+        esperado = min(tamanho, max(0, total - (numero - 1) * tamanho))
+        if len(linhas) != esperado:
+            raise ValueError("PAGINA_INCOMPLETA")
+        for linha in linhas:
+            capa = linha["capa"]
+            if capa.get("segmento", "").upper() != segmento or not consulta.contains(capa.get("emissao")):
+                raise ValueError("DATA_OU_SEGMENTO_DIVERGENTE")
+        return status, (linhas, total)
+
+    if not disponivel():
+        return anterior, False
+    _, amostra = pagina(1, 1)
+    if amostra is None:
+        return anterior, False
+    linhas, total = amostra
+    primeiro = identity(linhas[0]["capa"]["id"]) if linhas else ""
+    if not anterior or (anterior["total"], anterior["primeiro"]) != (total, primeiro):
+        anterior = {"total": total, "primeiro": primeiro, "lidos": {},
+                    "fila": [[8, i] for i in range(1, (total + 7) // 8 + 1)]}
+    lidos = anterior["lidos"]
+    fila = list(anterior["fila"])
+    repetir = []
+    while fila and disponivel():
+        tamanho, numero = fila.pop(0)
+        try:
+            status, resposta = pagina(tamanho, numero)
+        except (ValueError, TimeoutError, OSError):
+            status, resposta = 0, None
+        if resposta is None:
+            if tamanho > 1 and 500 <= status < 600:
+                inicio = (numero - 1) * tamanho + 1
+                fila.extend([1, i] for i in range(inicio, min(total + 1, inicio + tamanho)))
+            else:
+                repetir.append([tamanho, numero])
+                if status in (401, 403, 429):
+                    break
+            continue
+        registros, contagem = resposta
+        if contagem != total:
+            return None, False
+        for i, registro in enumerate(registros, start=(numero - 1) * tamanho):
+            oid = identity(registro["capa"]["id"])
+            aceitar(oid, registro)
+            lidos[str(i)] = oid
+    anterior["fila"] = fila + repetir
+    if anterior["fila"] or not disponivel():
+        return anterior, False
+    _, fim = pagina(1, 1)
+    if fim is None:
+        return anterior, False
+    mesma_origem = fim[1] == total and (not total or identity(fim[0][0]["capa"]["id"]) == primeiro)
+    if not mesma_origem or len(lidos) != len(set(lidos.values())) or len(lidos) != total:
+        return None, False
+    return anterior, True
