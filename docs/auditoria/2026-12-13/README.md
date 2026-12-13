@@ -80,3 +80,24 @@ O retorno operacional de 13/12 separa a restauração dos dados da reversão do 
 | Pets | Para os dois repasses do Noturno, usar o [procedimento de migração do PR 53](https://github.com/felipetelesbarbosa/NexoFlow/pull/53) numa cópia isolada. As posições da fila de pedidos e os atendimentos em revisão são unidades diferentes. |
 
 Preservar o escritor atual, a última READY, os marcos de retomada e as versões de serviço. Validar admissão e exclusão da Recompra separadamente em ensaio controlado. A ausência de recibo final não autoriza reaplicação. A passagem de um teste sintético ou de uma execução técnica do n8n não encerra um saldo comercial.
+
+### Retenção privada de revisões do Windows
+
+Cada prévia usa o próprio diretório protegido. O arquivo operacional e seus hashes continuam sendo a referência para o uso comercial. O novo controle temporário só serve para distinguir uma queda antes da troca do JSON de uma queda depois da troca. O controle não aprova planos. Na recuperação, uma marca privada registra a situação e a assinatura da cópia inativa. A revisão Delivery arquivada explicitamente recebe cópias protegidas antes de escrever seu conteúdo.
+
+Na instalação segregada, use o Python do NexoFlow, dentro da pasta de instalação, com o perfil de teste selecionado. Passe o caminho do JSON da revisão a conferir em diretório existente. O inventário toma a mesma trava local por instantes e devolve somente contagens. Não faz recuperação, nem chama a Weni.
+
+```powershell
+& '.\.venv\Scripts\python.exe' -B -c "import sys, pathlib; sys.path.insert(0, 'app'); import weni_update; print(weni_update.inventory_review_versions(pathlib.Path(sys.argv[1])))" $CaminhoJsonDaRevisao
+```
+
+- `ativa` corresponde ao JSON operacional. `arquivada` identifica a cópia no arquivo Delivery. Para verificar um arquivo histórico, informe o próprio JSON arquivado.
+- `recuperacao_pendente` indica a existência da pasta temporária. Não some esse sinal à quantidade de revisões. No próximo acesso regular, a recuperação confere a versão em uso.
+- `preparo_interrompido` identifica o preparo não ativado e `substituida` identifica a versão que a queda deixou após a troca. Sem prova, inclusive para revisões anteriores, o diagnóstico devolve `sem_classificacao`. Uma classificação não substitui a verificação de integridade do plano.
+- Manter privadas as cópias interrompidas, arquivadas ou sem classificação até decisão de retenção da operação. Nenhum descarte por data, ausência de marcador ou comparação de nomes. A substituição normal continua recolhendo somente a cópia técnica anterior comprovada. Não arquivar o diretório em repositório ou comprovante de teste.
+
+Interromper antes e depois da troca, com e sem deduplicação, em ambos os perfis. Conferir o par, o inventário após mais três publicações sintéticas e a negação de leitura por uma segunda conta. Confirmar as pastas temporárias, definitivas e do arquivo Delivery.
+
+### Identificação de compradores
+
+Na atribuição, cada pacote contém a quantidade de chaves distintas de pedido antes do filtro de cliques. Divergência ou ausência do controle exige cobertura parcial. Se apenas o comprador estiver ausente e os demais dados sustentarem o vínculo, preservar pedido, receita e CPA. Deixar o CAC e a quantidade de compradores em análise. Um pedido sem vínculo válido continua pendente. Para pesquisar, usar a mesma revisão, o mesmo contrato de evidências e o mesmo mapa de identidades do resumo.

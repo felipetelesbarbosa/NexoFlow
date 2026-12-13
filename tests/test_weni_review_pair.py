@@ -37,7 +37,7 @@ def check_publication_failures():
     # e cada troca. Inclusive erro reportado após a ativação do novo JSON.
     for dedup in (True, False):
         for function, count in (
-            ("_write_review_file", 6 if dedup else 4),
+            ("_write_review_file", 7 if dedup else 5),
             ("replace", 5 if dedup else 3),
         ):
             module = os if function == "replace" else update
@@ -146,6 +146,68 @@ publish(path, 'novo')
                 weni_dedup.load_review(path, full=False, quarter=None)["sha256"],
             )
 
+    def test_inactive_versions_keep_proven_origin_after_crash_and_replacement(self):
+        for profile in ("PET", "FARMA"):
+            for dedup in (True, False):
+                for after in (True, False):
+                    with (
+                        self.subTest(profile=profile, dedup=dedup, after=after),
+                        tempfile.TemporaryDirectory() as tmp,
+                    ):
+                        path = Path(tmp) / "review.json"
+                        result = subprocess.run(
+                            [
+                                sys.executable,
+                                "-c",
+                                BOOT
+                                + """
+import os, sys
+from pathlib import Path
+from tests.test_weni_review_pair import publish
+path = Path(sys.argv[1])
+dedup = sys.argv[2] == "True"
+after = sys.argv[3] == "True"
+publish(path, 'anterior', dedup=dedup)
+replace = os.replace
+def interrupt(source, destination):
+    if destination == path:
+        if after:
+            replace(source, destination)
+        os._exit(77)
+    replace(source, destination)
+os.replace = interrupt
+publish(path, 'novo', dedup=dedup)
+""",
+                                str(path),
+                                str(dedup),
+                                str(after),
+                            ],
+                            env={**os.environ, "NEXOFLOW_PERFIL": profile},
+                            cwd=ROOT,
+                            timeout=40,
+                        )
+                        self.assertEqual(result.returncode, 77)
+                        before = update.inventory_review_versions(path)
+                        self.assertEqual(before["recuperacao_pendente"], 1)
+                        self.assertEqual(before["sem_classificacao"], 1)
+                        payload, _ = update._read_review(path)
+                        self.assertEqual(payload["segment"], profile)
+                        expected = "substituida" if after else "preparo_interrompido"
+                        for _ in range(3):
+                            counts = update.inventory_review_versions(path)
+                            self.assertEqual(counts["ativa"], 1)
+                            self.assertEqual(counts[expected], 1)
+                            self.assertEqual(sum(counts.values()), 2)
+                            publish(path, "atual", dedup=dedup)
+                        self.assertEqual(update.inventory_review_versions(path), counts)
+                        (marker,) = path.parent.glob(".weni-*/.retencao")
+                        marker.write_bytes(b"ilegivel")
+                        self.assertEqual(
+                            update.inventory_review_versions(path)["sem_classificacao"],
+                            1,
+                        )
+                        self.assertTrue(marker.exists())
+
     def test_divergence_blocks_before_dedup_and_apply(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "review.json"
@@ -194,6 +256,9 @@ publish(path, 'novo')
                 full=False, json_path=archive / path.name
             )
             self.assertEqual(original, digest)
+            self.assertEqual(
+                update.inventory_review_versions(archive / path.name)["arquivada"], 1
+            )
 
     @unittest.skipUnless(os.name == "nt", "DACL do Windows")
     def test_windows_private_dacl_before_and_after_activation(self):

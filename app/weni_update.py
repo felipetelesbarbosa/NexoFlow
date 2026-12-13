@@ -2406,6 +2406,86 @@ def _review_files(path: Path, with_duplicates: bool) -> list[Path]:
     return files
 
 
+def _record_interrupted_review(path: Path, pending: Path) -> None:
+    """Explica cópias inativas sem transformar um marcador em autorização."""
+    control = pending / ".preparo"
+    if not control.is_file() or control.is_symlink():
+        return  # Anterior ao protocolo de retenção ou preparo ainda incompleto.
+    try:
+        data = json.loads(control.read_bytes())
+        staged = (pending / path.name).is_file()
+        current = _review_directory(path, data["nova"]) / path.name
+        # O JSON só pode estar no preparo ou já ter sido ativado.
+        if _review_file_hash(current) != _review_file_hash(
+            pending / path.name if staged else path
+        ):
+            return
+        version = data["nova" if staged else "anterior"]
+        if not version:
+            return
+        folder = _review_directory(path, version)
+        digest = _review_file_hash(folder / path.name)
+        if not staged and digest != data["hash_anterior"]:
+            return
+        marker = folder / ".retencao"
+        if not marker.exists():
+            state = "preparo_interrompido" if staged else "substituida"
+            _write_review_file(marker, f"{state} {digest}".encode("ascii"))
+    except (OSError, ValueError, KeyError, TypeError, PlanAuditError):
+        # Um registro ausente ou inválido deixa a cópia sem classificação.
+        # Nunca impedir a recuperação do par operacional por este diagnóstico.
+        return
+
+
+def inventory_review_versions(path: Path) -> dict[str, int]:
+    """Conta cópias da revisão, sem recuperar, aplicar, apagar ou listar nomes."""
+    states = dict.fromkeys(
+        (
+            "ativa",
+            "arquivada",
+            "preparo_interrompido",
+            "substituida",
+            "sem_classificacao",
+            "recuperacao_pendente",
+        ),
+        0,
+    )
+    with _review_lock(path):
+        states["recuperacao_pendente"] = int(
+            path.with_name(".weni-" + path.name + ".pending").exists()
+        )
+        active = _review_file_hash(path) if path.is_file() else None
+        for item in path.parent.glob(".weni-" + "?" * 32):
+            try:
+                folder = _review_directory(path, item.name[6:])
+                snapshot = folder / path.name
+                if not folder.is_dir() or not snapshot.is_file():
+                    continue
+                if snapshot.is_symlink():
+                    raise PlanAuditError("Cópia fora da pasta privada.")
+                digest = _review_file_hash(snapshot)
+                state = "sem_classificacao"
+                if digest == active:
+                    state = (
+                        "arquivada"
+                        if path.parent.parent.name == "delivery_historico"
+                        else "ativa"
+                    )
+                else:
+                    marker = folder / ".retencao"
+                    if marker.is_file() and not marker.is_symlink():
+                        kind, check = marker.read_text(encoding="ascii").split()
+                        if (
+                            kind in ("preparo_interrompido", "substituida")
+                            and check == digest
+                        ):
+                            state = kind
+            except (OSError, ValueError, PlanAuditError):
+                state = "sem_classificacao"
+            states[state] += 1
+    return states
+
+
 def _recover_review(path: Path) -> None:
     """O processo pode ter terminado entre as trocas dos nomes operacionais."""
     pending = path.with_name(".weni-" + path.name + ".pending")
@@ -2413,6 +2493,7 @@ def _recover_review(path: Path) -> None:
         return
     if pending.resolve() != path.parent.resolve() / pending.name:
         raise PlanAuditError("Diretório de revisão pendente inválido.")
+    _record_interrupted_review(path, pending)
     # O JSON é a última troca e nunca é retirado antes da publicação.
     # Enquanto estiver no diretório de preparo a revisão anterior está ativa.
     if (pending / path.name).exists():
@@ -2479,7 +2560,9 @@ def _publish_locked_review(
 
     folder.mkdir(mode=0o700)
     try:
+        _protect_review_file(folder)
         pending.mkdir(mode=0o700)
+        _protect_review_file(pending)
         # A versão privada não recebe mais escritas após a conferência.
         # Cópias independentes preservam a versão se o operador editar o TXT.
         for target in files:
@@ -2493,6 +2576,16 @@ def _publish_locked_review(
                 content = json.dumps(duplicates, ensure_ascii=False).encode()
             _write_review_file(folder / target.name, content)
             _write_review_file(pending / target.name, content)
+        _write_review_file(
+            pending / ".preparo",
+            json.dumps(
+                {
+                    "nova": version,
+                    "anterior": previous.name[6:] if previous else None,
+                    "hash_anterior": _review_file_hash(path) if previous else None,
+                }
+            ).encode("ascii"),
+        )
         for target in files[:-1]:
             if target.exists():
                 os.replace(target, pending / (target.name + ".old"))
@@ -2516,7 +2609,7 @@ def _publish_locked_review(
             shutil.rmtree(folder, ignore_errors=True)
         raise
     shutil.rmtree(pending, ignore_errors=True)
-    if previous is not None:
+    if previous is not None and not (previous / ".retencao").exists():
         # Uma falha de limpeza não desfaz a publicação já confirmada.
         with suppress(OSError):
             for target in _review_files(path, True):

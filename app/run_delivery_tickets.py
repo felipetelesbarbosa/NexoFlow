@@ -6,7 +6,6 @@ import argparse
 import json
 import logging
 import os
-import shutil
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,26 +25,34 @@ def _validate_review_destination(path: Path, *, archive_existing: bool) -> None:
 
 def _archive_delivery_review(path: Path) -> Path:
     """Preserva a revisão anterior antes de substituir qualquer arquivo."""
+    from weni_update import (
+        PlanAuditError,
+        _protect_review_file,
+        _review_directory,
+        _write_review_file,
+    )
+
     archive_root = path.parent / "delivery_historico"
     archive_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if archive_root.resolve() != path.parent.resolve() / archive_root.name:
+        raise PlanAuditError("Pasta de arquivo Delivery inválida.")
     archive = Path(
         tempfile.mkdtemp(
             prefix=f"{path.stem}_{datetime.now(UTC):%Y%m%dT%H%M%SZ}_",
             dir=archive_root,
         )
     )
+    _protect_review_file(archive)
     for source in (
         path,
         path.with_suffix(".txt"),
         path.parent / "privado" / f"{path.stem}_conflitos.json",
     ):
         if source.exists():
-            copied = archive / source.name
-            shutil.copy2(source, copied)
-            if os.name != "nt":
-                copied.chmod(0o600)
+            if source.is_symlink():
+                raise PlanAuditError("Arquivo Delivery inválido.")
+            _write_review_file(archive / source.name, source.read_bytes())
     # O arquivo deve continuar verificável depois da troca da revisão ativa.
-    from weni_update import _review_directory
 
     try:
         saved = json.loads((archive / path.name).read_bytes())
@@ -53,7 +60,13 @@ def _archive_delivery_review(path: Path) -> Path:
         saved = None
     if isinstance(saved, dict) and saved.get("review_version"):
         version = _review_directory(path, str(saved["review_version"]))
-        shutil.copytree(version, archive / version.name)
+        copy = archive / version.name
+        copy.mkdir(mode=0o700)
+        _protect_review_file(copy)
+        for item in version.iterdir():
+            if not item.is_file() or item.is_symlink():
+                raise PlanAuditError("Conteúdo inesperado na revisão Delivery.")
+            _write_review_file(copy / item.name, item.read_bytes())
     return archive
 
 
