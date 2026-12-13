@@ -4,8 +4,14 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import pytest
-from nexoflow_hub.history import SyntheticHistorySource, run_history
+from nexoflow_hub.history import (
+    PgHistory,
+    SyntheticHistorySource,
+    run_history,
+    validate_parameters,
+)
 from nexoflow_hub.worker import run_once
+from psycopg.types.json import Jsonb
 from test_history import create
 from test_hub import settings as fixture_settings
 from test_hub import store as fixture_store
@@ -240,3 +246,198 @@ def test_resume_rejects_cursor_or_total_drift(store, cursor, total):
     with pytest.raises(HistoryError, match="RECIBO_DIVERGENTE_DA_GERACAO"):
         run_history(store, item, source=object())
     assert store.checkpoints(item) == before
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "geracao_ausente",
+        "recibo_ausente",
+        "geracao",
+        "next_page",
+        "total",
+        "pages",
+        "received",
+        "status",
+        "pagina",
+        "vinculos",
+        "resultado",
+        "estado",
+    ],
+)
+def test_only_proven_generation_can_lend_a_page(store, monkeypatch, segment, fault):
+    params = dict(limite=2, quantidade_sintetica=3, max_paginas=1)
+    first = create(store, segment, params)
+    assert run_once(store)
+    generation = store.checkpoints(first)[0]["geracao"]
+    with store.connect() as db:
+        if fault == "geracao_ausente":
+            db.execute(
+                """UPDATE hub.checkpoints SET resultado=resultado-'geracao'
+                   WHERE tarefa_id=%s AND etapa=0""",
+                (first["id"],),
+            )
+        elif fault == "recibo_ausente":
+            db.execute(
+                "DELETE FROM hub.checkpoints WHERE tarefa_id=%s AND etapa=1",
+                (first["id"],),
+            )
+        elif fault == "vinculos":
+            db.execute(
+                """UPDATE hub.historico_recebidos SET pagina=2
+                   WHERE janela=%s AND pedido_id='2'""",
+                (generation,),
+            )
+        elif fault == "resultado":
+            db.execute(
+                """UPDATE hub.tarefas SET resultado=resultado-'received'
+                   WHERE id=%s""",
+                (first["id"],),
+            )
+        elif fault == "estado":
+            db.execute(
+                "UPDATE hub.tarefas SET estado='concluida' WHERE id=%s",
+                (first["id"],),
+            )
+        elif fault:
+            invalid = {"geracao": "outra", "status": "extraida"}.get(fault, 7)
+            db.execute(
+                """UPDATE hub.checkpoints SET resultado=jsonb_set(resultado,ARRAY[%s::text],%s)
+                   WHERE tarefa_id=%s AND etapa=1""",
+                (fault, Jsonb(invalid), first["id"]),
+            )
+
+    before = store.checkpoints(first)
+    previous = store.get(segment, first["id"])
+    calls = []
+    read = SyntheticHistorySource.get_pedidos_history
+
+    def track(self, query, page):
+        calls.append(page)
+        return read(self, query, page)
+
+    monkeypatch.setattr(SyntheticHistorySource, "get_pedidos_history", track)
+    second = create(store, segment, params)
+    assert run_once(store)
+    after = store.checkpoints(second)
+    result = store.get(segment, second["id"])
+    assert calls == ([1] if fault else [2])
+    assert after[0]["geracao_base"] == (None if fault else generation)
+    assert result["estado"] == ("parcial" if fault else "concluida")
+    assert result["resultado"]["received"] == (2 if fault else 3)
+    assert result["resultado"]["faturamento_centavos"] == (16000 if fault else 24000)
+    assert store.checkpoints(first) == before
+    assert store.get(segment, first["id"]) == previous
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+@pytest.mark.parametrize("fault", [None, "ancestral", "base", "etapa_zero"])
+def test_generation_chain_checks_intermediate_page_and_base(store, segment, fault):
+    params = dict(limite=2, quantidade_sintetica=9, max_paginas=1)
+    first = create(store, segment, dict(params, max_paginas=2))
+    assert run_once(store)
+    second = create(store, segment, params)
+    assert run_once(store)
+    third = create(store, segment, params)
+    assert run_once(store)
+    assert store.checkpoints(second)[1]["pagina"] == 3
+    assert store.checkpoints(third)[1]["pagina"] == 4
+    with store.connect() as db:
+        if fault == "ancestral":
+            db.execute(
+                """UPDATE hub.checkpoints SET resultado=jsonb_set(resultado,'{received}','1')
+                   WHERE tarefa_id=%s AND etapa=1""",
+                (first["id"],),
+            )
+        elif fault == "base":
+            db.execute(
+                """UPDATE hub.checkpoints SET resultado=resultado-'geracao_base'
+                   WHERE tarefa_id=%s AND etapa=0""",
+                (second["id"],),
+            )
+        elif fault == "etapa_zero":
+            db.execute(
+                "DELETE FROM hub.checkpoints WHERE tarefa_id=%s AND etapa=0",
+                (third["id"],),
+            )
+    before = [store.checkpoints(task) for task in (first, second, third)]
+    fourth = create(store, segment, params)
+    assert run_once(store)
+    after = store.checkpoints(fourth)
+    assert after[1]["pagina"] == (1 if fault else 5)
+    assert after[1]["received"] == (2 if fault else 9)
+    assert after[0]["geracao_base"] == (None if fault else before[2][0]["geracao"])
+    assert [store.checkpoints(task) for task in (first, second, third)] == before
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+def test_unproven_donor_keeps_pending_ids_across_empty_reread(store, segment):
+    from test_history import CustomerSource
+
+    params = dict(modo="reconciliacao")
+    first = create(store, segment, params)
+    run_history(store, store.claim(), source=CustomerSource(7, None))
+    with store.connect() as db:
+        db.execute(
+            "DELETE FROM hub.checkpoints WHERE tarefa_id=%s AND etapa=1",
+            (first["id"],),
+        )
+    previous = store.checkpoints(first)
+    second = create(store, segment, params)
+    run_history(store, store.claim(), source=SyntheticHistorySource(0))
+    result = store.get(segment, second["id"])
+    assert result["estado"] == "parcial"
+    assert result["resultado"]["received"] == 0
+    assert result["resultado"]["pendencias"] == 1
+    assert store.checkpoints(second)[0]["geracao_base"] is None
+    assert store.checkpoints(first) == previous
+    with store.connect() as db:
+        rows = db.execute(
+            """SELECT janela,pagina FROM hub.historico_recebidos
+               WHERE segmento=%s AND pedido_id='7'""",
+            (segment,),
+        ).fetchall()
+    assert {row["janela"]: row["pagina"] for row in rows} == {
+        previous[0]["geracao"]: 1,
+        result["resultado"]["geracao"]: 0,
+    }
+
+
+def test_interruption_between_copy_and_initial_checkpoint_cannot_lend_cursor(store):
+    params = dict(limite=2, quantidade_sintetica=3, max_paginas=1)
+    create(store, changes=params)
+    assert run_once(store)
+    second = create(store, changes=params)
+    active = store.claim()
+    query = validate_parameters("PET", active["parametros"])
+    assert PgHistory(store, active).begin(query)["next_page"] == 2
+    assert not store.checkpoints(second)
+    run_history(store, active)
+    steps = store.checkpoints(second)
+    assert steps[0]["geracao_base"] is None and steps[1]["pagina"] == 1
+
+
+def test_donor_verification_and_copy_use_the_same_snapshot(store, monkeypatch):
+    params = dict(limite=2, quantidade_sintetica=3, max_paginas=1)
+    first = create(store, changes=params)
+    assert run_once(store)
+    generation = store.checkpoints(first)[0]["geracao"]
+    verify = PgHistory._proven_chain
+
+    def change_after_verification(self, db, query, prior):
+        assert verify(self, db, query, prior)
+        with store.connect() as other:
+            other.execute(
+                "DELETE FROM hub.historico_recebidos WHERE janela=%s AND pedido_id='2'",
+                (generation,),
+            )
+        return True
+
+    monkeypatch.setattr(PgHistory, "_proven_chain", change_after_verification)
+    second = create(store, changes=params)
+    assert run_once(store)
+    steps = store.checkpoints(second)
+    assert steps[0]["received"] == 2
+    assert steps[1]["pagina"] == 2 and steps[1]["received"] == 3

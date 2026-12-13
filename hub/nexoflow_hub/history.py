@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from math import ceil
@@ -146,6 +147,95 @@ class SyntheticHistorySource:
             return response.json()
 
 
+def _matches(receipt, **fields):
+    """Em JSON, ausência difere de null e um booleano não comprova uma contagem."""
+    return isinstance(receipt, dict) and all(
+        name in receipt
+        and type(receipt[name]) is type(value)
+        and receipt[name] == value
+        for name, value in fields.items()
+    )
+
+
+def _proven_pages(query, generation, task, steps, state, received):
+    """Confere as páginas desta tarefa. O prefixo herdado será conferido na origem."""
+    start = steps.get(0)
+    if (
+        not _matches(start, janela=query.key, geracao=generation)
+        or type(start.get("reiniciar")) is not bool
+        or "geracao_base" not in start
+        or set(steps) != set(range(len(steps)))
+    ):
+        return False
+    total, pages = state["total"], state["pages"]
+    last = state["next_page"] - 1
+    confirmed = len(steps) - 1
+    budget = task["parametros"]["max_paginas"]
+    if (
+        total is None
+        or total < 0
+        or pages is None
+        or (
+            pages != (total + query.limit - 1) // query.limit
+            and (total, pages) != (0, 1)
+        )
+        or not 1 <= last <= max(1, pages)
+        or not 0 <= confirmed <= min(budget, last)
+        or not _matches(
+            task["resultado"],
+            **state,
+            geracao=generation,
+            paginas_confirmadas=confirmed,
+        )
+    ):
+        return False
+    pending = task["resultado"].get("pendencias")
+    complete = last >= pages
+    if (
+        type(pending) is not int
+        or pending < 0
+        or task["estado"] != ("concluida" if complete and not pending else "parcial")
+        or state["status"] != ("extraida" if complete else "incompleta")
+        or (not complete and confirmed != budget)
+        or (not confirmed and task["parametros"]["modo"] != "reconciliacao")
+        or (task["parametros"]["reiniciar"] and not start["reiniciar"])
+    ):
+        return False
+
+    prefix = last - confirmed
+    if start["geracao_base"] is None:
+        if not _matches(
+            start, next_page=1, total=None, pages=None, status="incompleta", received=0
+        ):
+            return False
+    if start["reiniciar"] or start["geracao_base"] is None:
+        if prefix:
+            return False
+    elif not _matches(start, next_page=prefix + 1) or not prefix:
+        return False
+
+    counts = Counter(received.values())
+    if any(not 1 <= page <= last for page in counts):
+        return False
+    count = 0
+    for page in range(1, last + 1):
+        if not (1 if total else 0) <= counts[page] <= query.limit:
+            return False
+        count += counts[page]
+        if page > prefix and not _matches(
+            steps[page - prefix],
+            geracao=generation,
+            pagina=page,
+            next_page=page + 1,
+            total=total,
+            pages=pages,
+            received=count,
+            status="extraida" if page >= pages else "incompleta",
+        ):
+            return False
+    return count == total if complete else count < total
+
+
 class PgHistory:
     def __init__(self, store, task):
         self.store, self.task = store, task
@@ -157,41 +247,103 @@ class PgHistory:
         # nunca pode avançar ou reiniciar este cursor durante a espera.
         return digest([query.key, str(self.task["id"])])
 
-    def _inherit(self, db, query):
-        """Só uma tarefa já encerrada antes do pedido pode fornecer uma base."""
-        prior = db.execute(
-            """SELECT t.id,t.estado,t.atualizada_em,t.parametros,
-                      c.resultado->>'geracao' AS geracao
-               FROM hub.checkpoints c JOIN hub.tarefas t
-                 ON t.segmento=c.segmento AND t.id=c.tarefa_id
-               WHERE c.segmento=%s AND c.etapa=0 AND t.tipo='historico'
-                 AND c.resultado->>'janela'=%s AND t.id<>%s
-               ORDER BY t.criada_em DESC,t.id DESC LIMIT 1""",
-            (self.segment, query.key, self.task["id"]),
+    def _previous(self, db, query, before):
+        # Localizar pela tarefa. Se sumir a etapa zero, não pular para uma
+        # geração ainda mais antiga como se fosse a última leitura da janela.
+        return db.execute(
+            """SELECT id,estado,criada_em,atualizada_em,parametros,resultado
+               FROM hub.tarefas
+               WHERE segmento=%s AND tipo='historico' AND criada_em<%s
+                 AND parametros @> %s
+               ORDER BY criada_em DESC,id DESC LIMIT 1""",
+            (
+                self.segment,
+                before,
+                Jsonb(dict(inicio=query.start, fim=query.end, limite=query.limit)),
+            ),
         ).fetchone()
-        if (
-            not prior
-            or prior["estado"] not in ("concluida", "parcial")
-            or prior["atualizada_em"] > self.task["criada_em"]
-            or prior["parametros"]["quantidade_sintetica"]
-            != self.task["parametros"]["quantidade_sintetica"]
-        ):
+
+    def _proven_chain(self, db, query, prior):
+        """Segue as bases até a primeira página lida, sem atravessar um reinício."""
+        before = self.task["criada_em"]
+        expected = inherited = None
+        while prior:
+            generation = digest([query.key, str(prior["id"])])
+            try:
+                prior_query = validate_parameters(
+                    self.segment, prior["parametros"], reference=prior["criada_em"]
+                )
+            except (HistoryError, TypeError):
+                return False
+            if (
+                not prior["criada_em"] <= prior["atualizada_em"] <= before
+                or prior["estado"] not in ("concluida", "parcial")
+                or prior_query != query
+                or prior["parametros"]["quantidade_sintetica"]
+                != self.task["parametros"]["quantidade_sintetica"]
+            ):
+                return False
+            state = db.execute(
+                """SELECT proxima_pagina AS next_page,total,paginas AS pages,estado AS status
+                   FROM hub.historico_janelas
+                   WHERE segmento=%s AND chave=%s AND inicio=%s AND fim=%s AND limite=%s""",
+                (self.segment, generation, query.start, query.end, query.limit),
+            ).fetchone()
+            if not state:
+                return False
+            received = {
+                r["pedido_id"]: r["pagina"]
+                for r in db.execute(
+                    """SELECT pedido_id,pagina FROM hub.historico_recebidos
+                       WHERE segmento=%s AND janela=%s AND pagina<>0""",
+                    (self.segment, generation),
+                )
+            }
+            state["received"] = len(received)
+            if expected is not None and (
+                not _matches(expected, **state, geracao_base=generation)
+                or received != inherited
+            ):
+                return False
+            steps = {
+                r["etapa"]: r["resultado"]
+                for r in db.execute(
+                    "SELECT etapa,resultado FROM hub.checkpoints WHERE segmento=%s AND tarefa_id=%s",
+                    (self.segment, prior["id"]),
+                )
+            }
+            if not _proven_pages(query, generation, prior, steps, state, received):
+                return False
+            expected = steps[0]
+            if expected["reiniciar"] or expected["geracao_base"] is None:
+                return True
+            inherited = {
+                key: page
+                for key, page in received.items()
+                if page < expected["next_page"]
+            }
+            before = prior["criada_em"]
+            prior = self._previous(db, query, before)
+        return False
+
+    def _inherit(self, db, query):
+        prior = self._previous(db, query, self.task["criada_em"])
+        if not prior:
             return
-        # A carga que esgotou seu orçamento pode ser continuada por nova chave.
-        # Copiar também os vínculos de página zero mantém pendências sem baixa.
-        previous = prior["geracao"]
-        if previous != digest([query.key, str(prior["id"])]):
-            # Sem prova da origem do cursor legado, consultar desde a página 1.
+        previous = digest([query.key, str(prior["id"])])
+        current = self.generation(query)
+        if not self._proven_chain(db, query, prior):
+            # A releitura não dá baixa em uma pendência sem resposta do ID.
+            # Janelas anteriores à separação por tarefa usavam a chave da consulta.
             db.execute(
                 """INSERT INTO hub.historico_recebidos(segmento,janela,pedido_id,pagina)
-                   SELECT r.segmento,%s,r.pedido_id,0 FROM hub.historico_recebidos r
+                   SELECT DISTINCT r.segmento,%s,r.pedido_id,0 FROM hub.historico_recebidos r
                    JOIN hub.historico_pendencias p USING (segmento,pedido_id)
-                   WHERE r.segmento=%s AND r.janela=%s""",
-                (self.generation(query), self.segment, query.key),
+                   WHERE r.segmento=%s AND r.janela IN (%s,%s)""",
+                (current, self.segment, previous, query.key),
             )
             return
         self.base_generation = previous
-        current = self.generation(query)
         db.execute(
             """UPDATE hub.historico_janelas j
                SET proxima_pagina=p.proxima_pagina,total=p.total,paginas=p.paginas,
@@ -207,10 +359,12 @@ class PgHistory:
             (current, self.segment, previous),
         )
 
-    def begin(self, query, restart=False):
+    def begin(self, query, restart=False, *, without_checkpoint=False):
         if query.segment != self.segment:
             raise HistoryError("SEGMENTO_DIVERGENTE")
         with self.store.connect() as db:
+            # Validar a cadeia e copiar os IDs na mesma visão dos dados.
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             self.store.fenced(db, self.task)
             inserted = db.execute(
                 """INSERT INTO hub.historico_janelas(segmento,chave,inicio,fim,limite) VALUES(%s,%s,%s,%s,%s)
@@ -225,7 +379,9 @@ class PgHistory:
             ).rowcount
             if inserted:
                 self._inherit(db, query)
-            if restart:
+            # Uma interrupção entre a cópia e a etapa zero pode deixar a
+            # geração sem origem comprovada. Conservar apenas as pendências.
+            if restart or (without_checkpoint and not inserted):
                 self._reset(db, query)
             return self.state(db, query)
 
@@ -510,7 +666,7 @@ def run_history(store, task, *, source=None, interrupt_after=None):
     generation = history.generation(query)
     if saved and saved[0].get("geracao") != generation:
         raise HistoryError("GERACAO_NAO_COMPROVADA_CRIAR_NOVA_TAREFA")
-    state = history.begin(query)
+    state = history.begin(query, without_checkpoint=not saved)
     # A primeira página substitui o cursor anterior no mesmo commit que os
     # pedidos, o LTV e o checkpoint. Falha na leitura conserva a última janela.
     if not saved:

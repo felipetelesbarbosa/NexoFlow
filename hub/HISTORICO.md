@@ -16,7 +16,9 @@ Com 205 registros/limite 100/orçamento duas páginas, a primeira tarefa termina
 
 Cada tarefa tem uma geração própria. Quando a leitura falha temporariamente e a reserva do segmento é liberada, outra tarefa da mesma janela pode executar com seu próprio cursor. A primeira conserva a geração e os recibos já confirmados. Na volta, o worker compara a sequência de páginas e o último recibo com o cursor dessa geração. Checkpoints antigos sem geração comprovada ficam preservados e exigem nova tarefa.
 
-Uma nova tarefa pode continuar a paginação de uma tarefa parcial encerrada antes da nova solicitação. A janela, o limite e a quantidade da fonte sintética precisam coincidir. A etapa zero identifica a geração de origem. A reconciliação de uma janela já extraída sem pendências pode dispensar nova consulta. O resultado informa `geracao` e `paginas_confirmadas` da tarefa, separando as páginas desta execução do total de pedidos da janela.
+Uma nova tarefa pode continuar a paginação de uma tarefa parcial encerrada antes da nova solicitação. A janela, o limite e a quantidade da fonte sintética precisam coincidir. A etapa zero identifica a geração de origem em `geracao_base`. A reconciliação de uma janela já extraída sem pendências pode dispensar nova consulta. O resultado informa `geracao` e `paginas_confirmadas` da tarefa, separando as páginas desta execução do total de pedidos da janela.
+
+Antes de copiar o cursor, o Hub confere a última tarefa da janela e cada geração que forneceu páginas, até a leitura da página 1. A conferência e a cópia usam a mesma transação PostgreSQL em `REPEATABLE READ`. A sequência dos recibos, os IDs por página, os totais, o cursor e o estado final precisam concordar com a janela e o resultado de cada tarefa. Se faltar prova, a nova tarefa lê desde a página 1 com `geracao_base` nula. A tarefa anterior conserva seus recibos. A página zero mantém os vínculos pendentes sem contá-los como recebimentos até que a fonte confirme os respectivos IDs.
 
 O modo incremental exige a faixa de hoje até D−20 em America/Belem, reconsulta janelas concluídas e retoma as incompletas. Datas arbitrárias são recusadas nesse modo.
 
@@ -34,7 +36,7 @@ Pedidos oficiais sem Weni integram LTV por `codCliente`. Não inventar contato, 
 
 Se a primeira leitura deixar o pedido pendente por falta de `codCliente`, uma releitura oficial válida no mesmo segmento pode preencher esse vínculo. O Hub grava `cliente_id`, documento JSON, revisão e LTV e baixa a pendência na mesma transação da página. A repetição da leitura mantém uma única venda. Uma mudança entre dois clientes identificados gera `CLIENTE_OFICIAL_CONFLITANTE` e preserva o vínculo anterior para revisão. A consulta à fonte ocorre antes da transação de gravação.
 
-No recibo, `pedidos_validos`, `clientes_oficiais`, `faturamento_centavos`, `avisos_frete` e `pendencias` correspondem aos IDs recebidos na janela, inclusive nas páginas já confirmadas em tentativas anteriores. O objeto `saldo_segmento` apresenta os mesmos indicadores acumulados no segmento. Uma janela sem pendências próprias pode concluir com pendências antigas ainda abertas. Uma janela vazia exibe zero nos indicadores da janela.
+No recibo, `pedidos_validos`, `clientes_oficiais`, `faturamento_centavos`, `avisos_frete` e `pendencias` correspondem aos IDs recebidos na janela, inclusive nas páginas já confirmadas em tentativas anteriores. O faturamento usa os valores reconciliados disponíveis ao apurar o resultado. Uma revisão durante a espera pode alterar o valor de um pedido já recebido. O objeto `saldo_segmento` apresenta os mesmos indicadores acumulados no segmento. Uma janela sem pendências próprias pode concluir com pendências antigas ainda abertas. Uma releitura vazia conserva os vínculos pendentes de leituras anteriores.
 
 ## Executar e verificar
 
