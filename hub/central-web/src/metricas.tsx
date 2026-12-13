@@ -52,6 +52,7 @@ type CoberturaDia = {
   data: string;
   situacao: string;
   pedidos_pendentes?: number;
+  vinculos_pendentes?: number;
   quantidade_desconhecida?: boolean;
 };
 
@@ -73,12 +74,20 @@ function feriadosMoveis(ano: number) {
   return [pascoa - 2 * umDia, pascoa + 60 * umDia];
 }
 
+function eventoDia(data: string) {
+  const date = new Date(data);
+  const ano = date.getUTCFullYear();
+  if (feriadosFixos.has(data.slice(5)) || (ano >= 2024 && data.endsWith("-11-20")) ||
+      feriadosMoveis(ano).includes(date.getTime())) return "Feriado";
+  return date.getUTCDay() === 0 ? "Domingo" : "";
+}
+
 type Faixa = "fechado" | "domingo" | "semVenda" | "pendente" | "corrente" | "futuro";
 const estilos: Record<Faixa, { nome: string; cor: string }> = {
   fechado: { nome: "Feriado · Delivery fechado", cor: "#da791d" },
-  domingo: { nome: "Domingo · Delivery fechado", cor: "#9670d3" },
+  domingo: { nome: "Domingo · Delivery fechado", cor: "#64748b" },
   semVenda: { nome: "Sem vendas", cor: "#428495" },
-  pendente: { nome: "Sem confirmação", cor: "#cf801d" },
+  pendente: { nome: "Sem confirmação", cor: "#a9543b" },
   corrente: { nome: "Dia em andamento", cor: "#5d819e" },
   futuro: { nome: "Data futura", cor: "#8995a4" },
 };
@@ -94,43 +103,122 @@ function serie(report: Vendas, indicador: Indicador) {
     const data = date.toISOString().slice(0, 10);
     const dia = dias.get(data);
     const leitura = cobertura.get(data);
-    const ano = date.getUTCFullYear();
+    const evento = eventoDia(data);
     const domingo = date.getUTCDay() === 0;
-    const feriado = !domingo && (feriadosFixos.has(data.slice(5)) ||
-      (ano >= 2024 && data.endsWith("-11-20")) || feriadosMoveis(ano).includes(instante));
+    const feriado = evento === "Feriado";
     const venda = dia && (dia.pedidos > 0 || (dia.faturamento_centavos != null && dia.faturamento_centavos !== 0));
     const semPendencia = !leitura?.quantidade_desconhecida && !leitura?.pedidos_pendentes;
     const zero = semPendencia && (leitura ? leitura.situacao === "completo" :
       dia?.pedidos === 0 && dia.faturamento_centavos === 0);
     let faixa: Faixa | undefined;
-    let detalhe = "";
+    const pendencia = leitura?.situacao === "sem_cobertura" ? "Sem cobertura" :
+      leitura?.pedidos_pendentes ? "Validação financeira pendente" :
+      leitura?.vinculos_pendentes ? "Vínculo em conferência" :
+      leitura?.quantidade_desconhecida ? "Leitura pendente" :
+      leitura?.situacao === "parcial" ? "Conciliação parcial" : "";
     if (!venda) {
       if (data > hoje) faixa = "futuro";
-      else if (domingo) faixa = "domingo";
+      else if (pendencia && !domingo) faixa = "pendente";
+      else if (domingo) faixa = feriado ? "fechado" : "domingo";
       else if (data === hoje) faixa = "corrente";
       else if (zero) faixa = feriado ? "fechado" : "semVenda";
       else faixa = "pendente";
-      if (faixa === "pendente" && feriado) detalhe = "Feriado";
     }
     const valor = dia?.[indicador];
     const total = faixa ? null : valor == null ? null : indicador === "pedidos" ? valor : valor / 100;
-    pontos.push({ data, total, faixa, detalhe });
+    pontos.push({ data, total, faixa, evento, pendencia });
   }
   return pontos;
 }
 
+type PontoDia = ReturnType<typeof serie>[number];
+
+function IconeDia({ feriado }: { feriado: boolean }) {
+  return <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+    {feriado ? <path d="M4 2h2v1c5-3 9 4 15 0v12c-6 4-10-3-15 0v7H4Z" /> :
+      <path d="M21 14A9.8 9.8 0 0 1 10 3a9.3 9.3 0 1 0 11 11Z" />}
+  </svg>;
+}
+
+function SeloDia({ ponto }: { ponto: PontoDia }) {
+  const { faixa, evento, pendencia } = ponto;
+  const estado = faixa === "domingo" || faixa === "fechado" ? "Fechado" :
+    faixa === "pendente" && pendencia ? pendencia : faixa ? estilos[faixa].nome : "Aberto";
+  const estilo = evento === "Feriado" ? "feriado" : evento ? "domingo" :
+    estado === "Aberto" ? "aberto" : "neutro";
+  return <><span className={"nf-dia-selo " + estilo}>
+    {evento && <IconeDia feriado={evento === "Feriado"} />}
+    <span>{evento ? evento + " · " : ""}{estado}</span>
+  </span>
+    {pendencia && pendencia !== estado && <small className="nf-aviso">{pendencia}</small>}
+  </>;
+}
+
+function CalendarioVendas({ report }: { report: Vendas }) {
+  const pontos = serie(report, "faturamento_centavos");
+  const meses = Array.from(new Set(pontos.map(p => p.data.slice(0, 7))));
+  const [selecionado, selecionar] = useState("");
+  const mes = meses.includes(selecionado) ? selecionado : meses[0];
+  const pos = meses.indexOf(mes);
+  const linhas = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (linhas.current) linhas.current.scrollTop = 0; }, [mes, report]);
+  if (!mes) return null;
+  const primeiro = new Date(mes + "-01T00:00:00Z");
+  const titulo = primeiro.toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" });
+  const dias = new Date(Date.UTC(primeiro.getUTCFullYear(), primeiro.getUTCMonth() + 1, 0)).getUTCDate();
+  const porData = new Map(pontos.map(p => [p.data, p]));
+  const semana = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+  return <div className="nf-dias" aria-label="Calendário do Delivery" role="group">
+    <section className="panel metricas-section nf-vendas">
+      <h2>Vendas por dia</h2>
+      <div className="nf-lista-dias" ref={linhas} tabIndex={0} role="region" aria-label={"Vendas de " + titulo}>
+        <table>
+          <thead><tr><th>Data</th><th>Delivery</th><th>Faturamento</th></tr></thead>
+          <tbody>{pontos.map(p => <tr key={p.data} className={p.data.startsWith(mes) ? "" : "nf-outro-mes"}>
+            <th scope="row"><time dateTime={p.data} title={dataBr(p.data)}>{dataBr(p.data).slice(0,5)}</time></th>
+            <td><SeloDia ponto={p} /></td>
+            <td>{p.total != null ? dinheiro(Math.round(p.total * 100)) : p.faixa === "semVenda" ? dinheiro(0) : "—"}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </section>
+    <section className="panel metricas-section nf-mes">
+      <div className="nf-mes-topo">
+        <button type="button" aria-label="Mês anterior" disabled={pos === 0} onClick={() => selecionar(meses[pos-1])}>‹</button>
+        <h2 aria-live="polite">{titulo}</h2>
+        <button type="button" aria-label="Próximo mês" disabled={pos === meses.length-1} onClick={() => selecionar(meses[pos+1])}>›</button>
+      </div>
+      <div className="nf-semana">{semana.map(dia => <strong key={dia}>{dia}</strong>)}</div>
+      <div className="nf-grade">
+        {Array.from({ length: dias }, (_, i) => {
+          const chave = mes + "-" + String(i + 1).padStart(2, "0");
+          const p = porData.get(chave);
+          const evento = eventoDia(chave);
+          const descricao = [dataBr(chave), evento, !p ? "Fora do período" :
+            p.faixa ? estilos[p.faixa].nome.split(" · ").pop() : "Aberto", p?.pendencia].filter(Boolean).join(" · ");
+          return <span key={chave} style={i === 0 ? { gridColumnStart: primeiro.getUTCDay()+1 } : undefined}
+            className={(evento === "Feriado" ? "feriado" : evento ? "domingo" : "") + (p ? "" : " nf-fora")}
+            aria-label={descricao} title={descricao}>{i+1}</span>;
+        })}
+      </div>
+      <div className="nf-chave"><span className="domingo"><IconeDia feriado={false} /> Domingo</span>
+        <span className="feriado"><IconeDia feriado /> Feriado</span></div>
+    </section>
+  </div>;
+}
+
 function CalendarioGrafico({ pontos }: { pontos: ReturnType<typeof serie> }) {
-  const marcados = pontos.filter(ponto => ponto.faixa);
+  const marcados = pontos.filter(ponto => ponto.faixa || ponto.evento);
   if (!marcados.length) return null;
   const grupos = new Map<string, { cor: string; datas: string[] }>();
-  for (const { data, faixa, detalhe } of marcados) {
-    if (!faixa) continue;
-    const { nome, cor } = estilos[faixa];
-    const titulo = detalhe ? nome + " · " + detalhe : nome;
+  for (const { data, faixa, evento } of marcados) {
+    const { nome, cor } = estilos[faixa || (evento === "Feriado" ? "fechado" : "domingo")];
+    const titulo = !faixa ? evento + " · Com vendas" :
+      evento && faixa !== "fechado" && faixa !== "domingo" ? evento + " · " + nome : nome;
     if (!grupos.has(titulo)) grupos.set(titulo, { cor, datas: [] });
     grupos.get(titulo)?.datas.push(dataBr(data).slice(0, 5));
   }
-  return <div aria-label="Calendário do Delivery" role="group"
+  return <div aria-label="Datas do gráfico" role="group"
     style={{ display: "grid", gap: 6, paddingTop: 10, fontSize: 12, lineHeight: 1.45 }}>
     {Array.from(grupos, ([nome, { cor, datas }]) => (
       <div key={nome} style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
@@ -171,7 +259,7 @@ function GraficoVendas({ report, indicador }: { report: Vendas; indicador: Indic
       const ink = printing ? "#344253" : vars.getPropertyValue("--muted").trim();
       const grid = printing ? "#cbd4df" : vars.getPropertyValue("--chart-grid").trim();
       const accent = printing ? "#0051fa" : vars.getPropertyValue("--accent").trim();
-      const left = 50, right = width - 15, top = 16, bottom = height - 30;
+      const left = 50, right = width - 28, top = 16, bottom = height - 48;
       const min = Math.min(0, ...valores);
       const max = Math.max(1, ...valores);
       const isolados = new Set(grupos.filter(grupo => grupo.length === 1).map(grupo => grupo[0].index));
@@ -200,47 +288,36 @@ function GraficoVendas({ report, indicador }: { report: Vendas; indicador: Indic
       // O valor isolado ocupa a largura do próprio dia, sem avançar sobre a faixa vizinha.
       const inicioLinha = (i: number) => isolados.has(i) ? Math.max(left, x(i) - intervalo / 2) : x(i);
       const fimLinha = (i: number) => isolados.has(i) ? Math.min(right, x(i) + intervalo / 2) : x(i);
-      pontos.forEach(({ faixa, data }, index) => {
-        if (!faixa) return;
-        // Faixas vizinhas dividem o intervalo. Junto à venda, deixe só uma margem curta.
-        const margem = Math.min(4, intervalo * 0.1);
-        const inicio = index === 0 ? left : pontos[index - 1].faixa
-          ? x(index) - intervalo / 2 : fimLinha(index - 1) + margem;
-        const fim = index === pontos.length - 1 ? right : pontos[index + 1].faixa
-          ? x(index) + intervalo / 2 : inicioLinha(index + 1) - margem;
-        const cor = grafite && faixa === "domingo" ? "#be99ff" :
-          grafite && (faixa === "fechado" || faixa === "pendente") ? "#ffab55" : estilos[faixa].cor;
+      const todos = intervalo >= 44;
+      const markers = todos ? pontos.map((_, i) => i) :
+        [...new Set([0, Math.floor((pontos.length - 1) / 2), pontos.length - 1])];
+      markers.forEach((index, i) => {
+        if (!todos && width < 350 && i > 0 && i < markers.length - 1) return;
+        ctx.textAlign = "center";
+        ctx.fillStyle = ink;
+        ctx.fillText(dataBr(pontos[index].data).slice(0, 5), Math.max(20, Math.min(width - 20, x(index))), bottom + 17);
+      });
+      pontos.forEach(({ evento, faixa }, index) => {
+        if (!evento && !faixa) return;
+        const domingo = evento === "Domingo";
+        const cor = domingo ? (grafite ? "#cad5e5" : "#43546c") :
+          evento ? (grafite ? "#ffcc74" : "#894509") : faixa ? estilos[faixa].cor : ink;
+        const largura = Math.min(96, Math.max(1, intervalo - 3));
+        const centro = Math.max(largura / 2, Math.min(width - largura / 2, x(index)));
+        const legenda = largura >= 67 ? evento : largura >= 29 ? evento.slice(0,3) : "";
         ctx.save();
         ctx.fillStyle = cor;
-        ctx.globalAlpha = grafite ? 0.19 : 0.13;
-        ctx.fillRect(inicio, top, fim - inicio, bottom - top);
-        ctx.globalAlpha = 0.9;
-        ctx.fillRect(inicio, bottom - 4, fim - inicio, 4);
+        ctx.globalAlpha = legenda ? .14 : .9;
         ctx.beginPath();
-        ctx.rect(inicio, top, fim - inicio, bottom - top);
-        ctx.clip();
-        ctx.strokeStyle = cor;
-        ctx.globalAlpha = grafite ? 0.22 : 0.16;
-        for (let pos = inicio - (bottom - top); pos < fim; pos += 10) {
-          ctx.beginPath();
-          ctx.moveTo(pos, bottom);
-          ctx.lineTo(pos + bottom - top, top);
-          ctx.stroke();
-        }
-        if (fim - inicio >= 44) {
+        ctx.roundRect(centro - largura / 2, bottom + 23, largura, legenda ? 20 : 4, 5);
+        ctx.fill();
+        if (legenda) {
           ctx.globalAlpha = 1;
-          ctx.fillStyle = ink;
-          ctx.textAlign = "center";
           ctx.font = "600 11px Inter, sans-serif";
-          ctx.fillText(dataBr(data).slice(0, 5), (inicio + fim) / 2, top + 19);
+          ctx.textAlign = "center";
+          ctx.fillText(legenda, centro, bottom + 37);
         }
         ctx.restore();
-      });
-      const markers = [...new Set([0, Math.floor((pontos.length - 1) / 2), pontos.length - 1])];
-      markers.forEach((index, i) => {
-        if (pontos.length > 1 && width < 350 && i !== 0 && i !== markers.length - 1) return;
-        ctx.textAlign = pontos.length === 1 ? "center" : i === 0 ? "left" : i === markers.length - 1 ? "right" : "center";
-        ctx.fillText(dataBr(pontos[index].data).slice(0, 5), x(index), height - 9);
       });
       for (const grupo of grupos) {
         ctx.fillStyle = accent;
@@ -255,12 +332,13 @@ function GraficoVendas({ report, indicador }: { report: Vendas; indicador: Indic
         ctx.lineWidth = 2.2;
         ctx.lineJoin = "round";
         ctx.stroke();
-        ctx.lineTo(fim, y(0));
-        ctx.lineTo(inicio, y(0));
-        ctx.closePath();
-        ctx.globalAlpha = 0.10;
-        ctx.fill();
-        ctx.globalAlpha = 1;
+        if (intervalo > 15 && grupo.length > 1) {
+          for (const ponto of grupo) {
+            ctx.beginPath();
+            ctx.arc(x(ponto.index), y(ponto.total), 3.4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
       }
     }
     const resize = new ResizeObserver(draw);
@@ -405,8 +483,6 @@ export function Metricas() {
                 </div>
                 <p className="metricas-unit">
                   {indicador === "pedidos" ? "Pedidos válidos" : "Faturamento em reais"}
-                  {vendas.dias.length < 1 + (Date.parse(vendas.fim) - Date.parse(vendas.inicio)) / umDia
-                    && " · Dias sem registro ficam sem ponto e recebem uma faixa"}
                 </p>
                 <GraficoVendas report={vendas} indicador={indicador} />
               </section>
@@ -428,9 +504,10 @@ export function Metricas() {
                 </dl>
               </section>
             </div>
+          <CalendarioVendas report={vendas} />
           {vendas.dias.length > 0 && (
             <section className="panel metricas-section metricas-detail" aria-labelledby="metricas-dias">
-              <h2 id="metricas-dias">Vendas por dia</h2>
+              <h2 id="metricas-dias">Detalhamento financeiro diário</h2>
               <div className="metricas-table-wrap" tabIndex={0} role="region" aria-labelledby="metricas-dias">
                 <table className="metricas-table">
                   <thead><tr><th scope="col">Data</th><th scope="col">Pedidos</th><th scope="col">Produtos</th>

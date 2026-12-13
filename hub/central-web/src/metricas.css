@@ -217,3 +217,52 @@
   .metricas-detail h2 { break-after: avoid; }
   .metricas-table thead { display: table-header-group; }
 }
+
+.nf-dias {display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:var(--item-space,16px);min-width:0;container-type:inline-size}
+.nf-dias > section {min-width:0}
+.nf-dias .domingo {color:#37495f;background:#e7edf4}
+.nf-dias .feriado {color:#864407;background:#ffebc5}
+.nf-dias .aberto {color:#09623f;background:#d7f5e6}
+.nf-dias .neutro {color:var(--muted);background:var(--thead)}
+[data-tema=grafite] .nf-dias .domingo {color:#e1ebf8;background:#354257}
+[data-tema=grafite] .nf-dias .feriado {color:#ffdc98;background:#594025}
+[data-tema=grafite] .nf-dias .aberto {color:#9dedc9;background:#163e32}
+.nf-lista-dias {margin-top:12px;max-height:272px;overflow:auto;scrollbar-width:thin}
+.nf-lista-dias table {width:100%;border-spacing:0;font-size:14px;text-align:left;font-variant-numeric:tabular-nums}
+.nf-lista-dias :is(td,th) {padding:8px 6px;border-bottom:1px solid var(--line);font-weight:500}
+.nf-lista-dias thead th {position:sticky;top:0;background:var(--thead,#eef2f8);font-weight:650}
+.nf-lista-dias tr>:last-child {text-align:right;white-space:nowrap}
+.nf-lista-dias .nf-outro-mes {display:none}
+.nf-dia-selo,.nf-chave span {display:inline-flex;align-items:center;gap:5px;border-radius:6px;padding:4px 8px;font-weight:600;font-size:13px;line-height:1.3}
+.nf-dia-selo svg {flex:none}
+.nf-mes-topo,.nf-chave {display:flex;align-items:center;justify-content:space-between;gap:6px}
+.nf-mes-topo h2::first-letter {text-transform:uppercase}
+.nf-mes-topo button {width:32px;height:32px;display:grid;place-items:center;border:0;background:transparent;color:inherit;font-size:25px;line-height:1;border-radius:6px;cursor:pointer;padding:0}
+.nf-mes-topo button:disabled {opacity:.3;cursor:default}
+.nf-mes-topo button:enabled:hover {background:var(--thead)}
+.nf-semana,.nf-grade {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));justify-items:center;align-items:center;font-size:14px;row-gap:4px}
+.nf-semana {background:var(--thead);border-radius:6px;padding:7px 0;font-size:12px;margin:12px 0 7px}
+.nf-grade span {display:grid;place-items:center;border-radius:50%;width:30px;height:30px;position:relative;font-weight:550}
+.nf-grade .feriado::after {content:"";position:absolute;bottom:2px;width:4px;height:4px;border-radius:50%;background:currentColor}
+.nf-fora {opacity:.53}
+.nf-chave {border-top:1px solid var(--line);margin-top:12px;padding-top:12px;justify-content:center;gap:12px}
+@container (max-width: 755px) {.nf-dias > section {grid-column:1/-1}}
+@media(max-width:900px){.nf-dias {grid-template-columns:minmax(0,1fr)}}
+@container (max-width: 490px){
+  .nf-lista-dias table,.nf-dia-selo {font-size:12px}
+  .nf-lista-dias :is(td,th),.nf-dia-selo {padding:6px 3px}
+  .nf-dia-selo {gap:3px}
+  .nf-dia-selo svg {display:none}
+  .nf-semana {font-size:11px}
+  .nf-mes-topo h2 {font-size:16px}
+}
+@media print {
+  .nf-dias {display:block;print-color-adjust:exact}
+  .nf-lista-dias {overflow:visible;max-height:none}
+  .nf-lista-dias .nf-outro-mes {display:table-row}
+  .nf-lista-dias thead th {position:static}
+  .nf-mes {break-inside:avoid}
+  .nf-mes-topo button {visibility:hidden}
+  .nf-dias tr {break-inside:avoid}
+}
+.nf-aviso {display:block;font-size:11px;color:var(--muted);margin-top:3px;line-height:1.3;overflow-wrap:anywhere}
