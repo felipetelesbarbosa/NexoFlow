@@ -1764,3 +1764,58 @@ def test_analytics_autoabort_checks_state_under_lock_and_preserves_receipts(stor
     assert attempt(rev).status_code == 409
     assert store.finish(rev, manifest, complete=True)["state"] == "READY"
     assert attempt(rev).status_code == 409
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+def test_noturno_vincula_primeira_abertura_e_nao_expoe_evidencia(store, segment):
+    from uuid import NAMESPACE_URL, uuid5
+
+    from ds_backend.client import nightly_revision
+    from ds_backend.runtime import nightly_evidence
+
+    publisher = Store(store.dsn, "homologacao", segment)
+    # UUIDv5 dos ensaios do Hub e o UUIDv4 avulso mantêm o contrato.
+    hub = str(uuid5(NAMESPACE_URL, "hub-sintetico"))
+    publisher.begin(hub, "teste", {"etapa": "analytics"})
+    finish(publisher, hub)
+    manual = str(uuid4())
+    publisher.begin(manual, "analytics", {})
+    finish(publisher, manual)
+    purpose = "analytics"
+    token = "20261213T120000Z_01234567/publicacao_6.json"
+    evidence = nightly_evidence(token, purpose, publisher.target)
+    revision = nightly_revision(evidence)
+    context = evidence["noturno"]
+    for wrong_id, wrong_purpose, wrong_evidence in (
+        (revision, "weni", evidence),
+        (revision, purpose, {}),
+        (
+            revision,
+            purpose,
+            {"noturno": dict(context, run_id="20261213T120001Z_01234567")},
+        ),
+        (str(uuid4()), purpose, evidence),
+    ):
+        with pytest.raises(StorageError, match="DS_REVISAO_NOTURNO_DIVERGENTE"):
+            publisher.begin(wrong_id, wrong_purpose, wrong_evidence)
+    for change in (
+        {"target": "outro"},
+        {"step": 6.0},
+        {"step": True},
+        {"step": 0},
+        {"purpose": "weni"},
+        {"extra": 1},
+    ):
+        invalid = {"noturno": dict(context, **change)}
+        with pytest.raises(StorageError, match="DS_REVISAO_NOTURNO_DIVERGENTE"):
+            publisher.begin(nightly_revision(invalid), purpose, invalid)
+    assert publisher.info()["pending"] == []
+    opening = publisher.begin(revision, purpose, evidence)
+    assert publisher.begin(revision, purpose, evidence) == opening
+    manifest = dict(schema_hash=SCHEMA_HASH, batches={}, complete_sources=True)
+    publisher.seal(revision, manifest)
+    receipt = publisher.finish(revision, manifest, complete=True)
+    status = publisher.inspect(revision)
+    assert status["receipt"] == receipt
+    assert status["purpose"] == purpose and status["evidence_hash"] == digest(evidence)
+    assert context["run_id"] not in str(status)

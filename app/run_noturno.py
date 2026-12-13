@@ -25,8 +25,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _verify_publication(client, publication: Path, version: int, purpose: str) -> None:
-    from ds_backend.client import nightly_revision
-    from ds_backend.contract import SCHEMA_HASH, StorageError, digest, identifier
+    from ds_backend.contract import (
+        SCHEMA_HASH,
+        StorageError,
+        digest,
+        identifier,
+        nightly_revision,
+    )
     from publication_receipt import ready_receipt_matches
 
     try:
@@ -43,9 +48,14 @@ def _verify_publication(client, publication: Path, version: int, purpose: str) -
     expected = nightly_evidence(
         f"{publication.parent.name}/{publication.name}", purpose, client.expected_target
     )
-    if proof.get("evidence") != expected or revision != nightly_revision(expected):
+    expected_hash = digest(expected)
+    if digest(proof.get("evidence")) != expected_hash or revision != nightly_revision(expected):
         raise StorageError("DS_REVISAO_NOTURNO_DIVERGENTE")
     status = client.call("/v1/revisoes/" + revision)
+    if "purpose" not in status or "evidence_hash" not in status:
+        raise StorageError("DS_COMPROVANTE_NOTURNO_AUSENTE")
+    if status["purpose"] != purpose or status["evidence_hash"] != expected_hash:
+        raise StorageError("DS_REVISAO_NOTURNO_DIVERGENTE")
     manifest = status.get("sealed_manifest")
     if (
         status.get("revision") != revision
@@ -69,6 +79,22 @@ def _verify_publication(client, publication: Path, version: int, purpose: str) -
         raise StorageError("DS_RECIBO_DIVERGENTE")
 
 
+def _pending(info):
+    from ds_backend.contract import StorageError
+
+    pending = info.get("pending") if isinstance(info, dict) else None
+    if not isinstance(pending, list) or not all(
+        isinstance(row, dict)
+        and isinstance(row.get("id"), str) and row["id"]
+        and isinstance(row.get("purpose"), str) and row["purpose"]
+        for row in pending
+    ):
+        raise StorageError("DS_RESPOSTA_NAO_CONFIRMADA_RETOMAR")
+    if not pending and (type(info.get("version")) is not int or info["version"] < 1):
+        raise StorageError("DS_RESPOSTA_NAO_CONFIRMADA_RETOMAR")
+    return [{"id": row["id"], "purpose": row["purpose"]} for row in pending]
+
+
 def pending_publications(publication: Path | None = None, *, purpose: str = ""):
     from ds_backend.client import Client
     from ds_backend.contract import StorageError
@@ -76,22 +102,17 @@ def pending_publications(publication: Path | None = None, *, purpose: str = ""):
 
     client = Client.from_settings(load_private_settings())
     try:
-        pending = client.info.get("pending")
-        if not isinstance(pending, list) or not all(
-            isinstance(row, dict)
-            and isinstance(row.get("id"), str) and row["id"]
-            and isinstance(row.get("purpose"), str) and row["purpose"]
-            for row in pending
-        ):
-            raise StorageError("DS_RESPOSTA_NAO_CONFIRMADA_RETOMAR")
-        if pending:
-            return [{"id": row["id"], "purpose": row["purpose"]} for row in pending]
-        version = client.info.get("version")
-        if type(version) is not int or version < 1:
-            raise StorageError("DS_RESPOSTA_NAO_CONFIRMADA_RETOMAR")
-        if publication is not None:
-            _verify_publication(client, publication, version, purpose)
-        return []
+        pending = _pending(client.info)
+        if pending or publication is None:
+            return pending
+        version = client.info["version"]
+        _verify_publication(client, publication, version, purpose)
+        # Uma READY antiga permanece consultável após a troca da versão ativa.
+        current = client.verify()
+        pending = _pending(current)
+        if not pending and current["version"] != version:
+            raise StorageError("DS_VERSAO_ALTERADA_DURANTE_LEITURA")
+        return pending
     finally:
         client.close()
 

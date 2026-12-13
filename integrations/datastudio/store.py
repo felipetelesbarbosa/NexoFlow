@@ -23,6 +23,7 @@ from ds_backend.contract import (
     record_key,
     table_contract,
     target,
+    validate_nightly_revision,
 )
 
 # A ancestralidade evita ressuscitar uma revisão revertida ao publicar a seguinte.
@@ -105,7 +106,8 @@ class Store:
             yield conn
 
     def info(self):
-        with self.connect() as conn:
+        # A versão ativa e as pendências devem pertencer ao mesmo corte.
+        with self.connect(readonly=True) as conn:
             active = self.active(conn)
             pending = conn.execute(
                 "SELECT id,finalidade FROM controle.nf_execucoes WHERE segmento=%s AND estado='WRITING'",
@@ -173,6 +175,7 @@ class Store:
             "recompra",
         ) or not isinstance(evidence, dict):
             raise StorageError("DS_ESCOPO_INVALIDO")
+        validate_nightly_revision(revision, purpose, evidence, self.target)
         with self.connect() as conn:
             base = self.active(conn, lock=True)
             if expected_base is not None and base != expected_base:
@@ -398,7 +401,7 @@ class Store:
 
     def status(self, conn, revision):
         row = self.revision(conn, revision)
-        return dict(
+        result = dict(
             revision=str(row["id"]),
             version=row["versao"],
             base=row["base"],
@@ -406,6 +409,12 @@ class Store:
             receipt=row["recibo"],
             sealed_manifest=row["intencao"],
         )
+        if "noturno" in row["evidencia"]:
+            # A confirmação precisa da origem gravada, sem expor o documento.
+            result.update(
+                purpose=row["finalidade"], evidence_hash=digest(row["evidencia"])
+            )
+        return result
 
     def inspect(self, revision):
         with self.connect() as conn:

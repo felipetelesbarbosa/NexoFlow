@@ -11,7 +11,7 @@ import recompra
 import run_recompra
 import run_update_weni
 from ds_backend import runtime, states
-from ds_backend.contract import StorageError
+from ds_backend.contract import StorageError, digest
 from tests.datastudio.test_adapter import MemoryClient
 from weni_update import UpdateStats
 
@@ -217,7 +217,12 @@ def nightly_client(client):
     def transport(path, data=None):
         if path == "/v1/revisoes":
             revision = data["revision"]
-            revisions[revision] = dict(revision=revision, state="WRITING")
+            revisions[revision] = dict(
+                revision=revision,
+                state="WRITING",
+                purpose=data["purpose"],
+                evidence_hash=digest(data["evidence"]),
+            )
             return revisions[revision]
         if path.startswith("/v1/revisoes/"):
             return revisions[path.split("/")[-1]]
@@ -233,18 +238,31 @@ def nightly_client(client):
 
     client.begin = Mock(side_effect=lambda *args: runtime.Client.begin(client, *args))
     client.call.side_effect = transport
+    client.verify = Mock(side_effect=lambda: client.info.copy())
     return client
 
 
-@pytest.mark.parametrize("stage", [5, 6, 10, 11])
+@pytest.mark.parametrize(
+    "stage,lost", [(5, False), (6, False), (6, True), (10, False), (11, False)]
+)
 def test_noturno_reconfere_recibo_parcial_da_propria_etapa(
-    nightly_client, tmp_path, monkeypatch, stage
+    nightly_client, tmp_path, monkeypatch, stage, lost
 ):
     import run_noturno
 
     client = nightly_client
     calls = []
     receipt = {}
+    if lost:
+        respond = client.call.side_effect
+
+        def lose_confirmation(path, data=None):
+            response = respond(path, data)
+            if path == "/v1/confirmar":
+                raise StorageError("DS_RESPOSTA_NAO_CONFIRMADA_RETOMAR")
+            return response
+
+        client.call.side_effect = lose_confirmation
 
     def runner(arguments, **kwargs):
         calls.append(arguments)
@@ -291,7 +309,10 @@ def test_noturno_reconfere_recibo_parcial_da_propria_etapa(
 
     assert run_noturno.execute(tmp_path, runner=runner) == 3
     assert len(calls) == 11
-    client.call.assert_called_with("/v1/revisoes/" + receipt["revision"])
+    paths = [call.args[0] for call in client.call.call_args_list]
+    assert paths.count("/v1/confirmar") == 1
+    assert paths.count("/v1/revisoes/" + receipt["revision"]) == 1 + int(lost)
+    client.verify.assert_called_once_with()
     report = json.loads(
         next(tmp_path.rglob("resultado.json")).read_text(encoding="utf-8")
     )
@@ -405,3 +426,75 @@ def test_noturno_bloqueia_prova_anterior_ou_manifesto_alterado(
     assert client.begin.call_count == 1
     paths = [call.args[0] for call in client.call.call_args_list]
     assert paths.count("/v1/revisoes") == paths.count("/v1/confirmar") == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["finalidade", "origem", "legado", "versao", "pendencia", "etapa_decimal"]
+)
+def test_noturno_rejeita_origem_errada_ou_destino_alterado(
+    nightly_client, tmp_path, monkeypatch, case
+):
+    import run_noturno
+
+    client = nightly_client
+    calls = []
+
+    def runner(arguments, **kwargs):
+        calls.append(arguments)
+        if len(calls) != 6:
+            return 0
+        path = kwargs["publication"]
+        monkeypatch.setenv(
+            runtime.NIGHTLY_PUBLICATION, f"{path.parent.name}/{path.name}"
+        )
+        store = runtime.open_store(project_paths.load_private_settings(), None)
+        try:
+            runtime.complete(store)
+            status = client.call("/v1/revisoes/" + store.revision)
+            if case == "finalidade":
+                status["purpose"] = "weni"
+            if case == "origem":
+                status["evidence_hash"] = digest({"noturno": {"run_id": "outra"}})
+            if case == "legado":
+                status.pop("evidence_hash")
+                status.pop("purpose")
+            if case == "etapa_decimal":
+                proof = json.loads(path.read_text(encoding="utf-8"))
+                proof["evidence"]["noturno"]["step"] = 6.0
+                path.write_text(json.dumps(proof), encoding="utf-8")
+            if case in ("versao", "pendencia"):
+
+                def mudou(_):
+                    client.info = (
+                        dict(version=status["version"] + 1, pending=[])
+                        if case == "versao"
+                        else dict(
+                            version=status["version"],
+                            pending=[dict(id="outra", purpose="weni")],
+                        )
+                    )
+                    return status
+
+                client.call.side_effect = mudou
+        finally:
+            store.close()
+        return 3
+
+    assert run_noturno.execute(tmp_path, runner=runner) == 1
+    assert len(calls) == 6
+    report = json.loads(
+        next(tmp_path.rglob("resultado.json")).read_text(encoding="utf-8")
+    )
+    record = report["etapas"][-1]
+    assert not report["fluxo_completo"] and record["codigo"] == 3
+    assert record["verificacao_publicacao"] == {
+        "legado": "DS_COMPROVANTE_NOTURNO_AUSENTE",
+        "versao": "DS_VERSAO_ALTERADA_DURANTE_LEITURA",
+        "pendencia": "DS_REVISAO_PENDENTE_RETOMAR",
+    }.get(case, "DS_REVISAO_NOTURNO_DIVERGENTE")
+    if case == "pendencia":
+        assert record["revisoes_pendentes"] == [dict(id="outra", purpose="weni")]
+    assert client.begin.call_count == 1
+    assert [call.args[0] for call in client.call.call_args_list].count(
+        "/v1/confirmar"
+    ) == 1
