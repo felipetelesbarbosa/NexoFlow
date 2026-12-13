@@ -60,6 +60,7 @@ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $sql$
 BEGIN
     IF inicio IS NULL OR fim IS NULL OR fim - inicio NOT BETWEEN 0 AND 365
        OR identificador IS NULL OR identificador !~ '^[0-9]{1,25}$'
+       OR identificador !~ '[1-9]'
        OR tipo IS NULL OR tipo NOT IN ('campanha','grupo','anuncio')
        OR to_regprocedure('farma.ds_atribuicao_linhas_v2(date,date)') IS NULL THEN
         RETURN;
@@ -80,7 +81,12 @@ BEGIN
     ), alvos AS (
         -- Uma campanha/conjunto divergente não autoriza repetir a mesma venda.
         SELECT conta,ad,moeda,fuso,politica,max(nome) AS nome,
-               CASE WHEN count(DISTINCT codigo)=1 AND bool_and(coalesce(codigo ~ '^[0-9]{1,25}$',false))
+               -- Sem anúncio identificável, a linha impede cobertura integral
+               -- mesmo em pesquisas por grupo ou campanha. Mantenha as vendas
+               -- dos outros anúncios sem expor o vínculo inválido.
+               CASE WHEN ad ~ '^[0-9]{1,25}$' AND ad ~ '[1-9]'
+                    AND count(DISTINCT codigo)=1
+                    AND bool_and(coalesce(codigo ~ '^[0-9]{1,25}$' AND codigo ~ '[1-9]',false))
                     THEN min(codigo) END AS codigo
         FROM catalogo GROUP BY 1,2,3,4,5
     ), base AS MATERIALIZED (

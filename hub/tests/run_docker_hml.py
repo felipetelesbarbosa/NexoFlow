@@ -242,6 +242,7 @@ def main():
                         "hub/tests/test_meta_ready.py",
                         "hub/tests/test_meta_commercial_replay.py",
                         "hub/tests/test_history.py",
+                        "hub/tests/test_ad_catalog.py",
                         *(["hub/tests/test_central.py", "hub/tests/test_metricas.py"] if args.central else []),
                         "-q",
                     ],
