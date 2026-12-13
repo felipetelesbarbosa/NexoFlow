@@ -181,12 +181,15 @@ class NativeSyncTests(unittest.TestCase):
                     event, event_id="ctwa-2", contact_uuid="2", contact_urn="whatsapp:2"
                 ),
             ]
+            # O auxiliar de atribuição traz só a identidade e a emissão.
+            # A transformação financeira também exige o valor do pedido.
+            sale = dict(order("10", "77", "1", at(11)), valor_total_compra="19.50")
             result = sync_native_meta(
                 store,
                 settings,
                 "FARMA",
                 contacts,
-                [order("10", "77", "1", at(11))],
+                [sale],
                 [],
                 now=NOW,
                 apply=True,
@@ -200,7 +203,7 @@ class NativeSyncTests(unittest.TestCase):
                 settings,
                 "FARMA",
                 contacts,
-                [order("10", "77", "1", at(11))],
+                [sale],
                 [],
                 now=NOW + timedelta(minutes=1),
                 apply=True,
@@ -222,7 +225,7 @@ class NativeSyncTests(unittest.TestCase):
                 settings,
                 "FARMA",
                 contacts,
-                [order("10", "77", "1", at(11))],
+                [sale],
                 [],
                 now=NOW,
                 apply=True,
@@ -242,6 +245,10 @@ class NativeSyncTests(unittest.TestCase):
         ]
         self.assertEqual(len(snapshots), 1)
         self.assertEqual([row["vinculo"] for row in snapshots[0]["pedidos"]], ["direto"])
+        self.assertEqual(
+            [row["receita_confirmada"] for row in store.tables["BI_Meta_Conversoes"]],
+            ["19.50"],
+        )
         diagnostic = result["atribuicao_comercial_weni"]
         self.assertEqual(diagnostic["xlsx_opcional"], "ausente")
         self.assertEqual(diagnostic["origem_evidencia"], "WENI_FLOWS_V2")

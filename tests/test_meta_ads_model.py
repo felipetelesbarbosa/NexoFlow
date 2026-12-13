@@ -223,6 +223,13 @@ class NativeMetaModelTests(unittest.TestCase):
                 self.build(orders=[{**self.order, **change}])["BI_Meta_Conversoes"], []
             )
 
+    def test_freight_without_product_amount_never_becomes_ad_revenue(self):
+        for amount in (None, "", "ilegível"):
+            with self.subTest(amount=amount), self.assertRaisesRegex(
+                ValueError, "valor_total_compra"
+            ):
+                self.build(orders=[dict(self.order, valor_total_compra=amount, farmalider_frete="5.00")])
+
     def test_same_order_and_same_event_count_once(self):
         r = self.build(
             orders=[self.order, self.order], evidence=[self.event, self.event]
