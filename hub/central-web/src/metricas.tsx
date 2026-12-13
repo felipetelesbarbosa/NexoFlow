@@ -31,12 +31,21 @@ const percentual = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFra
 const dinheiro = (centavos: number) => reais.format(centavos / 100);
 const dataBr = (data: string) => data.split("-").reverse().join("/");
 const umDia = 86400000;
+const emissaoFutura = "Há pedidos com data de emissão futura em Belém. Confira a origem antes de consolidar as vendas.";
+
+function movimentoFuturo(dias: Dia[]) {
+  const hoje = dataLocal(new Date());
+  return dias.some(dia => dia.data > hoje && dia.pedidos > 0);
+}
+
+function dataValida(dia: string) {
+  return typeof dia === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dia) && !dia.startsWith("0000-") &&
+    Number.isFinite(Date.parse(dia)) && new Date(dia).toISOString().startsWith(dia);
+}
 
 // A rota de referência continua restrita à Farma. O componente de apresentação
 // recebe os dados já autorizados e normalizados do leitor de cada segmento.
 export function lerVendas(data: Vendas, periodo: Periodo, segmento: Segmento = "FARMA") {
-  const dataValida = (dia: string) => /^\d{4}-\d{2}-\d{2}$/.test(dia) &&
-    Number.isFinite(Date.parse(dia)) && new Date(dia).toISOString().startsWith(dia);
   const publicacao = segmento === "FARMA"
     ? data?.fonte === "data_studio_producao" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(data.revisao) &&
       data.versao !== null && Number.isSafeInteger(data.versao) && data.versao >= 1
@@ -57,6 +66,7 @@ export function lerVendas(data: Vendas, periodo: Periodo, segmento: Segmento = "
         dia.data < data.inicio || dia.data > data.fim || (i > 0 && data.dias[i - 1].data >= dia.data))) {
     throw new Error("A fonte devolveu uma resposta incompatível.");
   }
+  if (movimentoFuturo(data.dias)) throw new Error(emissaoFutura);
   const leituras = data.cobertura?.dias;
   if (leituras != null && (!Array.isArray(leituras) || leituras.length > 366 ||
       leituras.some(dia => !dia || !dataValida(dia.data) || dia.data < data.inicio || dia.data > data.fim ||
@@ -102,7 +112,7 @@ function serie(report: Vendas, indicador: Indicador) {
   const dias = new Map(report.dias.map(dia => [dia.data, dia]));
   const leituras = report.cobertura?.dias;
   const cobertura = new Map(Array.isArray(leituras) ? leituras.map(dia => [dia.data, dia] as const) : []);
-  const hoje = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Belem" }).format(new Date());
+  const hoje = dataLocal(new Date());
   const pontos = [];
   for (let instante = Date.parse(report.inicio); instante <= Date.parse(report.fim); instante += umDia) {
     const date = new Date(instante);
@@ -297,6 +307,9 @@ export function Metricas() {
       credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
     }).then(async (response) => {
       if (response.status === 403) throw new Error("Sua conta ainda não tem acesso a Vendas da FarmaLíder.");
+      if (response.status === 503 && (await response.json().catch(() => null))?.detail === "VENDAS_COM_EMISSAO_FUTURA") {
+        throw new Error(emissaoFutura);
+      }
       if (!response.ok) throw new Error("Não foi possível consultar a fonte de vendas. Tente novamente.");
       const report = lerVendas(await response.json(), consulta);
       if (active) setVendas(report);
@@ -319,11 +332,13 @@ export function Metricas() {
       <form className="metricas-filter" onSubmit={(event) => {
         event.preventDefault();
         const intervalo = Date.parse(filtros.fim) - Date.parse(filtros.inicio);
-        if (!Number.isFinite(intervalo) || intervalo < 0 || intervalo >= 366 * umDia) {
+        if (!dataValida(filtros.inicio) || !dataValida(filtros.fim) || intervalo < 0 || intervalo >= 366 * umDia) {
           setFiltroErro("Escolha um período de até 366 dias, com início anterior ou igual ao fim.");
           return;
         }
         setFiltroErro("");
+        setVendas(undefined);
+        setBusy(true);
         setConsulta({ ...filtros });
       }}>
         <CalendarDays size={18} aria-hidden="true" />
@@ -370,6 +385,7 @@ export function RelatorioVendas({ vendas, segmento, ambiente, busy, children }: 
     }
   }
   if (vendas && vendas.segmento !== segmento) return <p role="alert">Confira o segmento do relatório.</p>;
+  if (vendas && movimentoFuturo(vendas.dias)) return <p role="alert">{emissaoFutura}</p>;
   const edicao = vendas && !busy ? [ambiente, segmento, vendas.inicio, vendas.fim, vendas.revisao, indicador].join("|") : undefined;
   const totals = vendas?.totais;
   const pontos = vendas ? serie(vendas, "faturamento_centavos") : [];

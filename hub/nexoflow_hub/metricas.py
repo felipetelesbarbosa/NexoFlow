@@ -1,9 +1,10 @@
 """Leitura da revisão de vendas FARMA publicada no PostgreSQL."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
@@ -18,6 +19,10 @@ MAX_SAFE_INTEGER = 2**53 - 1
 
 class SourceUnavailable(ValueError):
     pass
+
+
+class FutureSales(SourceUnavailable):
+    """A visão de vendas realizadas não distingue agendamentos."""
 
 
 class RevisionChanged(ValueError):
@@ -97,6 +102,7 @@ def read_sales(
 ) -> SalesReport:
     if not 0 <= (end - start).days < MAX_PERIOD_DAYS:
         raise SourceUnavailable
+    today = datetime.now(ZoneInfo("America/Belem")).date()
     with (
         psycopg.connect(dsn, connect_timeout=4) as connection,
         connection.cursor(row_factory=dict_row) as db,
@@ -128,6 +134,8 @@ def read_sales(
         raise SourceUnavailable
     days: list[SalesDay] = []
     for row in rows:
+        if type(row["data"]) is not date:
+            raise SourceUnavailable
         day = SalesDay(
             data=row["data"],
             pedidos=integer(row["pedidos"]),
@@ -145,6 +153,8 @@ def read_sales(
             or (days and days[-1].data >= day.data)
         ):
             raise SourceUnavailable
+        if day.data > today and day.pedidos:
+            raise FutureSales
         days.append(day)
     totals = SalesTotals(
         pedidos=sum(day.pedidos for day in days),

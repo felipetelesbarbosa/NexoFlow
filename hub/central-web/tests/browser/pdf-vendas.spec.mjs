@@ -55,6 +55,27 @@ function exemplo(segmento, inicio, tamanho, tipo) {
 }
 
 for (const segmento of ["FARMA", "PET"]) {
+  test(`Vendas ${segmento} bloqueia emissão futura e respeita a virada do dia em Belém`, async ({ page }) => {
+    await abrirRelatorio(page);
+    await page.clock.setFixedTime(new Date("2026-12-14T02:59:59Z"));
+    const dados = exemplo(segmento, "2026-12-13", 2, "completo");
+    const exibir = report => page.evaluate(r => window.exibir(r, r.segmento), report);
+    await expect(exibir(dados)).rejects.toThrow(/emissão futura em Belém/);
+    await expect(page.locator(".metricas")).toHaveCount(0);
+    const parcial = exemplo(segmento, "2026-12-13", 1, "completo");
+    parcial.fim = dados.fim;
+    parcial.cobertura.dias.push(dados.cobertura.dias[1]);
+    await exibir(parcial);
+    await page.emulateMedia({ media: "print" });
+    const amanha = page.locator(".metricas-table tbody tr").last();
+    await expect(amanha).toContainText("Data futura");
+    await expect(amanha.locator("td")).toHaveText(["—", "—", "—", "—"]);
+    await page.clock.setFixedTime(new Date("2026-12-14T03:00:00Z"));
+    await exibir(dados);
+    await expect(amanha).toContainText("Dia em andamento");
+    await expect(amanha.locator("td").first()).toHaveText("11");
+  });
+
   test(`Vendas ${segmento} recusa inconsistências diárias mesmo com totais conciliados`, async ({page}) => {
     await abrirRelatorio(page);
     for (const [pedidos, produtos, frete] of [[0, 0, 500], [0, 100, 0], [0, -500, 500], [1, 100, -50], [1, -50, 100]]) {
