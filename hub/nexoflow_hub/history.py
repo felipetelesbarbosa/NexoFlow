@@ -158,15 +158,26 @@ class PgHistory:
                 (self.segment, query.key, query.start, query.end, query.limit),
             )
             if restart:
-                db.execute(
-                    "DELETE FROM hub.historico_recebidos WHERE segmento=%s AND janela=%s",
-                    (self.segment, query.key),
-                )
-                db.execute(
-                    "UPDATE hub.historico_janelas SET proxima_pagina=1,total=NULL,paginas=NULL,estado='incompleta',motivo='' WHERE segmento=%s AND chave=%s",
-                    (self.segment, query.key),
-                )
+                self._reset(db, query)
             return self.state(db, query)
+
+    def _reset(self, db, query):
+        # Página zero preserva a origem de uma pendência sem contá-la como
+        # recebimento da nova extração. Só uma resposta do ID permite a baixa.
+        db.execute(
+            """DELETE FROM hub.historico_recebidos r WHERE segmento=%s AND janela=%s
+               AND NOT EXISTS (SELECT 1 FROM hub.historico_pendencias p
+                 WHERE p.segmento=r.segmento AND p.pedido_id=r.pedido_id)""",
+            (self.segment, query.key),
+        )
+        db.execute(
+            "UPDATE hub.historico_recebidos SET pagina=0 WHERE segmento=%s AND janela=%s",
+            (self.segment, query.key),
+        )
+        db.execute(
+            "UPDATE hub.historico_janelas SET proxima_pagina=1,total=NULL,paginas=NULL,estado='incompleta',motivo='' WHERE segmento=%s AND chave=%s",
+            (self.segment, query.key),
+        )
 
     def state(self, db, query):
         row = db.execute(
@@ -176,7 +187,7 @@ class PgHistory:
         if row is None:
             raise HistoryError("JANELA_AUSENTE")
         count = db.execute(
-            "SELECT count(*) AS n FROM hub.historico_recebidos WHERE segmento=%s AND janela=%s",
+            "SELECT count(*) AS n FROM hub.historico_recebidos WHERE segmento=%s AND janela=%s AND pagina>0",
             (self.segment, query.key),
         ).fetchone()
         assert count is not None
@@ -188,11 +199,15 @@ class PgHistory:
             "received": count["n"],
         }
 
-    def commit_page(self, query, page, payload, *, now, mode, step):
+    def commit_page(self, query, page, payload, *, now, mode, step, restart=False):
         rows, total, pages = page_envelope(payload, query, page)
         affected = set()
         with self.store.connect() as db:
             self.store.fenced(db, self.task)
+            if restart:
+                if page != 1 or step != 1:
+                    raise HistoryError("CURSOR_CONCORRENTE")
+                self._reset(db, query)
             state = self.state(db, query)
             if state["next_page"] != page or state["status"] == "extraida":
                 raise HistoryError("CURSOR_CONCORRENTE")
@@ -206,7 +221,7 @@ class PgHistory:
                 if record["date"] and not query.contains(record["date"]):
                     raise HistoryError("EMISSAO_FORA_DA_FAIXA")
                 if db.execute(
-                    "SELECT 1 FROM hub.historico_recebidos WHERE segmento=%s AND janela=%s AND pedido_id=%s",
+                    "SELECT 1 FROM hub.historico_recebidos WHERE segmento=%s AND janela=%s AND pedido_id=%s AND pagina>0",
                     (self.segment, query.key, record["id"]),
                 ).fetchone():
                     raise HistoryError("PAGINA_REPETIDA_RECONCILIAR")
@@ -214,7 +229,8 @@ class PgHistory:
                 if record["owner"]:
                     affected.add(record["owner"])
                 db.execute(
-                    "INSERT INTO hub.historico_recebidos VALUES(%s,%s,%s,%s)",
+                    """INSERT INTO hub.historico_recebidos VALUES(%s,%s,%s,%s)
+                       ON CONFLICT(segmento,janela,pedido_id) DO UPDATE SET pagina=EXCLUDED.pagina""",
                     (self.segment, query.key, record["id"], page),
                 )
             count = self.state(db, query)["received"]
@@ -308,10 +324,16 @@ class PgHistory:
             if old:
                 return
         else:
-            db.execute(
+            resolved = db.execute(
                 "DELETE FROM hub.historico_pendencias WHERE segmento=%s AND pedido_id=%s",
                 (self.segment, record["id"]),
-            )
+            ).rowcount
+            if resolved:
+                db.execute(
+                    """DELETE FROM hub.historico_recebidos
+                       WHERE segmento=%s AND pedido_id=%s AND pagina=0""",
+                    (self.segment, record["id"]),
+                )
         if old and digest(old) == digest(record):
             db.execute(
                 "UPDATE hub.historico_pedidos SET atualizado_em=clock_timestamp() WHERE segmento=%s AND pedido_id=%s",
@@ -349,8 +371,9 @@ class PgHistory:
                    count(f.pedido_id) AS pendencias,
                    count(*) FILTER (WHERE p.registro->'warnings' @> '[{"reason":"FRETE_DIVERGENTE"}]'::jsonb) AS avisos_frete
                    FROM hub.historico_recebidos r
-                   JOIN hub.historico_pedidos p USING (segmento,pedido_id)
                    LEFT JOIN hub.historico_pendencias f USING (segmento,pedido_id)
+                   LEFT JOIN hub.historico_pedidos p
+                     ON p.segmento=r.segmento AND p.pedido_id=r.pedido_id AND r.pagina>0
                    WHERE r.segmento=%s AND r.janela=%s""",
                 (self.segment, query.key),
             ).fetchone()
@@ -391,20 +414,26 @@ def run_history(store, task, *, source=None, interrupt_after=None):
     saved = store.checkpoints(task)
     if saved and saved.get(0, {}).get("janela") != query.key:
         raise HistoryError("CONTRATO_CALENDARIO_ALTERADO_CRIAR_NOVA_TAREFA")
-    # Reinício explícito uma vez por tarefa; crash não apaga cursor confirmado.
+    state = history.begin(query)
+    # A primeira página substitui o cursor anterior no mesmo commit que os
+    # pedidos, o LTV e o checkpoint. Falha na leitura conserva a última janela.
     if not saved:
-        state = history.begin(query)
-        if parameters["reiniciar"] or (
-            parameters["modo"] == "incremental" and state["status"] == "extraida"
-        ):
-            state = history.begin(query, restart=True)
-        store.checkpoint(task, 0, {"janela": query.key})
+        restart = parameters["reiniciar"] or (
+            state["status"] == "extraida"
+            and (
+                parameters["modo"] == "incremental"
+                or bool(history.window_totals(query)["pendencias"])
+            )
+        )
+        store.checkpoint(task, 0, {"janela": query.key, "reiniciar": restart})
     else:
-        state = history.begin(query)
+        restart = bool(saved[0].get("reiniciar")) and len(saved) == 1
     source = source or SyntheticHistorySource(parameters["quantidade_sintetica"])
     processed = len([s for s in saved if s > 0])
-    while state["status"] != "extraida" and processed < parameters["max_paginas"]:
-        page = state["next_page"]
+    while (restart or state["status"] != "extraida") and processed < parameters[
+        "max_paginas"
+    ]:
+        page = 1 if restart else state["next_page"]
         payload = source.get_pedidos_history(query, page)
         state = history.commit_page(
             query,
@@ -413,7 +442,9 @@ def run_history(store, task, *, source=None, interrupt_after=None):
             now=datetime.now(UTC).isoformat(),
             mode=parameters["modo"],
             step=processed + 1,
+            restart=restart,
         )
+        restart = False
         processed += 1
         if interrupt_after == processed:
             raise SystemExit(75)

@@ -565,3 +565,43 @@ def test_customer_recovery_requires_official_evidence_and_rolls_back_with_page(
     result = store.get("PET", task["id"])["resultado"]
     assert result["pendencias"] == 0
     assert result["saldo_segmento"]["faturamento_centavos"] == 8000
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+def test_pending_reconciliation_without_reset_survives_empty_page_and_failure(
+    store, segment
+):
+    day = "2026-11-01"
+    read_window(store, segment, day, CustomerSource(1, None))
+    params = {"inicio": day, "fim": day, "modo": "reconciliacao"}
+    create(store, segment, params)
+    task = store.claim()
+    query = validate_parameters(segment, task["parametros"])
+    history = PgHistory(store, task)
+
+    class Offline:
+        def get_pedidos_history(self, query, page):
+            raise ConnectionError("FONTE_INDISPONIVEL")
+
+    with pytest.raises(ConnectionError, match="FONTE_INDISPONIVEL"):
+        run_history(store, task, source=Offline())
+    with store.connect() as db:
+        state = history.state(db, query)
+        assert state["status"] == "extraida" and state["received"] == 1
+    run_history(store, task, source=SyntheticHistorySource(0))
+    empty = store.get(segment, task["id"])
+    assert empty["estado"] == "parcial"
+    assert empty["resultado"]["pendencias"] == 1
+    assert empty["resultado"]["received"] == 0
+    create(store, segment, params)
+    task = store.claim()
+    run_history(store, task, source=CustomerSource(1, 10))
+    final = store.get(segment, task["id"])
+    assert final["estado"] == "concluida"
+    assert final["resultado"]["pendencias"] == 0
+    assert final["resultado"]["faturamento_centavos"] == 8000
+    assert list(store.checkpoints(task)) == [0, 1]
+    create(store, segment, params)
+    task = store.claim()
+    run_history(store, task, source=Offline())
+    assert list(store.checkpoints(task)) == [0]
