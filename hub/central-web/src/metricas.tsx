@@ -273,7 +273,7 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
       {carregando && <p className="waiting" role="status">Consultando a publicação na VPS…</p>}
       {erro && <div className="error-panel" role="alert"><div><h2>Falha ao carregar o relatório</h2><p>{erro}</p></div></div>}
       {atual && <div className="metricas-source">
-        <span>{dataBr(atual.dados.inicio)} a {dataBr(atual.dados.fim)} · Belém</span>
+        <span>{dataBr(atual.dados.inicio)} a {dataBr(atual.dados.fim)} · {atual.destino === "anuncios" ? "Fuso da conta Meta" : "Belém"}</span>
         <span title={atual.dados.revisao}>Revisão publicada v{atual.dados.versao}</span>
       </div>}
       {previa && <PreviaMetricas key={previa} pagina={previa} periodo={pagina === "base" ? undefined :

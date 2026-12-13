@@ -17,6 +17,7 @@ def source(monkeypatch):
     data = {
         "ready": {"revisao": REVISION, "versao": 14},
         "rows": [],
+        "v2": True,
         "statements": [],
         "papel": metricas.ROLE,
     }
@@ -32,12 +33,18 @@ def source(monkeypatch):
 
         def fetchone(self):
             if "has_function_privilege" in data["statements"][-1][0]:
-                return {"presente": False}
+                return {"presente": data["v2"] and "_v2(" in data["statements"][-1][1][0]}
             if "current_database" in data["statements"][-1][0]:
                 return {"banco": metricas.DATABASE, "papel": data["papel"]}
             return data["ready"]
 
         def fetchall(self):
+            sql, params = data["statements"][-1]
+            if "NULL AS compradores" in sql:
+                return [dict(row, pedidos=None, receita=None, primeiros=None, compradores=None, parciais=None)
+                        for row in data["rows"]]
+            if "ds_atribuicao_periodo_v2" in sql and not params[2]:
+                return data.get("ads", data["rows"])
             return data["rows"]
 
     @contextmanager
@@ -98,43 +105,90 @@ def test_ads_calculates_ratios_on_brl_facts_and_preserves_unknown(source):
     row = {
         "conta_id": "123", "moeda": "BRL", "fuso": "America/Belem",
         "politica_atribuicao": "teste", "anuncio_id": "456", "campanha_nome": "Campanha teste",
-        "investimento_original": Decimal("251.02"), "conversas": Decimal("70"),
+        "investimento_comprovado": Decimal("251.02"), "conversas": Decimal("70"),
         "fatos_sem_metrica_meta": 1, "pedidos": Decimal(3), "receita": Decimal("461.20"),
-        "primeiros": Decimal(2), "parciais": 1,
+        "primeiros": Decimal(1), "compradores": Decimal(2), "parciais": 1,
     }
     source["rows"] = [row]
     report = metricas.read_ads("", DAY, DAY, REVISION)
     total = report.totais[0]
     assert (total.cpa_centavos, total.roas, total.cac_centavos) == (8367, Decimal("1.84"), 12551)
+    assert total.primeiras_compras == 1 and total.compradores == 2
     assert total.conversas == Decimal("70") and total.conversas_parciais
     assert total.cobertura_parcial
     assert report.anuncios[0].anuncio == "456"
 
-    source["rows"] = [dict(row, pedidos=None, receita=None, primeiros=None, parciais=None)]
+    source["rows"] = [dict(row, pedidos=None, receita=None, primeiros=None, compradores=None, parciais=None)]
     pending = metricas.read_ads("", DAY, DAY).totais[0]
     assert pending.cpa_centavos is pending.roas is pending.cac_centavos is None
     assert pending.cobertura_parcial
-    source["rows"] = [dict(row, pedidos=Decimal(0), receita=Decimal(0), primeiros=Decimal(0), parciais=0)]
+    source["rows"] = [dict(row, pedidos=Decimal(0), receita=Decimal(0), primeiros=Decimal(0), compradores=Decimal(0), parciais=0)]
     empty = metricas.read_ads("", DAY, DAY).totais[0]
-    assert empty.pedidos == empty.receita_centavos == 0
+    assert empty.pedidos == empty.compradores == empty.receita_centavos == 0
     assert empty.cpa_centavos is empty.cac_centavos is None
     assert empty.roas == 0 and not empty.cobertura_parcial
+
+
+@pytest.mark.parametrize("buyers,expected", [(1, 43386), (2, 21693)])
+@pytest.mark.parametrize("previous", [True, False])
+def test_period_buyers_include_repeat_customers_and_are_not_summed_by_ad(source, buyers, expected, previous):
+    row = {
+        "conta_id": "123", "moeda": "BRL", "fuso": "America/Belem",
+        "politica_atribuicao": "teste", "anuncio_id": None, "campanha_nome": None,
+        "investimento_comprovado": Decimal("433.86"), "investimento_original": Decimal("999"),
+        "conversas": Decimal(70), "fatos_sem_metrica_meta": 0, "pedidos": Decimal(2),
+        "receita": Decimal("312.20"), "compradores": Decimal(buyers),
+        "primeiros": Decimal(0 if previous else buyers), "parciais": 0,
+    }
+    source["rows"] = [row]
+    source["ads"] = [
+        dict(row, anuncio_id=ad, investimento_comprovado=Decimal("216.93"),
+             pedidos=Decimal(1), receita=Decimal("156.10"), compradores=Decimal(1))
+        for ad in ("123", "456")
+    ]
+    report = metricas.read_ads("", DAY, DAY)
+    total = report.totais[0]
+    assert total.compradores == buyers and total.cac_centavos == expected
+    assert total.cpa_centavos == 21693 and total.roas == Decimal("0.72")
+    assert total.primeiras_compras == (0 if previous else buyers)
+    assert [ad.cac_centavos for ad in report.anuncios] == [21693, 21693]
+    assert not total.cobertura_parcial
+    row["compradores"] = None
+    partial = metricas.read_ads("", DAY, DAY).totais[0]
+    assert partial.cobertura_parcial and partial.cac_centavos is None and partial.cpa_centavos == 21693
+    row["compradores"] = Decimal(buyers)
+    row["investimento_comprovado"] = None
+    partial = metricas.read_ads("", DAY, DAY).totais[0]
+    assert partial.cobertura_parcial and partial.cac_centavos is partial.cpa_centavos is partial.roas is None
+    row["investimento_comprovado"] = Decimal("433.86")
+    source["v2"] = False
+    legacy = metricas.read_ads("", DAY, DAY)
+    for result in legacy.totais + legacy.anuncios:
+        assert result.cobertura_parcial and result.investimento == Decimal("433.86")
+        assert result.compradores is result.cac_centavos is result.pedidos is None
+    assert not any("ds_atribuicao_periodo_v1" in sql for sql, _ in source["statements"])
 
 
 def test_ad_order_search_preserves_partial_evidence_and_accepts_typed_identifier(source):
     source["rows"] = [
         {"anuncio": "123", "campanha": "Campanha teste", "presente": True,
-         "completa": False, "conversa": DAY, "emissao": DAY, "vinculo": "posterior",
+         "completa": False, "clique": date(2026, 10, 31), "conversa": DAY, "emissao": DAY, "vinculo": "posterior",
          "receita": Decimal("62.10")},
         {"anuncio": "321", "campanha": "Campanha teste", "presente": False,
          "completa": False, "conversa": None, "emissao": None, "vinculo": None,
          "receita": None},
     ]
-    report = metricas.read_ad_orders("", DAY, DAY, "campanha", "900", REVISION)
+    click = date(2026, 10, 31)
+    report = metricas.read_ad_orders("", click, click, "campanha", "900", REVISION)
     assert report.revisao == REVISION and report.encontrado
     assert report.cobertura == "parcial"
     assert [row.receita_centavos for row in report.pedidos] == [6210]
-    assert source["statements"][-1][1] == (DAY, DAY, "campanha", "900")
+    assert report.pedidos[0].clique == click and report.pedidos[0].emissao == DAY
+    assert "ds_metricas_pedidos_anuncios_v2" in source["statements"][-1][0]
+    assert source["statements"][-1][1] == (click, click, "campanha", "900")
+    source["v2"] = False
+    missing = metricas.read_ad_orders("", DAY, DAY, "campanha", "900", REVISION)
+    assert not missing.fonte_disponivel and missing.cobertura == "sem_evidencia" and not missing.pedidos
 
 
 def test_wrong_revision_absent_ready_wrong_role_and_missing_amount(source):
@@ -168,9 +222,9 @@ def test_ads_accepts_proof_only_for_matching_uuid_period_and_totals(source, tmp_
     from nexoflow_hub import source_receipts
     observed = {
         "conta_id":"123","moeda":"BRL","fuso":"America/Belem","politica_atribuicao":"teste",
-        "anuncio_id":None,"campanha_nome":None,"investimento_original":Decimal("12.96"),
+        "anuncio_id":None,"campanha_nome":None,"investimento_comprovado":Decimal("12.96"),
         "conversas":Decimal(9),"fatos_sem_metrica_meta":0,"pedidos":Decimal(2),
-        "receita":Decimal("312.20"),"primeiros":None,"parciais":1,
+        "receita":Decimal("312.20"),"primeiros":None,"compradores":Decimal(2),"parciais":1,
     }
     source["rows"] = [observed]
     proof = dict(revisao=str(REVISION),versao=14, inicio=str(DAY),fim=str(DAY),
@@ -179,7 +233,17 @@ def test_ads_accepts_proof_only_for_matching_uuid_period_and_totals(source, tmp_
                  investimento_brl="12.96",situacao="cobertura_incompleta")
     record = source_receipts.reserve(tmp_path,"meta","123",datetime.now(UTC))
     source_receipts.finish(tmp_path,record | dict(estado="parcial",inicio=str(DAY),fim=str(DAY),comercial=proof))
-    assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).totais[0].cac_historico_centavos == 1296
+    total = metricas.read_ads("", DAY, DAY, aggregates=tmp_path).totais[0]
+    assert total.cac_historico_centavos == 1296 and total.cac_centavos == 648
+    proof.update(apuracao_integral=True, cpa="999", roas="999")
+    source_receipts.finish(tmp_path, record | dict(estado="parcial", comercial=proof))
+    total = metricas.read_ads("", DAY, DAY, aggregates=tmp_path).totais[0]
+    assert total.cobertura_parcial and total.cpa_centavos == 648 and total.roas == Decimal("24.09")
+    source["v2"] = False
+    total = metricas.read_ads("", DAY, DAY, aggregates=tmp_path).totais[0]
+    assert total.cobertura_parcial and total.cac_centavos is total.pedidos is total.roas is None
+    source["v2"] = True
+    proof.pop("apuracao_integral")
     def previous_cac(_db, _start, _end, totals):
         totals[0].novos_clientes_historicos = 1
         totals[0].cac_historico_centavos = 1296

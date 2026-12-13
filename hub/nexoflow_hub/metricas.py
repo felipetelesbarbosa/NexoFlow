@@ -86,6 +86,7 @@ class AdsRow(BaseModel):
     pedidos: int | None
     receita_centavos: int | None
     primeiras_compras: int | None
+    compradores: int | None
     cpa_centavos: int | None
     roas: Decimal | None
     cac_centavos: int | None
@@ -111,6 +112,7 @@ class AdsReport(BaseModel):
 class AdOrder(BaseModel):
     anuncio: str
     campanha: str | None
+    clique: date
     conversa: date
     emissao: date
     vinculo: Literal["direto", "posterior", "sem_vinculo_conversa"]
@@ -124,6 +126,7 @@ class AdOrdersReport(BaseModel):
     versao: int
     inicio: date
     fim: date
+    fonte_disponivel: bool = True
     encontrado: bool
     cobertura: Literal["sem_evidencia", "parcial", "completa"]
     limitado: bool
@@ -277,28 +280,47 @@ def read_products(
     )
 
 
-def _ads_rows(db, start, end, summary, limit):
-    rows = db.execute(
-        """SELECT m.conta_id, m.moeda, m.fuso, m.politica_atribuicao,
-                  m.anuncio_id, m.campanha_nome, m.investimento_original,
-                  coalesce(m.conversas_meta, m.conversas_meta_informadas) AS conversas,
-                  m.fatos_sem_metrica_meta, a.pedidos, a.receita, a.primeiros, a.parciais
+def _can_execute(db, signature: str) -> bool:
+    row = db.execute(
+        "SELECT has_function_privilege(current_user, to_regprocedure(%s), 'EXECUTE') AS presente",
+        (signature,),
+    ).fetchone()
+    return bool(row and row["presente"])
+
+
+def _ads_rows(db, start, end, summary, limit, *, by_click):
+    # A v1 filtra por abertura e emissão. Sem a v2 só há prova de veiculação.
+    if by_click:
+        attribution = """a.pedidos, a.receita, a.primeiros, a.parciais, a.compradores
            FROM farma.ds_veiculacao_meta_v4(%s,%s,%s) m
-           LEFT JOIN farma.ds_atribuicao_periodo_v1(%s,%s,%s) a
+           LEFT JOIN farma.ds_atribuicao_periodo_v2(%s,%s,%s) a
              ON (m.conta_id,m.moeda,m.fuso,m.politica_atribuicao)
               = (a.conta_id,a.moeda,a.fuso,a.politica_atribuicao)
-            AND m.anuncio_id IS NOT DISTINCT FROM a.ad
-           ORDER BY m.investimento_original DESC NULLS LAST, m.conta_id,
+            AND m.anuncio_id IS NOT DISTINCT FROM a.ad"""
+        params = (start, end, summary) * 2
+    else:
+        attribution = """NULL AS pedidos, NULL AS receita, NULL AS primeiros,
+                  NULL AS parciais, NULL AS compradores
+           FROM farma.ds_veiculacao_meta_v4(%s,%s,%s) m"""
+        params = (start, end, summary)
+    rows = db.execute(
+        """SELECT m.conta_id, m.moeda, m.fuso, m.politica_atribuicao,
+                  m.anuncio_id, m.campanha_nome, m.investimento_comprovado,
+                  coalesce(m.conversas_meta, m.conversas_meta_informadas) AS conversas,
+                  m.fatos_sem_metrica_meta, """ + attribution + """
+           ORDER BY m.investimento_comprovado DESC NULLS LAST, m.conta_id,
                     m.moeda, m.fuso, m.politica_atribuicao, m.anuncio_id
            LIMIT %s""",
-        (start, end, summary, start, end, summary, limit + 1),
+        (*params, limit + 1),
     ).fetchall()
     return [_ads_row(row) for row in rows[:limit]], len(rows) > limit
 
 
 def _ads_row(row) -> AdsRow:
-    spend, revenue = row["investimento_original"], row["receita"]
-    orders, buyers = row["pedidos"], row["primeiros"]
+    spend, revenue = row["investimento_comprovado"], row["receita"]
+    orders, buyers = row["pedidos"], row["compradores"]
+    if buyers is not None and (orders is None or not 0 <= buyers <= orders or bool(orders) != bool(buyers)):
+        raise SourceUnavailable
     comparable = row["moeda"] == "BRL" and spend is not None
 
     def cost(count):
@@ -313,23 +335,18 @@ def _ads_row(row) -> AdsRow:
         conversas_parciais=bool(row["fatos_sem_metrica_meta"]) or row["conversas"] is None,
         pedidos=integer(orders) if orders is not None else None,
         receita_centavos=integer(revenue, 100) if revenue is not None else None,
-        primeiras_compras=integer(buyers) if buyers is not None else None,
+        primeiras_compras=integer(row["primeiros"]) if row["primeiros"] is not None else None,
+        compradores=integer(buyers) if buyers is not None else None,
         cpa_centavos=cost(orders), cac_centavos=cost(buyers),
         roas=(revenue / spend).quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
         if comparable and spend and revenue is not None else None,
-        cobertura_parcial=row["parciais"] != 0 or orders is None or revenue is None,
+        cobertura_parcial=(row["parciais"] != 0 or orders is None or revenue is None
+                           or buyers is None or spend is None),
     )
 
 
 def _attach_historical_cac(db, first, last, totals):
-    # Protege leitores anteriores ao instalador. O resumo financeiro permanece
-    # baseado no pacote legado e na READY fixada pela transação principal.
-    exists = db.execute(
-        """SELECT has_function_privilege(current_user,
-                   to_regprocedure('farma.ds_aquisicao_historica_v1(date,date,boolean)'),
-                   'EXECUTE') AS presente"""
-    ).fetchone()
-    if not exists or not exists["presente"]:
+    if not _can_execute(db, "farma.ds_aquisicao_historica_v1(date,date,boolean)"):
         return False
     rows = db.execute(
         """SELECT a.conta_id, a.moeda, a.fuso, a.politica_atribuicao,
@@ -362,10 +379,11 @@ def read_ads(
 ) -> AdsReport:
     with published_snapshot(dsn, expected) as (db, revision):
         db.execute("SET LOCAL statement_timeout = '22s'")
-        totals, limited = _ads_rows(db, start, end, True, 50)
+        by_click = _can_execute(db, "farma.ds_atribuicao_periodo_v2(date,date,boolean)")
+        totals, limited = _ads_rows(db, start, end, True, 50, by_click=by_click)
         if limited:
             raise SourceUnavailable
-        ads, ads_limited = _ads_rows(db, start, end, False, 100) if totals else ([], False)
+        ads, ads_limited = _ads_rows(db, start, end, False, 100, by_click=by_click) if totals else ([], False)
         historical_cac = _attach_historical_cac(db, start, end, totals) if totals else False
     state = "com_veiculacao" if totals else "cobertura_incompleta"
     if not totals and aggregates and source_receipts.confirmed_no_media(aggregates, revision["revisao"], start, end):
@@ -390,14 +408,8 @@ def read_ads(
                 continue
             def rounded(value):
                 return Decimal(value).quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
-            total.pedidos = feed["pedidos"]
-            total.receita_centavos = cents
-            if feed.get("apuracao_integral"):
-                total.cpa_centavos = integer(rounded(feed["cpa"]), 100) if feed["cpa"] is not None else None
-                total.roas = rounded(feed["roas"]) if feed["roas"] is not None else None
-                total.cobertura_parcial = False
-            elif feed["situacao"] == "cobertura_incompleta":
-                total.cobertura_parcial = True
+            # O recibo histórico não comprova a coorte por clique. Nem uma
+            # apuração integral desse recibo substitui o resultado da v2.
             if feed.get("novos_clientes") is not None:
                 total.novos_clientes_historicos = feed["novos_clientes"]
                 total.cac_historico_centavos = integer(rounded(feed["cac"]), 100) if feed.get("cac") is not None else None
@@ -414,9 +426,14 @@ def read_ad_orders(
     expected: UUID | None = None,
 ) -> AdOrdersReport:
     with published_snapshot(dsn, expected) as (db, revision):
+        if not _can_execute(db, "farma.ds_metricas_pedidos_anuncios_v2(date,date,text,text)"):
+            return AdOrdersReport(
+                revisao=revision["revisao"], versao=revision["versao"], inicio=start, fim=end,
+                fonte_disponivel=False, encontrado=False, cobertura="sem_evidencia", limitado=False, pedidos=[],
+            )
         rows = db.execute(
-            """SELECT anuncio, campanha, presente, completa, conversa, emissao, vinculo, receita
-               FROM farma.ds_metricas_pedidos_anuncios(%s,%s,%s,%s)""",
+            """SELECT anuncio, campanha, presente, completa, clique, conversa, emissao, vinculo, receita
+               FROM farma.ds_metricas_pedidos_anuncios_v2(%s,%s,%s,%s)""",
             (start, end, kind, identifier),
         ).fetchall()
     limited = len(rows) > 100
@@ -432,7 +449,7 @@ def read_ad_orders(
         pedidos=[
             AdOrder(
                 anuncio=row["anuncio"], campanha=row["campanha"],
-                conversa=row["conversa"], emissao=row["emissao"], vinculo=row["vinculo"],
+                clique=row["clique"], conversa=row["conversa"], emissao=row["emissao"], vinculo=row["vinculo"],
                 receita_centavos=integer(row["receita"], 100),
             )
             for row in rows[:100] if row["emissao"] is not None

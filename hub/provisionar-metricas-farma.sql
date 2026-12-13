@@ -38,21 +38,22 @@ GRANT SELECT (data, produto_codigo, produto_nome, quantidade, receita_item)
     ON farma.ds_bi_itens TO nf_metricas_farma_leitor;
 DO $$
 BEGIN
-    IF to_regprocedure('farma.ds_veiculacao_meta_v4(date,date,boolean)') IS NOT NULL
-       AND to_regprocedure('farma.ds_atribuicao_periodo_v1(date,date,boolean)') IS NOT NULL THEN
-        GRANT EXECUTE ON FUNCTION farma.ds_veiculacao_meta_v4(date,date,boolean),
-            farma.ds_atribuicao_periodo_v1(date,date,boolean) TO nf_metricas_farma_leitor;
+    IF to_regprocedure('farma.ds_veiculacao_meta_v4(date,date,boolean)') IS NOT NULL THEN
+        GRANT EXECUTE ON FUNCTION farma.ds_veiculacao_meta_v4(date,date,boolean) TO nf_metricas_farma_leitor;
+    END IF;
+    IF to_regprocedure('farma.ds_atribuicao_periodo_v2(date,date,boolean)') IS NOT NULL THEN
+        GRANT EXECUTE ON FUNCTION farma.ds_atribuicao_periodo_v2(date,date,boolean) TO nf_metricas_farma_leitor;
     END IF;
     IF to_regprocedure('farma.ds_aquisicao_historica_v1(date,date,boolean)') IS NOT NULL THEN
         GRANT EXECUTE ON FUNCTION
             farma.ds_aquisicao_historica_v1(date,date,boolean) TO nf_metricas_farma_leitor;
     END IF;
 END $$;
-CREATE OR REPLACE FUNCTION farma.ds_metricas_pedidos_anuncios(
+CREATE OR REPLACE FUNCTION farma.ds_metricas_pedidos_anuncios_v2(
     inicio date, fim date, tipo text, identificador text
 )
 RETURNS TABLE(anuncio text, campanha text, presente boolean, completa boolean,
-    conversa date, emissao date, vinculo text, receita numeric)
+    clique date, conversa date, emissao date, vinculo text, receita numeric)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $sql$
     WITH midia AS MATERIALIZED (
         SELECT registro AS fato FROM farma.nf_atuais
@@ -71,9 +72,13 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $sql$
                         WHEN 'anuncio' THEN fato->>'anuncio_id' END = identificador
           AND fato->>'data' BETWEEN to_char(inicio, 'YYYY-MM-DD') AND to_char(fim, 'YYYY-MM-DD')
           AND nullif(fato->>'anuncio_id', '') IS NOT NULL
+          AND (nullif(fato->>'impressoes', '')::numeric > 0 OR nullif(fato->>'investimento_original', '')::numeric > 0)
         GROUP BY 1, 2, 3, 4, 5
     ), pacotes AS (
-        SELECT a.ad, a.nome, a.conta, a.moeda, a.fuso, a.politica, e.evidencia
+        SELECT a.ad, a.nome, a.conta, a.moeda, a.fuso, a.politica,
+               CASE WHEN e.evidencia->>'criterio' = 'clique_168h'
+                     AND jsonb_typeof(e.evidencia->'pedidos') = 'array'
+                    THEN e.evidencia END AS evidencia
         FROM alvos a LEFT JOIN LATERAL (
             SELECT k.evidencia
             FROM midia m CROSS JOIN LATERAL (
@@ -89,21 +94,27 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $sql$
     )
     SELECT a.ad, a.nome, a.evidencia IS NOT NULL,
         coalesce(a.evidencia->>'cobertura' = 'conferida'
-            AND (a.evidencia->>'inicio')::date <= inicio AND (a.evidencia->>'fim')::date >= fim, false),
+            AND (a.evidencia->>'inicio')::date <= inicio AND (a.evidencia->>'fim')::date >= fim
+            AND NOT EXISTS (
+                SELECT FROM jsonb_array_elements(a.evidencia->'pedidos') x
+                WHERE nullif(x->>'clique', '') IS NULL
+            ), false),
+        (p.item->>'clique')::date,
         (p.item->>'abertura')::date, (p.item->>'emissao')::date, p.item->>'vinculo',
         (p.item->>'receita')::numeric
     FROM pacotes a LEFT JOIN LATERAL (
         SELECT item FROM jsonb_array_elements(a.evidencia->'pedidos') AS pedido(item)
-        WHERE (item->>'abertura')::date BETWEEN inicio AND fim
-          AND (item->>'emissao')::date BETWEEN inicio AND fim
+        -- A janela de 168h é comprovada pelo produtor a partir do instante
+        -- do clique. A abertura e a emissão podem ocorrer no mês seguinte.
+        WHERE nullif(item->>'clique', '')::date BETWEEN inicio AND fim
           AND item->>'vinculo' IN ('direto', 'posterior', 'sem_vinculo_conversa')
     ) p ON true
     ORDER BY p.item->>'emissao' DESC NULLS LAST, a.ad, a.conta, a.moeda, a.fuso, a.politica,
              p.item->>'abertura', p.item->>'vinculo', p.item->>'receita'
     LIMIT 101
 $sql$;
-REVOKE ALL ON FUNCTION farma.ds_metricas_pedidos_anuncios(date,date,text,text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION farma.ds_metricas_pedidos_anuncios(date,date,text,text)
+REVOKE ALL ON FUNCTION farma.ds_metricas_pedidos_anuncios_v2(date,date,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION farma.ds_metricas_pedidos_anuncios_v2(date,date,text,text)
     TO nf_metricas_farma_leitor;
 ALTER ROLE nf_metricas_farma_leitor IN DATABASE nexoflow_datastudio
     SET default_transaction_read_only = on;

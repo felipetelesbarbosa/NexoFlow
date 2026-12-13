@@ -14,7 +14,7 @@ export type Anuncio = {
   anuncio: string | null; campanha: string | null;
   investimento: string | null; conversas: string | null; conversas_parciais: boolean;
   pedidos: number | null; receita_centavos: number | null; primeiras_compras: number | null;
-  novos_clientes_historicos?: number | null; cac_historico_centavos?: number | null;
+  compradores?: number | null; novos_clientes_historicos?: number | null; cac_historico_centavos?: number | null;
   cpa_centavos: number | null; roas: string | null; cac_centavos: number | null; cobertura_parcial: boolean;
 };
 export type RelatorioAnuncios = Publicacao & { totais: Anuncio[]; anuncios: Anuncio[]; anuncios_limitados: boolean; cac_historico_disponivel?: boolean; situacao_midia?: "com_veiculacao" | "sem_veiculacao" | "cobertura_incompleta" };
@@ -48,6 +48,8 @@ export function lerAnuncios(data: RelatorioAnuncios) {
       [...data.totais, ...data.anuncios].some((row) =>
         typeof row.conta !== "string" || !/^[A-Z]{3}$/.test(row.moeda) ||
         ![row.investimento, row.conversas, row.roas].every((value) => value === null || decimal(value)) ||
+        (row.compradores != null && (!Number.isSafeInteger(row.compradores) || row.compradores < 0 ||
+          row.pedidos === null || row.compradores > row.pedidos || Boolean(row.compradores) !== Boolean(row.pedidos))) ||
         ![row.pedidos, row.receita_centavos, row.primeiras_compras, row.cpa_centavos, row.cac_centavos]
           .every((value) => value === null || Number.isSafeInteger(value)))) {
     throw new Error("A fonte devolveu uma resposta incompatível.");
@@ -152,6 +154,10 @@ const moeda = (row: Anuncio) => row.investimento === null ? "Investimento penden
   dinheiro(Number(row.investimento) * 100, row.moeda);
 const contagem = (value: string | number | null, vazio: string) => value === null ? vazio : numeros.format(Number(value));
 
+// Uma API antiga enviava cac_centavos sem compradores e usava primeiras compras.
+const cacPeriodo = (row: Anuncio) => row.compradores === 0 ? "Sem compradores"
+  : row.compradores != null && row.cac_centavos !== null ? dinheiro(row.cac_centavos) : "Cálculo pendente";
+
 export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
   const [grupo, setGrupo] = useState("");
   const totais = relatorio.totais.find((row) => chave(row) === grupo) ?? relatorio.totais[0];
@@ -162,9 +168,11 @@ export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
     { titulo: "Conversas iniciadas", valor: contagem(totais.conversas, "Conversas pendentes") },
     { titulo: "CPA", valor: totais.cpa_centavos !== null ? dinheiro(totais.cpa_centavos) : totais.pedidos === 0 ? "Sem pedido" : "Cálculo pendente" },
     { titulo: "ROAS", valor: totais.roas !== null ? numeros.format(Number(totais.roas)) + "×" : Number(totais.investimento) === 0 && totais.investimento !== null ? "Sem investimento" : "Cálculo pendente" },
+    { titulo: "Compradores distintos", valor: contagem(totais.compradores ?? null, "Contagem pendente") },
+    { titulo: "CAC do período", valor: cacPeriodo(totais) },
     { titulo: "CAC de novos clientes", valor: totais.cac_historico_centavos != null ? dinheiro(totais.cac_historico_centavos)
       : totais.novos_clientes_historicos === 0 ? "Sem novos clientes" : "Histórico de compras incompleto" },
-  ] : ["Investimento", "Receita atribuída", "Pedidos atribuídos", "Conversas iniciadas", "CPA", "ROAS", "CAC de novos clientes"]
+  ] : ["Investimento", "Receita atribuída", "Pedidos atribuídos", "Conversas iniciadas", "CPA", "ROAS", "Compradores distintos", "CAC do período", "CAC de novos clientes"]
     .map((titulo) => ({ titulo, valor: relatorio.situacao_midia === "sem_veiculacao"
       ? (titulo === "Investimento" ? dinheiro(0) : "Sem veiculação") : "Dados parciais" }));
   const anuncios = totais ? relatorio.anuncios.filter((row) => chave(row) === chave(totais)) : [];
@@ -178,15 +186,21 @@ export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
     </label>}
     <Cards titulo="Indicadores de anúncios" dados={dados} />
     {!totais && <p className="metricas-empty" role="status">{relatorio.situacao_midia === "sem_veiculacao" ? "Sem veiculação registrada no período." : "Cobertura de mídia ainda incompleta."}</p>}
-    {totais && (totais.cobertura_parcial || totais.conversas_parciais) &&
+    {totais && <p className="metricas-unit">
+      Apuração preliminar por data do clique no fuso da conta ({totais.fuso}). Cada comprador conta uma vez no
+      período, inclusive quem já comprou antes. O CAC do período divide o investimento por esses compradores.
+      O CAC de novos clientes usa apenas a primeira compra histórica comprovada.
+    </p>}
+    {totais && (totais.cobertura_parcial || totais.conversas_parciais || totais.compradores == null) &&
       <p className="metricas-empty" role="status">Dados parciais. Os valores exibidos consideram a cobertura disponível.</p>}
     <Barras titulo="5 anúncios com maior investimento" itens={anuncios.filter((row) => row.investimento !== null)
       .slice(0, 5).map((row) => ({ nome: row.campanha ? row.campanha + " · " + row.anuncio : row.anuncio ?? "Anúncio", total: Number(row.investimento) }))}
       valor={(value) => dinheiro(value * 100, totais.moeda)} />
-    <Tabela titulo="Resultados por anúncio" colunas={["Campanha", "Identificação do anúncio", "Investimento", "Conversas", "Pedidos", "Receita"]}
+    <Tabela titulo="Resultados por anúncio" colunas={["Campanha", "Identificação do anúncio", "Investimento", "Conversas", "Pedidos", "Receita", "Compradores distintos", "CAC do período"]}
       linhas={anuncios.map((row) => [row.campanha ?? "Campanha não informada", row.anuncio ?? "Não informado", moeda(row),
         contagem(row.conversas, "Pendente"), contagem(row.pedidos, "Pendente"),
-        row.receita_centavos === null ? "Pendente" : dinheiro(row.receita_centavos)])}
+        row.receita_centavos === null ? "Pendente" : dinheiro(row.receita_centavos),
+        contagem(row.compradores ?? null, "Pendente"), cacPeriodo(row)])}
       vazio={totais ? "Sem detalhe de anúncios disponível para esta conta no recorte exibido." : relatorio.situacao_midia === "sem_veiculacao" ? "Sem veiculação registrada." : "Aguardando conferência da mídia."}>
       {relatorio.anuncios_limitados && <p className="metricas-unit">Até 100 anúncios, ordenados por investimento.</p>}
     </Tabela>
@@ -194,20 +208,20 @@ export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
 }
 
 type PedidoAnuncio = {
-  anuncio: string; campanha: string | null; conversa: string; emissao: string;
+  anuncio: string; campanha: string | null; clique: string; conversa: string; emissao: string;
   vinculo: keyof typeof vinculos; receita_centavos: number;
 };
 type RelatorioPedidos = Publicacao & {
-  encontrado: boolean; cobertura: "completa" | "parcial" | "sem_evidencia";
+  fonte_disponivel: boolean; encontrado: boolean; cobertura: "completa" | "parcial" | "sem_evidencia";
   limitado: boolean; pedidos: PedidoAnuncio[];
 };
 const vinculos = {
   direto: "Na conversa original",
-  posterior: "Em até 7 dias",
-  sem_vinculo_conversa: "Em até 7 dias · atendimento não confirmado",
+  posterior: "Até 168h após o clique",
+  sem_vinculo_conversa: "Até 168h após o clique · atendimento não confirmado",
 } as const;
 const dataBr = (data: string) => data.split("-").reverse().join("/");
-const colunasPedidos = ["Campanha", "Identificação do anúncio", "Data da conversa", "Emissão do pedido", "Vínculo", "Receita"];
+const colunasPedidos = ["Campanha", "Identificação do anúncio", "Data do clique", "Data da conversa", "Emissão do pedido", "Vínculo", "Receita"];
 
 export function PedidosAnuncios({ periodo }: { periodo: Periodo }) {
   const [tipo, setTipo] = useState("campanha");
@@ -226,8 +240,9 @@ export function PedidosAnuncios({ periodo }: { periodo: Periodo }) {
       if (!response.ok) throw new Error("Não foi possível consultar os pedidos vinculados na VPS.");
       const report: RelatorioPedidos = await response.json();
       conferirPublicacao(report, periodo);
-      if (!Array.isArray(report.pedidos) || report.pedidos.length > 100 ||
+      if (typeof report.fonte_disponivel !== "boolean" || !Array.isArray(report.pedidos) || report.pedidos.length > 100 ||
           report.pedidos.some((row) => !Object.hasOwn(vinculos, row.vinculo) ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(row.clique) || row.clique < periodo.inicio || row.clique > periodo.fim ||
             !Number.isSafeInteger(row.receita_centavos) || typeof row.anuncio !== "string" ||
             !/^\d{4}-\d{2}-\d{2}$/.test(row.conversa) || !/^\d{4}-\d{2}-\d{2}$/.test(row.emissao))) {
         throw new Error("A fonte devolveu pedidos em um formato incompatível.");
@@ -241,9 +256,12 @@ export function PedidosAnuncios({ periodo }: { periodo: Periodo }) {
   }, [periodo, selecionado]);
   const atual = resultado?.periodo === periodo ? resultado : undefined;
   const relatorio = atual?.relatorio;
-  const vazio = !relatorio?.encontrado ? "Identificação sem registros de anúncio no período." :
+  const vazio = !relatorio?.fonte_disponivel ? "Atribuição por clique ainda indisponível." :
+    !relatorio.encontrado ? "Identificação sem registros de anúncio no período." :
     relatorio.cobertura === "completa" ? "Sem pedido atribuído para esta identificação." : "Sem pedido comprovado na cobertura disponível.";
   return <>
+    <p className="metricas-unit">O filtro usa a data do clique no fuso da conta Meta. Pedidos emitidos até 168 horas
+      depois do clique podem aparecer mesmo após o fim do período.</p>
     <form className="metricas-filter" onSubmit={(event) => {
       event.preventDefault();
       setResultado(undefined);
@@ -268,7 +286,7 @@ export function PedidosAnuncios({ periodo }: { periodo: Periodo }) {
         {relatorio.cobertura === "parcial" ? "Dados parciais da atribuição." : "Evidência de pedidos ainda não disponível."}
       </p>}
       <Tabela titulo="Pedidos atribuídos" colunas={colunasPedidos} vazio={vazio}
-        linhas={relatorio.pedidos.map((row) => [row.campanha ?? "Campanha não informada", row.anuncio, dataBr(row.conversa),
+        linhas={relatorio.pedidos.map((row) => [row.campanha ?? "Campanha não informada", row.anuncio, dataBr(row.clique), dataBr(row.conversa),
           dataBr(row.emissao), vinculos[row.vinculo], dinheiro(row.receita_centavos)])}>
         {relatorio.limitado && <p className="metricas-unit">Até 100 resultados, começando pelas emissões mais recentes.</p>}
       </Tabela>

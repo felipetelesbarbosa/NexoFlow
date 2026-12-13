@@ -780,7 +780,7 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
   const valor = {
     conta: "101", moeda: "BRL", fuso: "America/Belem", atribuicao: "7 dias",
     investimento: "251.02", conversas: "70", pedidos: 3, receita_centavos: 46120,
-    primeiras_compras: 2, novos_clientes_historicos: 2, cac_historico_centavos: 12551, cpa_centavos: 8367, roas: "1.84", cac_centavos: 12551,
+    compradores: 3, primeiras_compras: 2, novos_clientes_historicos: 2, cac_historico_centavos: 12551, cpa_centavos: 8367, roas: "1.84", cac_centavos: 8367,
     cobertura_parcial: true, conversas_parciais: false,
   };
   const buscas = [];
@@ -793,9 +793,9 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
     };
     if (pathname.endsWith("/pedidos-anuncios")) {
       buscas.push([searchParams.get("tipo"), searchParams.get("identificador")]);
-      return route.fulfill({ json: { ...report, encontrado: true, cobertura: "parcial", limitado: false,
-        pedidos: [{ anuncio: "789", campanha: "Campanha de teste", conversa: report.inicio,
-          emissao: report.inicio, vinculo: "posterior", receita_centavos: 14900 }],
+      return route.fulfill({ json: { ...report, fonte_disponivel: true, encontrado: true, cobertura: "parcial", limitado: false,
+        pedidos: [{ anuncio: "789", campanha: "Campanha de teste", clique: report.fim, conversa: report.fim,
+          emissao: "2026-12-01", vinculo: "posterior", receita_centavos: 14900 }],
       } });
     }
     if (pathname.endsWith("/anuncios")) return route.fulfill({ json: {
@@ -818,15 +818,22 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
   await expect(menu.locator("option")).toHaveCount(9);
   const cards = page.getByRole("region", { name: "Indicadores de anúncios" });
   for (const [label, amount] of [["Investimento", "251,02"], ["Receita atribuída", "461,20"],
-    ["Pedidos atribuídos", "3"], ["Conversas iniciadas", "70"], ["CPA", "83,67"], ["ROAS", "1,84×"], ["CAC de novos clientes", "125,51"]]) {
+    ["Pedidos atribuídos", "3"], ["Conversas iniciadas", "70"], ["CPA", "83,67"], ["ROAS", "1,84×"],
+    ["Compradores distintos", "3"], ["CAC do período", "83,67"], ["CAC de novos clientes", "125,51"]]) {
     await expect(cards.locator("article").filter({ has: page.getByRole("heading", { name: label, exact: true }) })).toContainText(amount);
   }
   await expect(page.getByText(/Dados parciais/)).toBeVisible();
   await expect(page.getByRole("heading", { name: "5 anúncios com maior investimento" })).toBeVisible();
+  await expect(page.getByRole("row", { name: /Campanha de teste/ })).toContainText("83,67");
+  await expect(page.getByText(/Apuração preliminar por data do clique/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  // A API anterior não expunha o divisor do CAC do período.
+  delete valor.compradores;
   await page.getByLabel("Início", { exact: true }).fill("2026-11-01");
   await page.getByLabel("Fim", { exact: true }).fill("2026-11-24");
   await page.getByRole("button", { name: "Aplicar período" }).click();
-  await expect(page.getByText("01/11/2026 a 24/11/2026 · Belém")).toBeVisible();
+  await expect(page.getByText("01/11/2026 a 24/11/2026 · Fuso da conta Meta")).toBeVisible();
+  await expect(cards.locator("article").filter({ hasText: "CAC do período" })).toContainText("Cálculo pendente");
 
   await menu.selectOption("pedidos-dos-anuncios");
   await expect(page.getByRole("heading", { name: "Pedidos dos Anúncios" })).toBeVisible();
@@ -837,6 +844,7 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
     await page.getByRole("button", { name: "Buscar pedidos" }).click();
     await expect(page.getByText("01/11/2026 a 24/11/2026 · ID " + id)).toBeVisible();
     await expect(page.getByRole("cell", { name: /149,00/ })).toBeVisible();
+    await expect(page.getByRole("cell", { name: "01/12/2026" })).toBeVisible();
   }
   expect(buscas).toEqual([["campanha", "123"], ["grupo", "456"], ["anuncio", "789"]]);
 
