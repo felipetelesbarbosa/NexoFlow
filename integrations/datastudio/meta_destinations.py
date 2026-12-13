@@ -37,7 +37,8 @@ PERIOD_METRICS = {
     "primeiros_clientes_periodo": "Clientes com primeira compra atribuída no período",
     "cpa_periodo": "Custo por venda",
     "roas_periodo": "Retorno sobre anúncios",
-    "cac_periodo": "Custo por cliente com primeira compra no período",
+    "cac_periodo": "Custo por comprador distinto atribuído no período",
+    "clientes_atribuidos_no_periodo": "Compradores distintos atribuídos no período",
 }
 PERIOD_STATES = {
     "status_cpa_periodo": "Situação do custo por venda",
@@ -191,9 +192,10 @@ def install(conn):
                 origin,
                 "conta/moeda/fuso/política no período",
                 "razão das somas"
-                if key in {"roas", "cpa"}
+                if key in {"roas", "cpa", "roas_periodo", "cpa_periodo", "cac_periodo"}
                 else "distintos"
-                if key in {"anuncios", "conversas_weni"}
+                if key
+                in {"anuncios", "conversas_weni", "clientes_atribuidos_no_periodo"}
                 else "soma",
                 "indisponível se nenhum fato informar a métrica"
                 if key == "conversas_meta_informadas"
@@ -328,11 +330,11 @@ def install_commercial(conn):
 
 
 def install_period_attribution(conn):
-    conn.execute("""CREATE OR REPLACE FUNCTION farma.ds_atribuicao_periodo_v1(
+    conn.execute("""CREATE OR REPLACE FUNCTION farma.ds_atribuicao_periodo_v2(
         inicio date,fim date,resumo boolean)
     RETURNS TABLE(conta_id text,moeda text,fuso text,politica_atribuicao text,ad text,
       pedidos numeric,receita numeric,diretos numeric,receita_direta numeric,
-      posteriores numeric,receita_posterior numeric,primeiros numeric,parciais bigint)
+      posteriores numeric,receita_posterior numeric,primeiros numeric,parciais bigint,compradores numeric)
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $fn$
       WITH ativos AS (
         SELECT DISTINCT b.conta_id,b.moeda,b.fuso,b.politica_atribuicao,b.anuncio_id
@@ -350,40 +352,67 @@ def install_period_attribution(conn):
           ORDER BY (d.registro->>'payload_api_json')::jsonb->'nf_pedidos_periodo_v1'->>'coletado_em' DESC NULLS LAST,
             d.registro->>'data' DESC LIMIT 1
         ) p ON true
-      ), por_anuncio AS (
-        SELECT a.*, coalesce(a.evidence->>'cobertura'='conferida'
-           AND (a.evidence->>'inicio')::date<=inicio AND (a.evidence->>'fim')::date>=fim,false) completo,
-           p.*
-        FROM pacotes a CROSS JOIN LATERAL (
-          SELECT count(*) n,sum((x->>'receita')::numeric) valor,
-            count(*) FILTER(WHERE x->>'vinculo'='direto') d,
-            sum((x->>'receita')::numeric) FILTER(WHERE x->>'vinculo'='direto') vd,
-            count(*) FILTER(WHERE x->>'vinculo'='posterior') t,
-            sum((x->>'receita')::numeric) FILTER(WHERE x->>'vinculo'='posterior') vt,
-            count(*) FILTER(WHERE (x->>'primeira_compra_desde')::date<=inicio
-              AND ((x->>'compra_anterior') IS NULL OR (x->>'compra_anterior')::date<inicio)) novos,
-            count(*) FILTER(WHERE ((x->>'compra_anterior') IS NULL OR (x->>'compra_anterior')::date<inicio)
-              AND ((x->>'primeira_compra_desde') IS NULL OR (x->>'primeira_compra_desde')::date>inicio)) incertos
-          FROM jsonb_array_elements(a.evidence->'pedidos') x
-          WHERE (x->>'emissao')::date BETWEEN inicio AND fim
-            AND (x->>'abertura')::date BETWEEN inicio AND fim
-        ) p
+      ), validados AS (
+        SELECT a.*, coalesce(a.evidence->>'criterio'='clique_168h'
+          AND jsonb_typeof(a.evidence->'pedidos')='array',false) vigente
+        FROM pacotes a
+      ), linhas AS (
+        -- A data do clique já está no fuso Meta. A compra pode cair no mês seguinte.
+        SELECT a.conta_id,a.moeda,a.fuso,a.politica_atribuicao,a.anuncio_id,
+          coalesce(a.vigente AND a.evidence->>'cobertura'='conferida'
+            AND (a.evidence->>'inicio')::date<=inicio AND (a.evidence->>'fim')::date>=fim
+            AND (x IS NULL OR x->>'clique' IS NOT NULL),false) completo,
+          CASE WHEN x->>'clique' IS NOT NULL THEN x END pedido
+        FROM validados a LEFT JOIN LATERAL jsonb_array_elements(
+          CASE WHEN a.vigente THEN a.evidence->'pedidos' ELSE '[]'::jsonb END
+        ) x ON x->>'clique' IS NULL OR (x->>'clique')::date BETWEEN inicio AND fim
+      ), grupos AS (
+        SELECT conta_id,moeda,fuso,politica_atribuicao,
+          CASE WHEN resumo THEN NULL ELSE anuncio_id END ad,
+          count(pedido) n,sum((pedido->>'receita')::numeric) valor,
+          count(*) FILTER(WHERE pedido->>'vinculo'='direto') d,
+          sum((pedido->>'receita')::numeric) FILTER(WHERE pedido->>'vinculo'='direto') vd,
+          count(*) FILTER(WHERE pedido->>'vinculo'='posterior') t,
+          sum((pedido->>'receita')::numeric) FILTER(WHERE pedido->>'vinculo'='posterior') vt,
+          count(*) FILTER(WHERE (pedido->>'emissao')::date BETWEEN inicio AND fim
+            AND (pedido->>'primeira_compra_desde')::date<=inicio
+            AND ((pedido->>'compra_anterior') IS NULL OR (pedido->>'compra_anterior')::date<inicio)) novos,
+          count(*) FILTER(WHERE (pedido->>'emissao')::date BETWEEN inicio AND fim
+            AND ((pedido->>'compra_anterior') IS NULL OR (pedido->>'compra_anterior')::date<inicio)
+            AND ((pedido->>'primeira_compra_desde') IS NULL OR (pedido->>'primeira_compra_desde')::date>inicio)) incertos,
+          count(DISTINCT anuncio_id) FILTER(WHERE NOT completo) parciais,
+          count(DISTINCT nullif(pedido->>'comprador','')) clientes,
+          count(nullif(pedido->>'comprador','')) identificados
+        FROM linhas GROUP BY 1,2,3,4,5
       )
-      SELECT a.conta_id,a.moeda,a.fuso,a.politica_atribuicao,
-        CASE WHEN resumo THEN NULL ELSE a.anuncio_id END,
-        CASE WHEN sum(n)>0 OR bool_and(completo) THEN sum(n) END,
-        CASE WHEN sum(n)>0 OR bool_and(completo) THEN coalesce(sum(valor),0) END,
-        CASE WHEN sum(d)>0 OR bool_and(completo) THEN sum(d) END,
-        CASE WHEN sum(d)>0 OR bool_and(completo) THEN coalesce(sum(vd),0) END,
-        CASE WHEN sum(t)>0 OR bool_and(completo) THEN sum(t) END,
-        CASE WHEN sum(t)>0 OR bool_and(completo) THEN coalesce(sum(vt),0) END,
-        CASE WHEN sum(novos)>0 OR bool_and(completo AND incertos=0) THEN sum(novos) END,
-        count(*) FILTER(WHERE NOT completo OR incertos>0)
-      FROM por_anuncio a GROUP BY 1,2,3,4,5
+      SELECT conta_id,moeda,fuso,politica_atribuicao,ad,
+        CASE WHEN n>0 OR parciais=0 THEN n END,
+        CASE WHEN n>0 OR parciais=0 THEN coalesce(valor,0) END,
+        CASE WHEN d>0 OR parciais=0 THEN d END,
+        CASE WHEN d>0 OR parciais=0 THEN coalesce(vd,0) END,
+        CASE WHEN t>0 OR parciais=0 THEN t END,
+        CASE WHEN t>0 OR parciais=0 THEN coalesce(vt,0) END,
+        CASE WHEN novos>0 OR (parciais=0 AND incertos=0) THEN novos END,
+        parciais,
+        CASE WHEN n=identificados AND (n>0 OR parciais=0) THEN clientes END
+      FROM grupos
+    $fn$""")
+    # A assinatura anterior permanece disponível sem expor as chaves de comprador.
+    conn.execute("""CREATE OR REPLACE FUNCTION farma.ds_atribuicao_periodo_v1(
+        inicio date,fim date,resumo boolean)
+    RETURNS TABLE(conta_id text,moeda text,fuso text,politica_atribuicao text,ad text,
+      pedidos numeric,receita numeric,diretos numeric,receita_direta numeric,
+      posteriores numeric,receita_posterior numeric,primeiros numeric,parciais bigint)
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+      SELECT a.conta_id,a.moeda,a.fuso,a.politica_atribuicao,a.ad,a.pedidos,a.receita,
+        a.diretos,a.receita_direta,a.posteriores,a.receita_posterior,a.primeiros,a.parciais
+      FROM farma.ds_atribuicao_periodo_v2(inicio,fim,resumo) a
     $fn$""")
     conn.execute(
-        "REVOKE ALL ON FUNCTION farma.ds_atribuicao_periodo_v1(date,date,boolean) FROM PUBLIC"
+        "REVOKE ALL ON FUNCTION farma.ds_atribuicao_periodo_v1(date,date,boolean), "
+        "farma.ds_atribuicao_periodo_v2(date,date,boolean) FROM PUBLIC"
     )
     conn.execute(
-        "GRANT EXECUTE ON FUNCTION farma.ds_atribuicao_periodo_v1(date,date,boolean) TO nf_ds_farma_read"
+        "GRANT EXECUTE ON FUNCTION farma.ds_atribuicao_periodo_v1(date,date,boolean), "
+        "farma.ds_atribuicao_periodo_v2(date,date,boolean) TO nf_ds_farma_read"
     )

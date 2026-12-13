@@ -76,9 +76,12 @@ def test_two_stage_population_shared_grain_and_lost_ack(store):  # noqa: F811
                 "inicio": "2026-11-01",
                 "fim": "2026-11-04",
                 "cobertura": "conferida",
+                "criterio": "clique_168h",
                 "pedidos": [
                     {
                         "abertura": "2026-11-02",
+                        "clique": "2026-11-02",
+                        "comprador": "a",
                         "emissao": "2026-11-02",
                         "receita": "48",
                         "vinculo": "direto",
@@ -156,7 +159,8 @@ def test_two_stage_population_shared_grain_and_lost_ack(store):  # noqa: F811
         )["rows"][0]
         assert [Decimal(str(x)) for x in wide[:3]] == [1, 48, 14]
         assert abs(Decimal(str(wide[3])) - Decimal(48) / 14) < Decimal("1e-12")
-        assert wide[4:] == [None, "Sem primeira compra atribuída"]
+        assert Decimal(wide[4]) == 14
+        assert wide[5] is None
         assert [Decimal(str(x)) for x in narrow[:5]] == [1, 48, 2, 24, 2]
         assert narrow[5] is None
         states = [
@@ -414,3 +418,112 @@ def test_native_postgres_with_lost_batch_response(store, tmp_path, monkeypatch):
     assert corrected["applied"], corrected
     assert recovered.finish(complete=True)["state"] == "READY"
     assert published() == 8
+
+
+def test_cac_counts_distinct_buyers_across_ads_by_click_date(store):  # noqa: F811
+    with store.connect() as conn:
+        grants(conn, "FARMA")
+    rev = begin(store)
+    facts, daily = [], []
+    for account in ("same", "different", "legacy", "unknown"):
+        for ad in ("1", "2"):
+            for day in ("2026-11-30", "2026-12-01"):
+                base = dict(
+                    chave=f"{account}-{ad}-{day}",
+                    segmento="FARMA",
+                    classificacao="FARMA",
+                    conta_id=account,
+                    anuncio_id=ad,
+                    data=day,
+                    moeda="BRL",
+                    fuso="America/Belem",
+                    politica_atribuicao="A",
+                )
+                facts.append(
+                    row(
+                        "BI_Meta_Resultados",
+                        **base,
+                        impressoes=1,
+                        investimento_original="250.00",
+                        investimento_atribuivel="216.93",
+                        eventos_ctwa=1,
+                    )
+                )
+                payload = {
+                    "nf_destino_v1": dict(configurado="FARMA", eventos={"WA_1": 1})
+                }
+                if day == "2026-12-01":
+                    purchase = dict(
+                        abertura=day,
+                        emissao=day,
+                        receita="156.10",
+                        vinculo="direto",
+                        compra_anterior="2026-11-01",
+                    )
+                    packet = payload["nf_pedidos_periodo_v1"] = dict(
+                        coletado_em="2026-12-10T00:00:00+00:00",
+                        inicio="2026-11-01",
+                        fim=day,
+                        cobertura="conferida",
+                        pedidos=[purchase],
+                    )
+                    if account != "legacy":
+                        packet["criterio"] = "clique_168h"
+                        purchase["clique"] = "2026-11-30"
+                        if account != "unknown":
+                            purchase["comprador"] = (
+                                ad if account == "different" else "x"
+                            )
+                daily.append(
+                    row("Meta_Ads_Diario", **base, payload_api_json=json.dumps(payload))
+                )
+    batch(store, rev, "BI_Meta_Resultados", facts)
+    batch(store, rev, "Meta_Ads_Diario", daily)
+    finish(store, rev)
+    update_farma_report(store, rev, destinations=True)
+    reader = Reader(DSN, "homologacao", "FARMA")
+    fields = [
+        "conta_id",
+        "pedidos_atribuidos_periodo",
+        "receita_atribuida_periodo",
+        "cpa_periodo",
+        "roas_periodo",
+        "primeiros_clientes_periodo",
+        "clientes_atribuidos_no_periodo",
+        "cac_periodo",
+        "status_cac_periodo",
+    ]
+
+    def summary(day):
+        rows = reader.query(PERIOD[1], fields, day, day, [], {})["rows"]
+        return {account: values for account, *values in rows}
+
+    november = summary("2026-11-30")
+    for account, customers, cac in (("same", 1, "433.86"), ("different", 2, "216.93")):
+        values = november[account]
+        numbers = [Decimal(str(x)) for x in values[:-1]]
+        assert numbers[:3] == [2, Decimal("312.20"), Decimal("216.93")]
+        assert numbers[3].quantize(Decimal("0.01")) == Decimal("0.72")
+        assert numbers[4:] == [0, customers, Decimal(cac)]
+        assert values[-1] is None
+    assert november["legacy"] == [None] * 7 + ["Sem dados suficientes"]
+    assert november["unknown"][-3:] == [None, None, "Sem dados suficientes"]
+    december = summary("2026-12-01")
+    assert Decimal(december["same"][0]) == 0
+    assert Decimal(december["same"][5]) == 0
+    assert december["same"][-2:] == [None, "Sem comprador atribuído"]
+    assert december["legacy"] == [None] * 7 + ["Sem dados suficientes"]
+    with pytest.raises(StorageError):
+        reader.query(PERIOD[0], ["comprador"], "2026-11-30", "2026-11-30", [], {})
+    with store.connect() as conn:
+        conn.execute("SET LOCAL ROLE nf_ds_farma_read")
+        legacy = conn.execute(
+            "SELECT * FROM farma.ds_atribuicao_periodo_v1('2026-11-30','2026-11-30',true) "
+            "WHERE conta_id='same'"
+        ).fetchone()
+        assert legacy["pedidos"] == 2
+        assert "compradores" not in legacy
+        assert conn.execute(
+            "SELECT compradores FROM farma.ds_atribuicao_periodo_v2('2026-11-30','2026-11-30',true) "
+            "WHERE conta_id='same'"
+        ).fetchone()["compradores"] == 1

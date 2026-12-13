@@ -364,13 +364,13 @@ test('visão Weni ausente é explícita e não se torna período zerado',()=>{
 
 test('CAC dinâmico envia cada recorte e mantém o estado do leitor', () => {
  const f=fixture(p=>result(p,p.start==='2026-11-01'
-  ? [[null,'Sem primeira compra atribuída']]
+  ? [[null,'Sem comprador atribuído']]
   : [[125,null]]));
  const r=request(['cac_periodo','status_cac_periodo']);
  r.configParams.tabela='Resumo_Anuncios_Veiculados_FARMA';
  r.dimensionsFilters=[];
  for(const [startDate,expected] of [
-  ['2026-11-01',[null,'Sem primeira compra atribuída']],
+  ['2026-11-01',[null,'Sem comprador atribuído']],
   ['2026-11-02',[125,null]],
  ]){
   r.dateRange={startDate,endDate:'2026-11-18'};

@@ -40,6 +40,7 @@ for name, fields, period in meta_destinations.specs():
                 "cpa_periodo": "money_max",
                 "roas_periodo": "max",
                 "cac_periodo": "money_max",
+                "clientes_atribuidos_no_periodo": "max",
                 "receita_atribuida_periodo": "money",
                 "cpa": "max",
                 "roas": "max",

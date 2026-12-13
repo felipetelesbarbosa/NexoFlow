@@ -1547,6 +1547,7 @@ var NexoDSSchemas={
       "cpa_periodo",
       "roas_periodo",
       "cac_periodo",
+      "clientes_atribuidos_no_periodo",
       "status_cpa_periodo",
       "status_roas_periodo",
       "status_cac_periodo"
@@ -1567,7 +1568,8 @@ var NexoDSSchemas={
       "primeiros_clientes_periodo": "Clientes com primeira compra atribuída no período",
       "cpa_periodo": "Custo por venda",
       "roas_periodo": "Retorno sobre anúncios",
-      "cac_periodo": "Custo por cliente com primeira compra no período",
+      "cac_periodo": "Custo por comprador distinto atribuído no período",
+      "clientes_atribuidos_no_periodo": "Compradores distintos atribuídos no período",
       "status_cpa_periodo": "Situação do custo por venda",
       "status_roas_periodo": "Situação do retorno sobre anúncios",
       "status_cac_periodo": "Situação do custo por cliente"
@@ -1576,6 +1578,7 @@ var NexoDSSchemas={
       "cpa_periodo": "money_max",
       "roas_periodo": "max",
       "cac_periodo": "money_max",
+      "clientes_atribuidos_no_periodo": "max",
       "receita_atribuida_periodo": "money",
       "cpa": "max",
       "roas": "max",
@@ -1625,6 +1628,7 @@ var NexoDSSchemas={
       "cpa_periodo": "number",
       "roas_periodo": "number",
       "cac_periodo": "number",
+      "clientes_atribuidos_no_periodo": "number",
       "status_cpa_periodo": "text",
       "status_roas_periodo": "text",
       "status_cac_periodo": "text"
@@ -1671,6 +1675,7 @@ var NexoDSSchemas={
       "cpa_periodo",
       "roas_periodo",
       "cac_periodo",
+      "clientes_atribuidos_no_periodo",
       "status_cpa_periodo",
       "status_roas_periodo",
       "status_cac_periodo"
@@ -1691,7 +1696,8 @@ var NexoDSSchemas={
       "primeiros_clientes_periodo": "Clientes com primeira compra atribuída no período",
       "cpa_periodo": "Custo por venda",
       "roas_periodo": "Retorno sobre anúncios",
-      "cac_periodo": "Custo por cliente com primeira compra no período",
+      "cac_periodo": "Custo por comprador distinto atribuído no período",
+      "clientes_atribuidos_no_periodo": "Compradores distintos atribuídos no período",
       "status_cpa_periodo": "Situação do custo por venda",
       "status_roas_periodo": "Situação do retorno sobre anúncios",
       "status_cac_periodo": "Situação do custo por cliente"
@@ -1700,6 +1706,7 @@ var NexoDSSchemas={
       "cpa_periodo": "money_max",
       "roas_periodo": "max",
       "cac_periodo": "money_max",
+      "clientes_atribuidos_no_periodo": "max",
       "receita_atribuida_periodo": "money",
       "cpa": "max",
       "roas": "max",
@@ -1747,6 +1754,7 @@ var NexoDSSchemas={
       "cpa_periodo": "number",
       "roas_periodo": "number",
       "cac_periodo": "number",
+      "clientes_atribuidos_no_periodo": "number",
       "status_cpa_periodo": "text",
       "status_roas_periodo": "text",
       "status_cac_periodo": "text"
