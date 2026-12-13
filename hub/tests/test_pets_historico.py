@@ -303,3 +303,39 @@ def test_historico_recusa_escritor_e_usa_sessao_ociosa_no_http(
     assert banco.execute(
         "SELECT pg_try_advisory_xact_lock(hashtext(current_database()),hashtext('pet-pedidos'))"
     ).fetchone()[0]
+
+
+def test_primeira_posicao_errada_preserva_recibo_e_isola_geracao(
+    banco, historico, monkeypatch
+):
+    from hashlib import sha256
+
+    from psycopg.types.json import Jsonb
+
+    raiz = sha256(b"pet-v1|2026-11-01|2026-11-01|1|2").hexdigest()
+    antigo = {"pedidos": ["99", "2"]}
+    banco.execute(
+        "INSERT INTO recibos VALUES ('historico-pagina',%s,%s)",
+        (raiz + ".16.1", Jsonb(antigo)),
+    )
+    monkeypatch.setattr(historico, "ancora", lambda *_: ("1", 2))
+    ler = MagicMock(return_value=([pedido(1), pedido(2)], 2))
+    monkeypatch.setattr(historico, "consultar", ler)
+    parcial = rodada(historico)
+    assert (
+        not parcial["cobertura_completa"] and parcial["motivo"] == "RECIBO_INCOMPATIVEL"
+    )
+    ler.assert_not_called()
+    completo = rodada(historico)
+    assert (
+        completo["geracao"] == parcial["geracao"] + 1 and completo["cobertura_completa"]
+    )
+    assert banco.execute("SELECT pedido FROM pedidos ORDER BY pedido").fetchall() == [
+        ("1",),
+        ("2",),
+    ]
+    assert banco.execute(
+        "SELECT resultado FROM recibos WHERE rotina='historico-pagina' AND execucao=%s",
+        (raiz + ".16.1",),
+    ).fetchone() == (antigo,)
+    ler.assert_called_once()

@@ -49,7 +49,10 @@ def validar_posicoes(progresso):
         and total >= 0
         and (texto(progresso["primeiro"]) if total else progresso["primeiro"] == "")
         and all(texto(oid) for oid in lidos.values())
-        and len(set(lidos.values())) == len(lidos),
+        and len(set(lidos.values())) == len(lidos)
+        and all(
+            (pos == "0") == (oid == progresso["primeiro"]) for pos, oid in lidos.items()
+        ),
         "Âncora ou posições lidas incompatíveis",
     )
     # O leitor indexa lidos a partir de zero e páginas a partir de um.
@@ -87,7 +90,7 @@ def repasse_embutido(r):
     )
 
 
-def eventos_do_recibo(rotina, execucao, recibo):
+def eventos_do_recibo(rotina, execucao, recibo, agora):
     """Normaliza só as provas de fila, sem copiar campos auxiliares para o controle."""
     dias = recibo["dias"]
     exigir(
@@ -100,6 +103,7 @@ def eventos_do_recibo(rotina, execucao, recibo):
         "Identidade do recibo divergente",
     )
     leitura = instante(recibo["leitura"])
+    exigir(leitura <= agora, "Confirmação futura")
     noturno = rotina == "noturno"
     instalado = "fila" in recibo
     fonte = recibo["fila"] if instalado else recibo
@@ -160,6 +164,9 @@ def eventos_do_recibo(rotina, execucao, recibo):
             )
         dados = {**janela, **item}
         origem = dados.get("noturno", dados.get("origem_noturno"))
+        # A confirmação é posterior à escrita. Exigir um corte da mesma
+        # execução, sem tolerância arbitrária nem usar a data de envio anterior.
+        corte = instante(recibo.get("corte", leitura))
         if "repasse" in dados:
             repasse = repasse_embutido(dados["repasse"])
             exigir(
@@ -167,9 +174,19 @@ def eventos_do_recibo(rotina, execucao, recibo):
                 "Repasse diário divergente",
             )
             origem = repasse["execucao"]
+            if origem == execucao and "corte" not in recibo:
+                corte = repasse["instante"]
+        exigir(corte <= leitura, "Confirmação anterior ao corte")
+        consultas = dados.get("consultas")
+        if "consultas" in dados:
+            exigir(type(consultas) is int and consultas >= 0, "Consultas inválidas")
+        if consultas == 0 or dia in recibo.get("adiadas", {}):
+            exigir(ordem is None and not consultas, "Repasse em dia adiado")
+            continue
         yield (
             dia,
             dict(
+                corte=corte,
                 leitura=leitura,
                 rotina=rotina,
                 execucao=execucao,
@@ -185,10 +202,16 @@ def ler_recibos(db, dias):
     # A revisão inclui também os adiamentos e as tentativas sem repasse.
     fontes = db.execute("""SELECT rotina,execucao,resultado FROM recibos
         WHERE rotina IN ('noturno','incremental') ORDER BY rotina,execucao""").fetchall()
+    agora = (
+        db.execute("SELECT transaction_timestamp()")
+        .fetchone()[0]
+        .astimezone(ZONE)
+        .isoformat()
+    )
     por_id = {}
     for rotina, execucao, recibo in fontes:
         exigir(isinstance(recibo.get("dias"), dict), "Recibo sem dias")
-        for dia, evento in eventos_do_recibo(rotina, execucao, recibo):
+        for dia, evento in eventos_do_recibo(rotina, execucao, recibo, agora):
             oid = evento["dados"].get("id")
             if oid is not None:
                 exigir(
@@ -200,18 +223,48 @@ def ler_recibos(db, dias):
     return fontes, historico
 
 
-def reconstruir(eventos, controle, fila):
+def ordem_recebimento(dia, controle, espera, envio, recebimento):
+    # O executor retoma primeiro uma interrupção por 429 comprovada no
+    # recibo anterior. Depois vem o dia obrigatório e a ordem do Noturno.
+    if espera is not None:
+        exigir(
+            isinstance(espera, dict)
+            and espera.get("segmento") == "PET"
+            and espera.get("dia") == dia
+            and espera.get("geracao") == controle["geracao"]
+            and all(
+                type(espera.get(k)) is int and espera[k] > 0
+                for k in ("limite", "pagina")
+            )
+            and envio["instante"]
+            <= instante(espera["retomar_em"])
+            <= recebimento["corte"],
+            "Interrupção sem prova ou prazo ainda vigente",
+        )
+    return (
+        recebimento["ordem"],
+        espera is None,
+        dia != recebimento["corte"][:10],
+        envio["ordem"],
+    )
+
+
+def reconstruir(dia, eventos, controle, fila, recebimentos):
     """Uma tentativa Incremental consome a prioridade mesmo sem baixa."""
-    pendente = consumido = anterior = None
-    tentativas = -1
-    for evento in sorted(eventos, key=lambda e: e["leitura"]):
+    pendente = consumido = anterior = espera = None
+    tentativas = 0
+    for evento in sorted(eventos, key=lambda e: e["corte"]):
         dados = evento["dados"]
-        leitura = evento["leitura"]
+        leitura = evento["corte"]
         if leitura < controle["primeira_observacao"]:
             exigir(dados.get("id") != controle["id"], "Histórico anterior à janela")
             continue
-        exigir(leitura != anterior, "Execuções simultâneas sem ordem comprovada")
-        anterior = leitura
+        exigir(leitura <= controle["atualizado_legado"], "Corte posterior à janela")
+        exigir(
+            anterior is None or anterior < leitura,
+            "Execuções simultâneas sem ordem comprovada",
+        )
+        anterior = evento["leitura"]
         exigir(
             dados.get("id", controle["id"]) == controle["id"]
             and dados.get("geracao", controle["geracao"]) == controle["geracao"]
@@ -225,13 +278,14 @@ def reconstruir(eventos, controle, fila):
                 == controle["primeira_observacao"],
                 "Primeira observação divergente",
             )
-        if "tentativas" in dados:
-            n = dados["tentativas"]
-            exigir(
-                type(n) is int and tentativas < n <= controle["tentativas"],
-                "Tentativas divergentes",
-            )
-            tentativas = n
+        # Uma rodada com várias páginas é uma única tentativa. Uma contagem
+        # explícita fixa o novo mínimo mesmo se a próxima rodada a omitir.
+        minimo = tentativas + 1
+        tentativas = dados.get("tentativas", minimo)
+        exigir(
+            type(tentativas) is int and minimo <= tentativas <= controle["tentativas"],
+            "Tentativas divergentes",
+        )
         if "noturno" in dados:
             exigir(
                 dados.get("origem") == fila.get("origem"), "Origem da fila divergente"
@@ -248,8 +302,12 @@ def reconstruir(eventos, controle, fila):
                     "Recebimento de outra origem",
                 )
                 consumido = pendente["execucao"]
+                recebimentos.setdefault((consumido, evento["execucao"]), []).append(
+                    ordem_recebimento(dia, controle, espera, pendente, evento)
+                )
                 pendente = None
         elif ordem is not None:
+            espera = dados.get("espera")
             if pendente:
                 exigir(origem == pendente["execucao"], "Novo envio antes do consumo")
                 continue
@@ -260,7 +318,7 @@ def reconstruir(eventos, controle, fila):
     return pendente, consumido
 
 
-def traduzir(dia, progresso, atualizado, entrada, eventos):
+def traduzir(dia, progresso, atualizado, entrada, eventos, recebimentos):
     validar_posicoes(progresso)
     progresso = progresso or {}
     fila = progresso.get("_nf_fila", {})
@@ -269,6 +327,9 @@ def traduzir(dia, progresso, atualizado, entrada, eventos):
         isinstance(fila, dict) and (not embutida or fila), "Controle legado inválido"
     )
     controle = dict(atualizado_legado=atualizado, fila_embutida=embutida)
+    if "origem" in fila:
+        exigir(fila["origem"] is None or texto(fila["origem"]), "Origem inválida")
+        controle["origem_legada"] = fila["origem"]
     if entrada is not None:
         exigir(
             set(entrada)
@@ -338,13 +399,15 @@ def traduzir(dia, progresso, atualizado, entrada, eventos):
         primeira_observacao=primeira,
         origem="legado",
     )
-    pendente, consumido = reconstruir(eventos, controle, fila)
+    pendente, consumido = reconstruir(dia, eventos, controle, fila, recebimentos)
     exigir((pendente is not None) == (entrada is not None), "Prioridade divergente")
 
     instalado = bool({"noturno", "noturno_consumido", "reler_em"}.intersection(fila))
     if instalado:
         exigir(
-            not {"repasse", "espera"}.intersection(fila) and "reler_em" in fila,
+            not {"repasse", "espera"}.intersection(fila)
+            and "reler_em" in fila
+            and "origem" in fila,
             "Formatos de controle conflitantes",
         )
         controle["reler_em"] = instante(fila["reler_em"])
@@ -442,13 +505,25 @@ def controles_legados(db, mapa):
         c["id"] for d, (_, _, c) in abertas.items() if d not in dias and "id" in c
     }
     fontes, historico = ler_recibos(db, dias)
-    previstos, ordens = {}, {}
-    posicoes = 0
+    previstos, ordens, recebimentos = {}, {}, {}
+    contagens = dict(
+        posicoes_com_prioridade=0,
+        leituras_pendentes=0,
+        leituras_pendentes_repasses=0,
+        janelas_sem_total=0,
+    )
     for dia in sorted(dias):
         progresso, atualizado, _ = abertas[dia]
         controle, ordem = traduzir(
-            dia, progresso, atualizado, repasses.get(dia), historico[dia]
+            dia, progresso, atualizado, repasses.get(dia), historico[dia], recebimentos
         )
+        if not progresso or progresso["total"] is None:
+            contagens["janelas_sem_total"] += 1
+        else:
+            faltam = progresso["total"] - len(progresso["lidos"])
+            contagens["leituras_pendentes"] += faltam
+            if "origem_noturno" in controle:
+                contagens["leituras_pendentes_repasses"] += faltam
         if "id" in controle:
             exigir(controle["id"] not in usados, "ID de janela em conflito")
             usados.add(controle["id"])
@@ -457,8 +532,14 @@ def controles_legados(db, mapa):
             ordens.setdefault(repasse["execucao"], []).append(
                 (ordem, repasse["ordem"], repasse["instante"])
             )
-            posicoes += len(progresso["fila"])
+            contagens["posicoes_com_prioridade"] += len(progresso["fila"])
         previstos[dia] = controle
+    for grupo in recebimentos.values():
+        grupo.sort()
+        exigir(
+            all(a[1:] < b[1:] for a, b in pairwise(grupo)),
+            "Ordem de recebimento divergente do envio",
+        )
     for grupo in ordens.values():
         # A data ocupa posição absoluta na rodada e relativa na lista filtrada.
         grupo.sort()
@@ -466,7 +547,7 @@ def controles_legados(db, mapa):
             all(a[1] < b[1] and a[2] == b[2] for a, b in pairwise(grupo)),
             "Ordem relativa do repasse divergente",
         )
-    return abertas, previstos, fontes, posicoes
+    return abertas, previstos, fontes, contagens
 
 
 def migrar(db, mapa, *, aplicar=None, reverter=None):
@@ -503,7 +584,7 @@ def migrar(db, mapa, *, aplicar=None, reverter=None):
             )
             db.execute("LOCK TABLE janelas IN SHARE ROW EXCLUSIVE MODE NOWAIT")
             db.execute("LOCK TABLE recibos IN SHARE MODE NOWAIT")
-        abertas, previstos, fontes, posicoes = controles_legados(db, mapa)
+        abertas, previstos, fontes, contagens = controles_legados(db, mapa)
         base = {dia: abertas[dia][:2] for dia in previstos}
         dados = [banco, esquema, mapa, base, fontes, previstos]
         chave = sha256(json.dumps(dados, sort_keys=True).encode()).hexdigest()
@@ -537,7 +618,7 @@ def migrar(db, mapa, *, aplicar=None, reverter=None):
             sha256=chave,
             janelas=len(previstos),
             repasses=len(mapa["repasses"]),
-            posicoes=posicoes,
+            **contagens,
         )
 
 

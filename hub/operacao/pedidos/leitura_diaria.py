@@ -2,7 +2,12 @@
 from order_history import HistoryQuery, identity, page_envelope
 
 
-def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel, *, relatar=None):
+def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel, *, relatar=None, invalidar=None):
+    def isolar(motivo):
+        if invalidar is not None:
+            invalidar(motivo)
+        return None, False
+
     def conferir(dados, consulta, numero):
         tamanho = consulta.limit
         linhas, total, _ = page_envelope(dados, consulta, numero)
@@ -31,6 +36,18 @@ def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel, *, relatar=None):
     if not disponivel():
         return anterior, False
     _, amostra = pagina(1, 1, "controle_inicial")
+    if anterior and anterior["total"] is not None:
+        # O total correto não comprova qual pedido ocupa cada posição.
+        for pos, oid in anterior["lidos"].items():
+            if (
+                not pos.isascii()
+                or not pos.isdecimal()
+                or str(int(pos)) != pos
+                or int(pos) >= anterior["total"]
+            ):
+                return isolar("POSICAO_INVALIDA")
+            if (pos == "0") != (oid == anterior["primeiro"]):
+                return isolar("ANCORA_DIVERGENTE")
     if amostra is None:
         return anterior, False
     linhas, total = amostra
@@ -65,6 +82,8 @@ def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel, *, relatar=None):
             return None, False
         for i, registro in enumerate(registros, start=(numero - 1) * tamanho):
             oid = identity(registro["capa"]["id"])
+            if (i == 0) != (oid == primeiro):
+                return isolar("ANCORA_DIVERGENTE")
             aceitar(oid, registro)
             lidos[str(i)] = oid
     anterior["fila"] = fila + repetir
@@ -74,6 +93,8 @@ def ler_dia(segmento, dia, anterior, ler, aceitar, disponivel, *, relatar=None):
     if fim is None:
         return anterior, False
     mesma_origem = fim[1] == total and (not total or identity(fim[0][0]["capa"]["id"]) == primeiro)
-    if not mesma_origem or len(lidos) != len(set(lidos.values())) or len(lidos) != total:
-        return None, False
+    if not mesma_origem or (total and lidos.get("0") != primeiro):
+        return isolar("ANCORA_DIVERGENTE")
+    if len(lidos) != len(set(lidos.values())) or len(lidos) != total:
+        return isolar("POSICOES_DIVERGENTES")
     return anterior, True

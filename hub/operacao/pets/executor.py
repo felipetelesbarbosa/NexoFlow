@@ -93,6 +93,8 @@ def conferir_fila_legada(controle, legado, geracao_progresso):
         return
     if (
         not isinstance(legado, dict)
+        or ("origem" in legado) != ("origem_legada" in controle)
+        or legado.get("origem") != controle.get("origem_legada")
         or type(legado.get("tentativas")) is not int
         or any(legado.get(k) != controle.get(k) for k in ("id", "tentativas"))
         or not mesmo_instante(
@@ -293,6 +295,7 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes):
         else:
             registros[oid] = record
 
+    invalidacoes = []
     progresso, ok = ler_dia(
         "PET",
         stamp,
@@ -301,6 +304,7 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes):
         aceitar,
         lambda: monotonic() < fim and chamadas < 24,
         relatar=relatar,
+        invalidar=invalidacoes.append,
     )
     # Se a âncora ou a contagem mudou, a página pertence a outro recorte.
     if progresso is None:
@@ -315,7 +319,11 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes):
             # não ter titular confirmado. Mantenha as demais posições.
             for pos, oid in list(lidos.items()):
                 if oid not in registros and oid not in divergentes:
-                    if oid not in versoes or not versoes[oid][2]:
+                    if (
+                        oid not in versoes
+                        or not versoes[oid][2]
+                        or versoes[oid][0] != dia
+                    ):
                         pendentes.add(oid)
                 if oid in pendentes or oid in divergentes:
                     del lidos[pos]
@@ -330,7 +338,9 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes):
         "titulares_divergentes": len(divergentes),
         "falhas": falhas,
     }
-    mudou = (
+    if invalidacoes:
+        resumo["motivo_releitura"] = invalidacoes[0]
+    mudou = bool(invalidacoes) or (
         anteriores is not None
         and anteriores["total"] is not None
         and progresso is not anteriores
@@ -530,6 +540,7 @@ def coletar_pedidos(db, rotina, execucao):
             if bloqueado:
                 break
             controle = controles.get(dia) or iniciar_controle(agora, rotina, execucao)
+            geracao_anterior = controle["geracao"]
             progresso = preparar_retomada(anteriores.get(dia), controle)
             resumo, progresso, registros, espera, mudou = ler_janela_pedidos(
                 sess, dia, hoje, progresso, versoes
@@ -543,6 +554,7 @@ def coletar_pedidos(db, rotina, execucao):
                     reaberta_de=controle["id"],
                 )
             if mudou:
+                resumo["geracao_invalidada"] = geracao_anterior
                 controle["geracao"] = uuid4().hex
             if controle.get("primeira_observacao") is None:
                 controle["primeira_observacao"] = agora.isoformat()
@@ -572,6 +584,8 @@ def coletar_pedidos(db, rotina, execucao):
             )
             controles[dia] = controle
             resumos[str(dia)] = {**resumo, **controle}
+            # A origem legada é parte da prova privada de integridade da fila.
+            resumos[str(dia)].pop("origem_legada", None)
             for oid, registro in registros.items():
                 if oid in pedidos:
                     raise HTTPException(409, "Pedido PET com datas divergentes")
@@ -636,6 +650,7 @@ def coletar_pedidos(db, rotina, execucao):
             execucao,
             {
                 "dias": resumos,
+                "corte": agora.isoformat(),
                 "estado": "concluida" if completo else "parcial",
                 "encaminhadas_ao_incremental": encaminhadas,
                 "recebidas_do_noturno": recebidas,

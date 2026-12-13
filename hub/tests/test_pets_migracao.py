@@ -118,7 +118,11 @@ def test_transfere_dois_ids_tres_posicoes_sem_perder_prioridade(pet, clock, lega
         db.execute(SQL_PRONTIDAO_JANELAS)
     plano = migrar(db, legado)
     assert not plano["aplicada"]
-    assert (plano["janelas"], plano["repasses"], plano["posicoes"]) == (4, 2, 3)
+    assert (plano["janelas"], plano["repasses"], plano["posicoes_com_prioridade"]) == (
+        4,
+        2,
+        3,
+    )
     assert estado(db) == antes and controles(db) == anterior
     revisao = plano["sha256"]
     aprovado = migrar(db, legado, aplicar=revisao)
@@ -344,7 +348,11 @@ def test_fila_embutida_ida_volta_prazo_e_prioridade(pet, clock, legado):
     embutir(db, legado)
     antes = estado(db)
     plano = migrar(db, legado)
-    assert (plano["janelas"], plano["repasses"], plano["posicoes"]) == (8, 2, 3)
+    assert (plano["janelas"], plano["repasses"], plano["posicoes_com_prioridade"]) == (
+        8,
+        2,
+        3,
+    )
     chave = plano["sha256"]
     migrar(db, legado, aplicar=chave)
     assert estado(db) == antes
@@ -777,3 +785,257 @@ def test_perda_de_prova_instalada_bloqueia_antes_do_get(pet, legado, clock, chav
         pet.run()
     assert falha.value.status_code == 503
     pet.session.get.assert_not_called()
+
+
+def primeira_posicao(db, mapa, oid):
+    mapa["repasses"]["2026-12-12"]["fila"] = [[1, 2]]
+    db.execute(
+        """UPDATE janelas SET progresso=progresso || %s WHERE dia='2026-12-12'""",
+        (Jsonb(dict(fila=[[1, 2]], lidos={"0": oid})),),
+    )
+
+
+def test_ancora_rejeita_posicao_zero_antes_de_migrar(pet, legado):
+    db = pet.observer
+    primeira_posicao(db, legado, "99")
+    antes = estado(db), controles(db)
+    with pytest.raises(ValueError):
+        migrar(db, legado)
+    assert (estado(db), controles(db)) == antes
+
+
+@pytest.mark.parametrize("alterar", [False, True])
+def test_ancora_retomada_diaria_exige_posicao_zero_correta(pet, legado, clock, alterar):
+    db = pet.observer
+    primeira_posicao(db, legado, "12")
+    migrar(db, legado, aplicar=migrar(db, legado)["sha256"])
+    if alterar:
+        primeira_posicao(db, legado, "99")
+    db.execute(
+        """INSERT INTO pedidos VALUES (%s, '2026-12-12', '{"owner":"12"}')""",
+        ("99" if alterar else "12",),
+    )
+    anterior = pet.run("origem", "noturno")
+    chamadas = []
+
+    def obter(url, *, params, **kw):
+        dia = int(params["dataInicio"][-2:])
+        if dia == 12:
+            chamadas.append((params["limite"], params["pagina"]))
+            return page(params, total=2, base=12)
+        return response(params)
+
+    pet.session.get.side_effect = obter
+    dia = "2026-12-12"
+    primeiro = pet.run("retomar")
+    resumo = primeiro["dias"][dia]
+    if alterar:
+        assert not resumo["fechado"] and not resumo["conferido_ate_o_corte"]
+        assert resumo["geracao_invalidada"] == "geracao-12" != resumo["geracao"]
+        assert resumo["motivo_releitura"] == "ANCORA_DIVERGENTE"
+        assert chamadas == [(1, 1)]
+        assert pet.run("retomar") == primeiro
+        assert pet.run("origem", "noturno") == anterior
+        assert dia in pet.run("sem-nova-prioridade")["adiadas"]
+        resumo = pet.run("nova-geracao", "noturno")["dias"][dia]
+        assert chamadas[1:] == [(1, 1), (8, 1), (1, 1)]
+    else:
+        assert chamadas == [(1, 1), (1, 2), (1, 1)]
+    assert resumo["fechado"] and resumo["lidos"] == resumo["informados"] == 2
+    assert db.execute(
+        """SELECT count(*) FROM pedidos WHERE dia='2026-12-12' AND pedido IN ('12','13')"""
+    ).fetchone() == (2,)
+
+
+@pytest.mark.parametrize("tentativas", [0, 1, 2])
+def test_minimo_de_tentativas_por_leitura_sem_contador(pet, legado, tentativas):
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=True)
+    db.execute(
+        """UPDATE janelas SET progresso=jsonb_set(progresso,'{_nf_fila,tentativas}',%s) WHERE dia='2026-12-12'""",
+        (Jsonb(tentativas),),
+    )
+    if tentativas < 2:
+        with pytest.raises(ValueError):
+            migrar(db, legado)
+    else:
+        assert migrar(db, legado)["repasses"] == 0
+
+
+@pytest.mark.parametrize(
+    "leitura", ["2026-12-13T06:00:00.000001-03:00", "2099-12-13T10:00:00-03:00"]
+)
+def test_corte_do_recebimento_nao_pode_suceder_atualizacao(pet, legado, leitura):
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=True)
+    db.execute(
+        """UPDATE recibos SET resultado=jsonb_set(resultado,'{leitura}',%s) WHERE rotina='incremental'""",
+        (Jsonb(leitura),),
+    )
+    with pytest.raises(ValueError):
+        migrar(db, legado)
+
+
+def inverter_recebimento(db):
+    db.execute("""UPDATE recibos SET resultado=jsonb_set(resultado,'{fila,recebidas_do_noturno}',
+            jsonb_build_array(resultado#>'{fila,recebidas_do_noturno,1}',resultado#>'{fila,recebidas_do_noturno,0}'))
+            WHERE rotina='incremental'""")
+
+
+def test_ordem_de_recebimento_invertida_exige_prioridade_comprovada(pet, legado):
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=True)
+    inverter_recebimento(db)
+    with pytest.raises(ValueError):
+        migrar(db, legado)
+    espera = dict(
+        segmento="PET",
+        dia="2026-12-07",
+        geracao="geracao-7",
+        limite=1,
+        pagina=1,
+        retomar_em="2026-12-13T00:30:00-03:00",
+    )
+    db.execute(
+        """UPDATE recibos SET resultado=jsonb_set(resultado,'{dias,2026-12-07,espera}',%s)
+                  WHERE rotina='noturno'""",
+        (Jsonb(espera),),
+    )
+    assert migrar(db, legado)["repasses"] == 0
+
+
+def test_origem_alterada_isoladamente_impede_get(pet, legado, clock):
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=True)
+    migrar(db, legado, aplicar=migrar(db, legado)["sha256"])
+    db.execute(
+        """UPDATE janelas SET progresso=jsonb_set(progresso,'{_nf_fila,origem}','"outra"') WHERE dia='2026-12-07'"""
+    )
+    clock.elapsed = 90
+    pet.session.get.side_effect = lambda url, **kw: response(kw["params"])
+    with pytest.raises(HTTPException) as falha:
+        pet.run()
+    assert falha.value.status_code == 503
+    pet.session.get.assert_not_called()
+
+
+def test_consumo_nao_zera_leituras_pendentes(pet, legado):
+    db = pet.observer
+    envio = provas(db, legado)
+    antes = migrar(db, legado)
+    receber(db, legado, envio)
+    depois = migrar(db, legado)
+    assert antes["posicoes_com_prioridade"] == 3
+    assert depois["posicoes_com_prioridade"] == 0
+    assert (
+        antes["leituras_pendentes_repasses"]
+        == depois["leituras_pendentes_repasses"]
+        == 3
+    )
+    assert antes["leituras_pendentes"] == depois["leituras_pendentes"] == 8
+    assert antes["janelas_sem_total"] == depois["janelas_sem_total"] == 1
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_adiamento_nao_aumenta_o_minimo_de_tentativas(pet, legado, n):
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=True)
+    db.execute(
+        """UPDATE janelas SET progresso=jsonb_set(progresso, '{_nf_fila,tentativas}', %s)
+                  WHERE dia='2026-12-12'""",
+        (Jsonb(n),),
+    )
+    db.execute("""INSERT INTO recibos SELECT 'incremental','adiamento', resultado ||
+                  '{"execucao":"adiamento","leitura":"2026-12-13T00:23:00-03:00",
+                    "fila":{"recebidas_do_noturno":[]},"dias":{"2026-12-12":{"consultas":0}},
+                    "adiadas":{"2026-12-12":{"motivo":"http_429"}}}'::jsonb
+                  FROM recibos WHERE rotina='incremental'""")
+    if n == 2:
+        assert migrar(db, legado)["repasses"] == 0
+    else:
+        with pytest.raises(ValueError):
+            migrar(db, legado)
+
+
+def test_confirmacao_pode_suceder_a_gravacao_quando_o_corte_e_comprovado(pet, legado):
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=True)
+    db.execute("""UPDATE recibos SET resultado=resultado ||
+                  '{"corte":"2026-12-13T05:59:59.999999-03:00",
+                    "leitura":"2026-12-13T06:00:00.000001-03:00"}'::jsonb
+                  WHERE rotina='incremental'""")
+    chave = migrar(db, legado)["sha256"]
+    migrar(db, legado, aplicar=chave)
+    migrar(db, legado, reverter=chave)
+    db.execute("""UPDATE recibos SET resultado=jsonb_set(resultado,'{leitura}', '"2099-12-13T06:00:00-03:00"')
+                  WHERE rotina='incremental'""")
+    with pytest.raises(ValueError):
+        migrar(db, legado)
+
+
+def test_nova_pagina_com_primeira_posicao_falsa_nao_grava_a_venda(pet, clock):
+    db = pet.observer
+
+    def obter(url, *, params, **kw):
+        return page(params, total=2, base=99 if params["limite"] == 8 else 12)
+
+    pet.session.get.side_effect = obter
+    parcial = pet.run("pagina-errada")
+    resumo = parcial["dias"]["2026-12-13"]
+    assert (
+        not resumo["conferido_ate_o_corte"]
+        and resumo["motivo_releitura"] == "ANCORA_DIVERGENTE"
+    )
+    assert db.execute("SELECT count(*) FROM pedidos").fetchone() == (0,)
+    pet.session.get.side_effect = lambda url, **kw: page(kw["params"], total=2, base=12)
+    nova = pet.run("nova-pagina")
+    assert nova["estado"] == "concluida"
+    assert pet.run("pagina-errada") == parcial
+    assert db.execute("SELECT pedido FROM pedidos ORDER BY pedido").fetchall() == [
+        ("12",),
+        ("13",),
+    ]
+
+
+def test_prazo_de_releitura_mantem_microssegundos(pet, legado, clock):
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=False)
+    db.execute("""UPDATE janelas SET progresso=jsonb_set(progresso,'{_nf_fila,reler_em}',
+              '"2026-12-13T13:01:30.886329Z"') WHERE dia='2026-12-07'""")
+    migrar(db, legado, aplicar=migrar(db, legado)["sha256"])
+    clock.elapsed = 90.886328
+    espera = pet.run("antecipada")
+    assert espera["retomar_em"] == "2026-12-13T10:01:30.886329-03:00"
+    pet.session.get.assert_not_called()
+    clock.elapsed = 90.886329
+    pet.session.get.side_effect = lambda url, **kw: response(kw["params"], status=500)
+    assert pet.run("permitida")["recebidas_do_noturno"] == ["legado-12", "legado-7"]
+
+
+def test_tentativa_sem_contador_soma_a_ultima_confirmada(pet, legado):
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=True)
+    db.execute("""UPDATE recibos SET resultado=jsonb_set(resultado,'{dias,2026-12-12,tentativas}',
+                  '25') WHERE rotina='noturno'""")
+    with pytest.raises(ValueError, match="Tentativas"):
+        migrar(db, legado)
+    db.execute("""UPDATE janelas SET progresso=jsonb_set(progresso,'{_nf_fila,tentativas}',
+                  '26') WHERE dia='2026-12-12'""")
+    assert migrar(db, legado)["repasses"] == 0
+
+
+def test_origem_privada_fica_no_controle_e_fora_do_recibo(pet, legado, clock):
+    db = pet.observer
+    embutir(db, legado)
+    db.execute("""UPDATE janelas SET progresso=jsonb_set(progresso,'{_nf_fila,origem}',
+                 '"origem-ficticia"') WHERE dia='2026-12-12'""")
+    migrar(db, legado, aplicar=migrar(db, legado)["sha256"])
+    clock.elapsed = 90
+    pet.session.get.side_effect = lambda url, **kw: response(kw["params"], status=500)
+    rodada = pet.run("origem-privada")
+    assert "origem-ficticia" not in json.dumps(rodada)
+    assert db.execute("""SELECT controle_pet->>'origem_legada',progresso#>>'{_nf_fila,origem}'
+                         FROM janelas WHERE dia='2026-12-12'""").fetchone() == (
+        "origem-ficticia",
+        "origem-ficticia",
+    )
