@@ -244,6 +244,9 @@ class NativeSyncTests(unittest.TestCase):
             if "nf_pedidos_periodo_v1" in (payload := json.loads(row["payload_api_json"]))
         ]
         self.assertEqual(len(snapshots), 1)
+        self.assertEqual(snapshots[0]["criterio"], "clique_168h")
+        self.assertEqual(snapshots[0]["pedidos"][0]["clique"], "2026-11-02")
+        self.assertEqual(snapshots[0]["pedidos"][0]["comprador"], "b1")
         self.assertEqual([row["vinculo"] for row in snapshots[0]["pedidos"]], ["direto"])
         self.assertEqual(
             [row["receita_confirmada"] for row in store.tables["BI_Meta_Conversoes"]],

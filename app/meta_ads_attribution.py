@@ -22,6 +22,7 @@ from delivery_spreadsheets import (
     _uuid,
 )
 from meta_ads_evidence import PROJECT_NAMES, ReadOnlyEvidenceClient
+from meta_ads_model import CLICK_WINDOW
 from order_history import HistoryQuery, IdentityIndex
 from pedido_utils import business_order_datetime
 from weni_client import WeniError
@@ -29,7 +30,7 @@ from weni_client import WeniError
 PAYLOAD_KEY = "nf_atribuicao_comercial_v1"
 FLOWS_SOURCE = "WENI_FLOWS_V2"
 XLSX_SOURCE = "WENI_XLSX_SALAS"
-WINDOW = timedelta(days=7)
+WINDOW = CLICK_WINDOW
 START_TOLERANCE = timedelta(seconds=5)
 BELEM = ZoneInfo("America/Belem")
 HISTORY_START = date(2020, 1, 1)
@@ -243,6 +244,28 @@ def _conversation_at_click(touch, conversations):
     return candidates[0] if len(candidates) == 1 else None
 
 
+def _ad_accounts(rows):
+    accounts = defaultdict(set)
+    for row in rows:
+        if row.get("fuso"):
+            accounts[row["anuncio_id"]].add((row.get("conta_id", ""), row["fuso"]))
+    return accounts
+
+
+def _click_grain(event, at, accounts):
+    """O dia do clique é o mesmo na conferência, no fato diário e no leitor."""
+    targets = accounts[event["ad_id"]]
+    if len(targets) != 1:
+        return None
+    account, zone = next(iter(targets))
+    if (
+        event.get("account_id")
+        and str(event["account_id"]).removeprefix("act_") != account
+    ):
+        return None
+    return account, event["ad_id"], at.astimezone(ZoneInfo(zone)).date().isoformat()
+
+
 def _conversation_of_room(room, conversations):
     candidates = [c for c in conversations if c.opened <= room.opened <= c.closed]
     if not candidates:
@@ -264,15 +287,17 @@ def _conversation_of_room(room, conversations):
 def classify_purchase(purchase, touches, room, conversations_by_urn):
     candidates = []
     for touch in touches:
-        if touch.at > purchase.at:
+        if not touch.at <= purchase.at <= touch.at.astimezone(UTC) + WINDOW:
             continue
         conversations = conversations_by_urn.get(touch.urn, ())
         click = _conversation_at_click(touch, conversations)
         sale = _conversation_of_room(room, conversations)
         opening = click.opened if click else touch.at
+        if purchase.at < opening:
+            continue
         if click and sale and click.identity == sale.identity:
             candidates.append(("direto", touch, opening))
-        elif opening <= purchase.at <= opening + WINDOW:
+        else:
             candidates.append(
                 ("posterior" if click and sale else "pendente", touch, opening)
             )
@@ -493,6 +518,7 @@ def audit_conversations(
             cpf = cpf.get("value")
         if row.get("uuid") and not str(cpf or "").strip():
             contacts_without_cpf.add(row["uuid"])
+    accounts = _ad_accounts(tables.get("Meta_Ads_Diario") or tables["BI_Meta_Resultados"])
     by_conversation = defaultdict(set)
     unresolved_events = set()
     lookup_failures = set()
@@ -500,11 +526,22 @@ def audit_conversations(
         if event["segment"] != "FARMA":
             continue
         at = datetime.fromisoformat(event["date"])
+        if at.tzinfo is None:
+            unresolved_events.add(event["event_id"])
+            continue
+        at = at.astimezone(UTC)
         if at > clock:
             continue
+        grain = _click_grain(event, at, accounts)
+        if grain is None:
+            unresolved_events.add(event["event_id"])
+            if event.get("contact_urn") in failed_urns:
+                lookup_failures.add(event["event_id"])
+            continue
+        in_period = start <= date.fromisoformat(grain[2]) <= end
         urn = event.get("contact_urn")
         if not isinstance(urn, str) or not urn.strip():
-            if start <= at.astimezone(BELEM).date() <= end:
+            if in_period:
                 unresolved_events.add(event["event_id"])
             continue
         touch = Touch(
@@ -512,20 +549,18 @@ def audit_conversations(
             at,
             urn,
             _uuid(event.get("conversation_id")),
-            ("", event["ad_id"], ""),
+            grain,
         )
         conversation = _conversation_at_click(touch, conversations.get(touch.urn, ()))
         if conversation is None:
-            if start <= at.astimezone(BELEM).date() <= end:
+            if in_period:
                 unresolved_events.add(touch.event_id)
                 if touch.urn in failed_urns:
                     lookup_failures.add(touch.event_id)
             continue
         if conversation.opened <= clock:
             uid = (event.get("contact_uuid") or "") if event.get("link_status") == "unique" else ""
-            by_conversation[conversation.identity].add(
-                (touch.at, event["ad_id"], uid, touch.urn, conversation)
-            )
+            by_conversation[conversation.identity].add((touch, uid, conversation))
 
     purchases, unresolved = _official_purchases(
         history,
@@ -551,23 +586,24 @@ def audit_conversations(
             for urn, entries in conversations.items()
         }
     for events in by_conversation.values():
-        first = min(event[0] for event in events)
+        click = min(touch.at for touch, _, _ in events)
         finalists = {
-            (ad, uid, urn, conv) for at, ad, uid, urn, conv in events if at == first
+            (touch.grain, uid, touch.urn, conv)
+            for touch, uid, conv in events if touch.at == click
         }
         if not any(
-            start <= entry[3].opened.astimezone(BELEM).date() <= end
-            for entry in finalists
+            start <= date.fromisoformat(grain[2]) <= end
+            for grain, _, _, _ in finalists
         ):
             continue
         if (
             len(finalists) != 1
-            or len({(uid, conv) for _, _, uid, _, conv in events}) != 1
+            or len({(uid, conv) for _, uid, conv in events}) != 1
         ):
             states["pendente_de_conferencia"] += 1
             reasons["ANUNCIO_OU_CONVERSA_AMBIGUOS"] += 1
             continue
-        ad, uid, urn, conversation = finalists.pop()
+        grain, uid, urn, conversation = finalists.pop()
         owner = owners.get(uid)
         if owner is None:
             states["pendente_de_conferencia"] += 1
@@ -579,9 +615,9 @@ def audit_conversations(
             continue
         customers.add(owner)
         opening = conversation.opened.astimezone(UTC)
-        deadline = opening + WINDOW
+        deadline = click + WINDOW
         first_day, last_day = (
-            opening.astimezone(BELEM).date(),
+            click.astimezone(BELEM).date(),
             deadline.astimezone(BELEM).date(),
         )
         missing_time = any(
@@ -590,13 +626,13 @@ def audit_conversations(
         full = (
             not missing_time
             and clock >= deadline
-            and any(a <= opening and deadline <= b for a, b in intervals)
+            and any(a <= click and deadline <= b for a, b in intervals)
         )
         complete += int(full)
         eligible = [
             purchase
             for purchase in purchases[owner]
-            if opening < purchase.at <= min(clock, deadline)
+            if max(click, opening) <= purchase.at <= min(clock, deadline)
         ]
         if eligible:
             states["com_pedido"] += 1
@@ -625,7 +661,7 @@ def audit_conversations(
                     and conversation.closed.astimezone(BELEM).time() != time.max
                 ):
                     kind = "posterior"
-                matched[purchase].append((direct, opening, ad, kind))
+                matched[purchase].append((direct, click, grain, opening, kind))
         elif missing_time:
             states["pendente_de_conferencia"] += 1
             reasons["PEDIDO_SEM_EMISSAO_CONCILIADA"] += 1
@@ -638,15 +674,21 @@ def audit_conversations(
             reasons["COBERTURA_DE_PEDIDOS_INCOMPLETA"] += 1
 
     attributed = {}
+    # Um único índice interno para todos os anúncios desta revisão. A ordem dos
+    # pedidos torna a reexecução determinística sem publicar IDs ou hashes de CPF.
+    buyer_keys = {}
+    if period_evidence is not None:
+        for purchase in sorted(matched, key=lambda p: p.order_id):
+            buyer_keys.setdefault(purchase.owner, f"b{len(buyer_keys) + 1}")
     for purchase, candidates in matched.items():
-        priority = max((direct, opening) for direct, opening, _, _ in candidates)
+        priority = max((direct, click) for direct, click, *_ in candidates)
         winners = {
-            (ad, kind)
-            for direct, opening, ad, kind in candidates
-            if (direct, opening) == priority
+            (grain, opening, kind)
+            for direct, click, grain, opening, kind in candidates
+            if (direct, click) == priority
         }
         if len(winners) == 1:
-            ad, kind = winners.pop()
+            (_, ad, click_day), opening, kind = winners.pop()
             attributed[purchase] = (ad, kind)
             if period_evidence is not None:
                 purchase_day = purchase.at.astimezone(BELEM).date()
@@ -686,7 +728,9 @@ def audit_conversations(
                     )
                 period_evidence[ad].append(
                     dict(
-                        abertura=priority[1].astimezone(BELEM).date().isoformat(),
+                        clique=click_day,
+                        comprador=buyer_keys[purchase.owner],
+                        abertura=opening.astimezone(BELEM).date().isoformat(),
                         emissao=purchase_day.isoformat(),
                         compra_anterior=previous.astimezone(BELEM).date().isoformat()
                         if previous
@@ -723,10 +767,11 @@ def audit_conversations(
     media_ads = {row["anuncio_id"] for row in media}
     period_begin = datetime.combine(start, time.min, BELEM)
     period_end = datetime.combine(end, time.max, BELEM)
+    # O recorte é do clique. A emissão pode cair no mês seguinte.
     metric_purchases = {
-        p: kind for p, (ad, kind) in attributed.items()
-        if ad in media_ads and period_begin <= p.at <= period_end
+        p: kind for p, (ad, kind) in attributed.items() if ad in media_ads
     }
+    buyers = {p.owner for p in metric_purchases}
     metric_revenue = sum((p.revenue for p in metric_purchases), Decimal(0))
     direct_revenue = sum(
         (p.revenue for p, kind in metric_purchases.items() if kind == "direto"),
@@ -734,21 +779,24 @@ def audit_conversations(
     )
     kinds = Counter(kind for _, kind in attributed.values())
     first_buyers = set()
-    for owner in {p.owner for p in metric_purchases}:
+    for owner in buyers:
         if None in unresolved[owner] or any(
             start <= day <= end for day in unresolved[owner] if day
         ):
             continue
         in_period = [p for p in purchases[owner] if period_begin <= p.at <= period_end]
+        if not in_period:
+            continue
         first = min(p.at for p in in_period)
         candidates = [p for p in in_period if p.at == first]
         if len(candidates) == 1 and candidates[0] in metric_purchases:
             first_buyers.add(owner)
-    complete_cac = any(
+    complete_first_purchase = any(
         a <= period_begin and min(clock, period_end) <= b for a, b in intervals
     )
     audited_completely = (
-        not unresolved_events
+        bool(media)
+        and not unresolved_events
         and not ambiguous
         and complete == sum(states.values())
         and len(meta) == len(media)
@@ -779,8 +827,12 @@ def audit_conversations(
         pedidos_atribuidos_fora_do_periodo=sum(
             not period_begin <= p.at <= period_end for p in attributed
         ),
-        receita_atribuida_comprovada=str(revenue),
-        receita_atribuida_anuncios_com_investimento=str(metric_revenue),
+        receita_atribuida_comprovada=str(revenue)
+        if attributed or audited_completely
+        else None,
+        receita_atribuida_anuncios_com_investimento=str(metric_revenue)
+        if metric_order_count or audited_completely
+        else None,
         investimento_brl=str(spend) if spend is not None else None,
         pedidos_atribuidos_no_periodo=metric_order_count
         if metric_order_count or audited_completely
@@ -795,10 +847,13 @@ def audit_conversations(
         if spend and ("direto" in metric_purchases.values() or audited_completely)
         else None,
         clientes_com_primeira_compra_atribuida_comprovada=len(first_buyers)
-        if complete_cac
+        if complete_first_purchase
         else None,
-        cac_sobre_clientes_comprovados=str(spend / len(first_buyers))
-        if spend and first_buyers and complete_cac
+        clientes_atribuidos_no_periodo=len(buyers)
+        if buyers or audited_completely
+        else None,
+        cac_sobre_clientes_comprovados=str(spend / len(buyers))
+        if spend is not None and buyers
         else None,
     )
 
@@ -811,28 +866,24 @@ def prepare_attribution(tables, evidence, orders, history, rooms, *, through):
         if r["segmento"] == r["classificacao"] == "FARMA"
     ]
     days = {}
-    accounts = defaultdict(set)
+    accounts = _ad_accounts(raw)
     for row in raw:
         grain = (row["conta_id"], row["anuncio_id"], row["data"])
         if grain in days:
             raise ValueError("Mais de um fato Meta para anúncio e dia.")
         days[grain] = row
-        accounts[row["anuncio_id"]].add((row["conta_id"], row["fuso"]))
     touches = defaultdict(set)
     pending = set()
     for event in evidence:
         if event["segment"] != "FARMA":
             continue
-        targets = accounts[event["ad_id"]]
-        if len(targets) != 1:
-            continue
-        account, zone = next(iter(targets))
         at = datetime.fromisoformat(event["date"])
-        grain = (
-            account,
-            event["ad_id"],
-            at.astimezone(ZoneInfo(zone)).date().isoformat(),
-        )
+        if at.tzinfo is None:
+            raise ValueError("Instante do clique Meta sem fuso.")
+        at = at.astimezone(UTC)
+        grain = _click_grain(event, at, accounts)
+        if grain is None:
+            continue
         if grain in days and (
             event.get("link_status") != "unique"
             or not event.get("contact_urn")
@@ -888,7 +939,7 @@ def prepare_attribution(tables, evidence, orders, history, rooms, *, through):
             if t.at.astimezone(BELEM).date() <= day
             and (
                 rooms is None
-                or day <= (t.at + WINDOW + START_TOLERANCE).astimezone(BELEM).date()
+                or day <= (t.at + WINDOW).astimezone(BELEM).date()
                 or any(
                     r.opened.astimezone(BELEM).date() <= day <= r.closed.astimezone(BELEM).date()
                     for r in rooms.get(t.urn, ())
@@ -988,41 +1039,29 @@ def apply_attribution(
                 linked_rooms[purchase].extend((urn, r) for r in matching)
                 count_by_room.update((urn, r) for r in matching)
         for purchase, matches in linked_rooms.items():
+            eligible = [
+                t for t in own_touches if t.at <= purchase.at <= t.at + WINDOW
+            ]
+            if not eligible:
+                continue
             if not matches:
-                eligible = {
-                    t.grain
-                    for t in own_touches
-                    if t.at <= purchase.at <= t.at + WINDOW + START_TOLERANCE
-                }
-                if eligible:
-                    pending.update(eligible)
-                    unresolved["SEM_ATENDIMENTO_COMPROVADO"] += 1
+                pending.update(t.grain for t in eligible)
+                unresolved["SEM_ATENDIMENTO_COMPROVADO"] += 1
                 continue
             if len(matches) != 1 or count_by_room[matches[0]] != 1:
-                pending.update(
-                    t.grain for t in own_touches if t.at <= purchase.at <= t.at + WINDOW
-                )
+                pending.update(t.grain for t in eligible)
                 unresolved["ATENDIMENTO_OU_PEDIDO_AMBIGUO"] += 1
                 continue
             urn, room = matches[0]
-            paid = [t for t in own_touches if t.urn == urn and t.at <= purchase.at]
+            paid = [t for t in eligible if t.urn == urn]
             result = classify_purchase(purchase, paid, room, conversations)
             if result is None or result[0] == "pendente":
-                pending.update(t.grain for t in paid if purchase.at <= t.at + WINDOW)
+                pending.update(t.grain for t in paid)
                 if paid:
                     unresolved["VINCULO_ANUNCIO_CONVERSA_INCONCLUSIVO"] += 1
                 continue
-            kind, touch, opening = result
-            day = (
-                opening.astimezone(ZoneInfo(days[touch.grain]["fuso"]))
-                .date()
-                .isoformat()
-            )
-            grain = (*touch.grain[:2], day)
-            if grain not in days:
-                pending.add(touch.grain)
-                unresolved["SEM_FATO_DIARIO_DO_ANUNCIO"] += 1
-                continue
+            kind, touch, _ = result
+            grain = touch.grain
             values[grain][kind] += 1
             revenues[grain][kind] += purchase.revenue
             if kind == "direto":

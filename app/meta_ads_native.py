@@ -717,6 +717,7 @@ def sync_native_meta(
                     payload = json.loads(row["payload_api_json"] or "{}")
                     conference = report["conferencia_conversas_anuncio"]
                     period = {
+                        "criterio": "clique_168h",
                         "coletado_em": clock.isoformat(),
                         "inicio": conference["inicio"],
                         "fim": conference["fim"],
@@ -724,6 +725,8 @@ def sync_native_meta(
                         "pedidos": sorted(
                             period_evidence.get(ad, ()),
                             key=lambda item: (
+                                item["clique"],
+                                item["comprador"],
                                 item["emissao"],
                                 item["abertura"],
                                 item["receita"],

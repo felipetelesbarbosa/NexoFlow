@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
@@ -121,6 +122,20 @@ class ConversationAuditTests(unittest.TestCase):
         self.conversations = {}
         self.events = []
         self.contacts = []
+        self.media = [
+            dict(
+                segmento="FARMA",
+                classificacao="FARMA",
+                data="2026-11-02",
+                conta_id="account",
+                fuso="America/Belem",
+                anuncio_id=ad,
+                conversas_iniciadas_meta=count,
+                investimento_atribuivel="25",
+                moeda="BRL",
+            )
+            for ad, count in zip("abcd", "2111", strict=True)
+        ]
         self.coverage = [
             dict(
                 segmento="FARMA",
@@ -152,20 +167,7 @@ class ConversationAuditTests(unittest.TestCase):
 
     def run_audit(self, history=(), orders=(), raw=(), *, start=1, end=4, **kwargs):
         return audit_conversations(
-            {
-                "BI_Meta_Resultados": [
-                    dict(
-                        segmento="FARMA",
-                        classificacao="FARMA",
-                        data="2026-11-02",
-                        anuncio_id=ad,
-                        conversas_iniciadas_meta=count,
-                        investimento_atribuivel="25",
-                        moeda="BRL",
-                    )
-                    for ad, count in zip("abcd", "2111", strict=True)
-                ]
-            },
+            {"BI_Meta_Resultados": self.media},
             self.events,
             self.contacts,
             orders,
@@ -235,10 +237,10 @@ class ConversationAuditTests(unittest.TestCase):
         self.assertEqual(result["pedidos_na_conversa_original"], 1)
         self.assertEqual(result["pedidos_apos_conversa_original_7d"], 1)
         self.assertEqual(result["pedidos_atribuidos_fora_do_periodo"], 1)
-        self.assertEqual(result["pedidos_atribuidos_no_periodo"], 1)
-        self.assertEqual(result["cpa_sobre_pedidos_comprovados"], "100")
+        self.assertEqual(result["pedidos_atribuidos_no_periodo"], 2)
+        self.assertEqual(result["cpa_sobre_pedidos_comprovados"], "50")
         self.assertEqual(result["receita_atribuida_comprovada"], "75")
-        self.assertEqual(result["roas_sobre_receita_comprovada"], "0.25")
+        self.assertEqual(result["roas_sobre_receita_comprovada"], "0.75")
         self.assertEqual(result["roas_na_conversa_original"], "0.25")
         self.assertEqual(result["cac_sobre_clientes_comprovados"], "100")
 
@@ -272,7 +274,7 @@ class ConversationAuditTests(unittest.TestCase):
         self.assertEqual(result["pedidos_comprovados_distintos"], 1)
         self.assertEqual(result["receita_atribuida_comprovada"], "50")
 
-    def test_cac_reselects_the_first_purchase_within_the_period(self):
+    def test_period_cac_is_independent_of_first_purchase_in_the_period(self):
         self.add_conversation("a", "1", "77", moment(2))
         history = [
             historical("previous", "77", "1", moment(1).date()),
@@ -284,6 +286,8 @@ class ConversationAuditTests(unittest.TestCase):
         ]
         wide = self.run_audit(history, orders)
         self.assertEqual(wide["clientes_com_primeira_compra_atribuida_comprovada"], 0)
+        self.assertEqual(wide["clientes_atribuidos_no_periodo"], 1)
+        self.assertEqual(wide["cac_sobre_clientes_comprovados"], "100")
         evidence = {"a": []}
         narrow = self.run_audit(history, orders, start=2, period_evidence=evidence)
         self.assertEqual(len(evidence["a"]), 1)
@@ -293,6 +297,121 @@ class ConversationAuditTests(unittest.TestCase):
         self.assertNotIn("pedido_id", evidence["a"][0])
         self.assertEqual(narrow["clientes_com_primeira_compra_atribuida_comprovada"], 1)
         self.assertEqual(narrow["cac_sobre_clientes_comprovados"], "100")
+
+    def test_period_cac_counts_distinct_official_buyers_across_ads(self):
+        self.media = [
+            dict(row, investimento_atribuivel="216.93", conversas_iniciadas_meta="1")
+            for row in self.media[:2]
+        ]
+        for buyers in (1, 2):
+            for recurring in (False, True):
+                with self.subTest(buyers=buyers, recurring=recurring):
+                    self.events, self.contacts, self.conversations = [], [], {}
+                    history, orders = [], []
+                    for i, ad in enumerate("ab"):
+                        uid = str(i % buyers + 1)
+                        owner = f"owner-{uid}"
+                        self.add_conversation(ad, uid, owner, moment(2, 10 + i * 3))
+                        at = moment(2, 10 + i * 3, 15)
+                        history.append(historical(ad, owner, uid, at.date(), "156.10"))
+                        orders.append(order(ad, owner, uid, at))
+                        if recurring and i < buyers:
+                            oid = f"organic-{uid}"
+                            history.append(
+                                historical(oid, owner, uid, moment(1).date())
+                            )
+                            orders.append(order(oid, owner, uid, moment(1)))
+                    evidence = {"a": [], "b": []}
+                    result = self.run_audit(
+                        history * 2, orders * 2, period_evidence=evidence
+                    )
+                    self.assertEqual(result["clientes_atribuidos_no_periodo"], buyers)
+                    self.assertEqual(result["pedidos_atribuidos_no_periodo"], 2)
+                    self.assertEqual(
+                        result["receita_atribuida_anuncios_com_investimento"], "312.20"
+                    )
+                    self.assertEqual(result["cpa_sobre_pedidos_comprovados"], "216.93")
+                    self.assertEqual(
+                        result["cac_sobre_clientes_comprovados"],
+                        "433.86" if buyers == 1 else "216.93",
+                    )
+                    self.assertEqual(
+                        Decimal(result["roas_sobre_receita_comprovada"]),
+                        Decimal("312.20") / Decimal("433.86"),
+                    )
+                    packets = evidence["a"] + evidence["b"]
+                    self.assertEqual(len(packets), 2)
+                    self.assertEqual(len({p["comprador"] for p in packets}), buyers)
+                    self.assertNotIn("owner-", json.dumps(packets))
+
+    def test_account_click_day_controls_filter_even_if_emission_is_next_month(self):
+        # 23h59min58 no fuso Meta, já no dia seguinte em Belém.
+        click = moment(1, 4, 59, 58)
+        self.media = [dict(self.media[0], data="2026-10-31", fuso="America/Bogota")]
+        self.add_conversation("a", "1", "77", click + timedelta(seconds=4))
+        self.events[0]["date"] = click.isoformat()
+        at = moment(1, 5, 15)
+        history = [historical("a", "77", "1", at.date())]
+        orders = [order("a", "77", "1", at)]
+        evidence = {"a": []}
+        result = audit_conversations(
+            {"BI_Meta_Resultados": self.media},
+            self.events,
+            self.contacts,
+            orders,
+            history,
+            [],
+            self.coverage,
+            self.conversations,
+            None,
+            date(2026, 10, 31),
+            date(2026, 10, 31),
+            moment(15),
+            period_evidence=evidence,
+        )
+        self.assertEqual(result["clientes_atribuidos_no_periodo"], 1)
+        self.assertEqual(result["pedidos_atribuidos_fora_do_periodo"], 1)
+        self.assertEqual(result["cac_sobre_clientes_comprovados"], "25")
+        self.assertEqual(evidence["a"][0]["clique"], "2026-10-31")
+        self.assertEqual(evidence["a"][0]["abertura"], "2026-11-01")
+        self.assertEqual(evidence["a"][0]["emissao"], "2026-11-01")
+        self.assertEqual(
+            self.run_audit(history, orders)["conversas_weni_identificadas"], 0
+        )
+
+    def test_audit_includes_exact_deadline_but_not_the_opening_delay(self):
+        click = moment(2)
+        self.add_conversation("a", "1", "77", click + timedelta(seconds=4))
+        self.events[0]["date"] = click.isoformat()
+        self.media = [dict(self.media[0], conversas_iniciadas_meta="1")]
+        for seconds, count in ((0, 1), (1, 0)):
+            at = click + timedelta(hours=168, seconds=seconds)
+            result = self.run_audit(
+                [historical("a", "77", "1", at.date())], [order("a", "77", "1", at)]
+            )
+            self.assertEqual(result["clientes_atribuidos_no_periodo"], count)
+            self.assertEqual(result["pedidos_atribuidos_no_periodo"], count)
+            self.assertEqual(result["situacoes"]["sem_pedido_apos_7d"], 1 - count)
+        self.coverage.clear()
+        result = self.run_audit()
+        self.assertIsNone(result["clientes_atribuidos_no_periodo"])
+        self.assertIsNone(result["receita_atribuida_comprovada"])
+        self.assertIsNone(result["receita_atribuida_anuncios_com_investimento"])
+        self.assertIsNone(result["cac_sobre_clientes_comprovados"])
+
+    def test_missing_history_keeps_proven_cac_partial_and_missing_zone_blocks_it(self):
+        self.add_conversation("a", "1", "77", moment(2))
+        self.coverage.clear()
+        history = [historical("a", "77", "1", moment(2).date())]
+        orders = [order("a", "77", "1", moment(2, 10, 15))]
+        partial = self.run_audit(history, orders)
+        self.assertEqual(partial["status"], "dados_parciais")
+        self.assertEqual(partial["cac_sobre_clientes_comprovados"], "100")
+        self.assertIsNone(partial["clientes_com_primeira_compra_atribuida_comprovada"])
+        self.media[0].pop("fuso")
+        missing = self.run_audit(history, orders)
+        self.assertEqual(missing["eventos_sem_conversa_comprovada"], 1)
+        self.assertIsNone(missing["cac_sobre_clientes_comprovados"])
 
     def test_official_directory_can_confirm_identity_without_a_prior_purchase(self):
         from farmalider_customers import CustomerDirectory
@@ -575,11 +694,48 @@ class CommercialMetaTests(unittest.TestCase):
         self.assertIsNone(audit(tables, 0)["receita_conversa_anuncio"])
         self.assertFalse(audit(tables, 0)["cobertura_comercial"])
 
-    def test_post_window_uses_conversation_opening_and_is_inclusive(self):
+    def test_direct_purchase_is_limited_to_168_hours_even_with_long_open_room(self):
+        click = moment(1)
+        for delta, expected in (
+            (timedelta(hours=168), 1),
+            (timedelta(hours=168, seconds=1), 0),
+            (timedelta(days=8, minutes=30), 0),
+        ):
+            with self.subTest(delta=delta):
+                tables = facts()
+                purchase = click + delta
+                conversation = Conversation("chat", moment(1, second=4), moment(10), True)
+                summary = apply(
+                    tables, [event("a", "1", click)],
+                    [order("1", "77", "1", purchase)],
+                    [historical("1", "77", "1", purchase.date())],
+                    None, {"whatsapp:1": [conversation]},
+                )
+                self.assertEqual(audit(tables, 0)["pedidos_conversa_anuncio"], expected)
+                self.assertEqual(summary["pedidos_pendentes_por_motivo"], {})
+
+    def test_daily_attribution_keeps_click_day_in_account_zone(self):
+        tables = facts()
+        first, second = tables["Meta_Ads_Diario"][:2]
+        first.update(fuso="America/Bogota")
+        second.update(fuso="America/Bogota", anuncio_id="a")
+        click = moment(2, 4, 59, 58)
+        purchase = moment(2, 5, 15)
+        conversation = Conversation("chat", moment(2, 5, 0, 2), moment(2, 6), True)
+        apply(
+            tables, [event("a", "1", click)],
+            [order("1", "77", "1", purchase)],
+            [historical("1", "77", "1", purchase.date())],
+            None, {"whatsapp:1": [conversation]},
+        )
+        self.assertEqual(audit(tables, 0)["pedidos_conversa_anuncio"], 1)
+        self.assertEqual(audit(tables, 1)["pedidos_conversa_anuncio"], 0)
+
+    def test_post_window_uses_click_and_is_inclusive(self):
         for extra, expected in ((0, 1), (1, 0)):
             tables = facts()
             opening = moment(1, second=4)
-            purchase = opening + timedelta(days=7, seconds=extra)
+            purchase = moment(1) + timedelta(days=7, seconds=extra)
             rooms = {
                 "whatsapp:1": [
                     Room(
