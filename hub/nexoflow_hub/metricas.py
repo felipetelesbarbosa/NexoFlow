@@ -114,6 +114,7 @@ class AdsRow(BaseModel):
     anuncio: str | None
     campanha: str | None
     investimento: Decimal | None
+    investimento_ambiguo: bool = False
     conversas: Decimal | None
     conversas_parciais: bool
     pedidos: int | None
@@ -375,7 +376,7 @@ def _ads_rows(db, start, end, summary, limit, *, by_click):
         params = (start, end, summary)
     rows = db.execute(
         """SELECT m.conta_id, m.moeda, m.fuso, m.politica_atribuicao,
-                  m.anuncio_id, m.campanha_nome, m.investimento_comprovado,
+                  m.anuncio_id, m.campanha_nome, m.investimento_comprovado, m.investimento_original,
                   coalesce(m.conversas_meta, m.conversas_meta_informadas) AS conversas,
                   m.fatos_sem_metrica_meta, m.dias_parciais, """ + attribution + """
            ORDER BY m.investimento_comprovado DESC NULLS LAST, m.conta_id,
@@ -396,7 +397,10 @@ def _ads_row(row) -> AdsRow:
         spend = None
     if buyers is not None and (orders is None or not 0 <= buyers <= orders or bool(orders) != bool(buyers)):
         raise SourceUnavailable
-    comparable = row["moeda"] == "BRL" and spend is not None
+    # A v4 conserva o subtotal comprovado e omite o custo do grupo
+    # quando gastou com anúncios que não podem ser separados com segurança.
+    ambiguous = media_pending and row.get("investimento_original") is None
+    comparable = row["moeda"] == "BRL" and spend is not None and not ambiguous
 
     def cost(count):
         if not comparable or not count:
@@ -407,6 +411,7 @@ def _ads_row(row) -> AdsRow:
         conta=row["conta_id"], moeda=row["moeda"], fuso=row["fuso"],
         atribuicao=row["politica_atribuicao"], anuncio=row["anuncio_id"],
         campanha=row["campanha_nome"], investimento=spend, conversas=row["conversas"],
+        investimento_ambiguo=ambiguous,
         conversas_parciais=bool(row["fatos_sem_metrica_meta"]) or row["conversas"] is None,
         pedidos=integer(orders) if orders is not None else None,
         receita_centavos=integer(revenue, 100) if revenue is not None else None,
@@ -436,7 +441,7 @@ def _attach_historical_cac(db, first, last, totals):
     }
     for total in totals:
         row = observed.get((total.conta, total.moeda, total.fuso, total.atribuicao))
-        if row is None or row["primeiros"] is None:
+        if total.investimento_ambiguo or row is None or row["primeiros"] is None:
             continue
         total.novos_clientes_historicos = integer(row["primeiros"])
         if row["moeda"] == "BRL" and row["investimento_comprovado"] is not None and row["primeiros"]:
@@ -468,7 +473,8 @@ def read_ads(
     feed = source_receipts.period_result(aggregates, revision["revisao"], start, end) if aggregates and totals else None
     if feed and feed["versao"] == revision["versao"]:
         for total in totals:
-            if feed.get("grupo") != [total.conta, total.moeda, total.fuso, total.atribuicao]:
+            group = [total.conta, total.moeda, total.fuso, total.atribuicao]
+            if total.investimento_ambiguo or feed.get("grupo") != group:
                 continue
             historical_cac = True
             if feed.get("conferencia_pedidos") and feed.get("situacao_cac") == "historico_incompleto":

@@ -840,6 +840,15 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
   await expect(page.getByRole("row", { name: /Campanha de teste/ })).toContainText("83,67");
   await expect(page.getByText(/Apuração preliminar por data do clique/)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  // Mesmo se um retorno antigo incluir custos, a parte não identificada
+  // da mídia impede combinar o subtotal com os pedidos de todo o grupo.
+  valor.investimento_ambiguo = true;
+  await page.reload();
+  await expect(page.getByText(/Falta identificar alguns anúncios/)).toBeVisible();
+  await expect(cards.locator("article").filter({ hasText: "Investimento confirmado" })).toContainText("251,02");
+  await expect(cards.locator("article").filter({ hasText: "Cálculo pendente" })).toHaveCount(4);
+  await expect(cards.locator("article").filter({ hasText: "Receita atribuída" })).toContainText("461,20");
+  delete valor.investimento_ambiguo;
   // A API anterior não expunha o divisor do CAC do período.
   delete valor.compradores;
   await page.getByLabel("Início", { exact: true }).fill("2026-11-01");

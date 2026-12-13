@@ -303,6 +303,13 @@ def test_ads_accepts_proof_only_for_matching_uuid_period_and_totals(source, tmp_
     source_receipts.finish(tmp_path,record | dict(estado="parcial",inicio=str(DAY),fim=str(DAY),comercial=proof))
     total = metricas.read_ads("", DAY, DAY, aggregates=tmp_path).totais[0]
     assert total.cac_historico_centavos == 1296 and total.cac_centavos == 648
+    # Um recibo anterior com os mesmos totais não resolve gastos sem ID.
+    observed.update(dias_parciais=2, investimento_original=None)
+    ambiguous = metricas.read_ads("", DAY, DAY, aggregates=tmp_path).totais[0]
+    assert ambiguous.cobertura_parcial and ambiguous.investimento_ambiguo
+    assert ambiguous.investimento == Decimal("12.96") and ambiguous.receita_centavos == 31220
+    assert ambiguous.cac_historico_centavos is ambiguous.cpa_centavos is ambiguous.cac_centavos is ambiguous.roas is None
+    observed.update(dias_parciais=0, investimento_original=Decimal("12.96"))
     proof.update(apuracao_integral=True, cpa="999", roas="999")
     source_receipts.finish(tmp_path, record | dict(estado="parcial", comercial=proof))
     total = metricas.read_ads("", DAY, DAY, aggregates=tmp_path).totais[0]

@@ -13,7 +13,7 @@ export type RelatorioProdutos = Publicacao & {
 export type Anuncio = {
   conta: string; moeda: string; fuso: string; atribuicao: string;
   anuncio: string | null; campanha: string | null;
-  investimento: string | null; conversas: string | null; conversas_parciais: boolean;
+  investimento: string | null; investimento_ambiguo?: boolean; conversas: string | null; conversas_parciais: boolean;
   pedidos: number | null; receita_centavos: number | null; primeiras_compras: number | null;
   compradores?: number | null; novos_clientes_historicos?: number | null; cac_historico_centavos?: number | null;
   cpa_centavos: number | null; roas: string | null; cac_centavos: number | null; cobertura_parcial: boolean;
@@ -68,6 +68,7 @@ export function lerAnuncios(data: RelatorioAnuncios) {
       data.totais.length > 50 || data.anuncios.length > 100 ||
       [...data.totais, ...data.anuncios].some((row) =>
         typeof row.conta !== "string" || !/^[A-Z]{3}$/.test(row.moeda) ||
+        (row.investimento_ambiguo !== undefined && typeof row.investimento_ambiguo !== "boolean") ||
         ![row.investimento, row.conversas, row.roas].every((value) => value === null || decimal(value)) ||
         (row.compradores != null && (!Number.isSafeInteger(row.compradores) || row.compradores < 0 ||
           row.pedidos === null || row.compradores > row.pedidos || Boolean(row.compradores) !== Boolean(row.pedidos))) ||
@@ -177,22 +178,22 @@ const moeda = (row: Anuncio) => row.investimento === null ? "Investimento penden
 const contagem = (value: string | number | null, vazio: string) => value === null ? vazio : numeros.format(Number(value));
 
 // Uma API antiga enviava cac_centavos sem compradores e usava primeiras compras.
-const cacPeriodo = (row: Anuncio) => row.compradores === 0 ? "Sem compradores"
+const cacPeriodo = (row: Anuncio) => row.investimento_ambiguo ? "Cálculo pendente" : row.compradores === 0 ? "Sem compradores"
   : row.compradores != null && row.cac_centavos !== null ? dinheiro(row.cac_centavos) : "Cálculo pendente";
 
 export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
   const [grupo, setGrupo] = useState("");
   const totais = relatorio.totais.find((row) => chave(row) === grupo) ?? relatorio.totais[0];
   const dados = totais ? [
-    { titulo: "Investimento", valor: moeda(totais) },
+    { titulo: totais.investimento_ambiguo ? "Investimento confirmado" : "Investimento", valor: moeda(totais) },
     { titulo: "Receita atribuída", valor: totais.receita_centavos === null ? "Receita pendente" : dinheiro(totais.receita_centavos) },
     { titulo: "Pedidos atribuídos", valor: contagem(totais.pedidos, "Pedidos pendentes") },
     { titulo: "Conversas iniciadas", valor: contagem(totais.conversas, "Conversas pendentes") },
-    { titulo: "CPA", valor: totais.cpa_centavos !== null ? dinheiro(totais.cpa_centavos) : totais.pedidos === 0 ? "Sem pedido" : "Cálculo pendente" },
-    { titulo: "ROAS", valor: totais.roas !== null ? numeros.format(Number(totais.roas)) + "×" : Number(totais.investimento) === 0 && totais.investimento !== null ? "Sem investimento" : "Cálculo pendente" },
+    { titulo: "CPA", valor: totais.investimento_ambiguo ? "Cálculo pendente" : totais.cpa_centavos !== null ? dinheiro(totais.cpa_centavos) : totais.pedidos === 0 ? "Sem pedido" : "Cálculo pendente" },
+    { titulo: "ROAS", valor: totais.investimento_ambiguo ? "Cálculo pendente" : totais.roas !== null ? numeros.format(Number(totais.roas)) + "×" : Number(totais.investimento) === 0 && totais.investimento !== null ? "Sem investimento" : "Cálculo pendente" },
     { titulo: "Compradores distintos", valor: contagem(totais.compradores ?? null, "Contagem pendente") },
     { titulo: "CAC do período", valor: cacPeriodo(totais) },
-    { titulo: "CAC de novos clientes", valor: totais.cac_historico_centavos != null ? dinheiro(totais.cac_historico_centavos)
+    { titulo: "CAC de novos clientes", valor: totais.investimento_ambiguo ? "Cálculo pendente" : totais.cac_historico_centavos != null ? dinheiro(totais.cac_historico_centavos)
       : totais.novos_clientes_historicos === 0 ? "Sem novos clientes" : "Histórico de compras incompleto" },
   ] : ["Investimento", "Receita atribuída", "Pedidos atribuídos", "Conversas iniciadas", "CPA", "ROAS", "Compradores distintos", "CAC do período", "CAC de novos clientes"]
     .map((titulo) => ({ titulo, valor: relatorio.situacao_midia === "sem_veiculacao"
@@ -214,7 +215,9 @@ export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
       O CAC de novos clientes usa apenas a primeira compra histórica comprovada.
     </p>}
     {totais && (totais.cobertura_parcial || totais.conversas_parciais || totais.compradores == null) &&
-      <p className="metricas-empty" role="status">Dados parciais. {totais.compradores == null && (totais.pedidos ?? 0) > 0
+      <p className="metricas-empty" role="status">Dados parciais. {totais.investimento_ambiguo
+        ? "Falta identificar alguns anúncios. Os gastos desses anúncios estão em análise. Mantivemos as vendas confirmadas."
+        : totais.compradores == null && (totais.pedidos ?? 0) > 0
         ? "As vendas confirmadas estão incluídas. Falta identificar os compradores para calcular o CAC do período."
         : "Os valores exibidos consideram a cobertura disponível."}</p>}
     <Barras titulo="5 anúncios com maior investimento" itens={anuncios.filter((row) => row.investimento !== null)
