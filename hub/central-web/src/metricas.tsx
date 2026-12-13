@@ -483,6 +483,8 @@ export function Metricas() {
                 </div>
                 <p className="metricas-unit">
                   {indicador === "pedidos" ? "Pedidos válidos" : "Faturamento em reais"}
+                  {vendas.dias.length < 1 + (Date.parse(vendas.fim) - Date.parse(vendas.inicio)) / umDia &&
+                    " · Dias sem registro ficam sem ponto no gráfico"}
                 </p>
                 <GraficoVendas report={vendas} indicador={indicador} />
               </section>
@@ -507,7 +509,7 @@ export function Metricas() {
           <CalendarioVendas report={vendas} />
           {vendas.dias.length > 0 && (
             <section className="panel metricas-section metricas-detail" aria-labelledby="metricas-dias">
-              <h2 id="metricas-dias">Detalhamento financeiro diário</h2>
+              <h2 id="metricas-dias"><span className="nf-titulo-impresso">Vendas por dia</span><span className="nf-titulo-detalhe">Detalhamento financeiro diário</span></h2>
               <div className="metricas-table-wrap" tabIndex={0} role="region" aria-labelledby="metricas-dias">
                 <table className="metricas-table">
                   <thead><tr><th scope="col">Data</th><th scope="col">Pedidos</th><th scope="col">Produtos</th>
