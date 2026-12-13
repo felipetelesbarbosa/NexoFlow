@@ -8,8 +8,15 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
-from operacao.pets.cac import FontesPet, consultar, dentro_da_janela, restricao_sql
+from operacao.pets.cac import (
+    FontesPet,
+    consultar,
+    dentro_da_janela,
+    restricao_sql,
+    validar_origem,
+)
 from psycopg import sql
+from psycopg.rows import dict_row
 
 CONTA = ZoneInfo("America/Bogota")
 INICIO = datetime(2026, 10, 1, tzinfo=CONTA)
@@ -288,3 +295,120 @@ def test_compras_limitadas_preservam_totais_da_pesquisa(db):
     r = ler(db, "conjunto", "20")
     assert r["truncado"] and len(r["compras"]) == 100
     assert r["pedidos"] == 101 and r["receita_centavos"] == 41120
+
+
+def test_anuncio_so_com_zeros_em_ambas_as_fontes_nao_atribui_venda(db):
+    db.execute("""
+        UPDATE midia_pet SET anuncio='000' WHERE anuncio='101';
+        UPDATE meta_atribuicoes SET anuncio='000' WHERE anuncio='101'
+    """)
+    for filtro in ((), ("campanha", "10"), ("conjunto", "20"), ("anuncio", "102")):
+        r = ler(db, *filtro)
+        assert not r["completa"] and r["dimensoes_pendentes"] == ["anuncio"]
+        assert r["pedidos"] == 1 and r["receita_centavos"] == 19220
+        assert [c["anuncio"] for c in r["compras"]] == ["102"]
+        assert r["investimento_centavos"] == (
+            21693 if filtro == ("anuncio", "102") else 43386
+        )
+
+
+@pytest.mark.parametrize("nivel", ["campanha", "conjunto", "grupo", "anuncio"])
+@pytest.mark.parametrize("codigo", ["0", "000", "0" * 25, " 101", "１２３", "1" * 26])
+def test_pesquisa_recusa_identificacao_invalida_antes_da_leitura(nivel, codigo):
+    with pytest.raises(ValueError, match="Filtro"):
+        ler(None, nivel, codigo)
+
+
+@pytest.mark.parametrize("nivel,codigo", [("campanha", "10"), ("conjunto", "20")])
+@pytest.mark.parametrize("falha", [None, "", "000", "1a", "1 "])
+def test_dimensao_sem_identificacao_sinaliza_todos_os_filtros(db, nivel, codigo, falha):
+    db.execute(
+        sql.SQL("UPDATE midia_pet SET {}=%s WHERE anuncio='101'").format(
+            sql.Identifier(nivel)
+        ),
+        (falha,),
+    )
+    # O anúncio oficial ainda comprova a compra. A relação ausente não autoriza
+    # atribuir a venda à campanha ou ao conjunto pesquisado.
+    for filtro in ((), ("campanha", "10"), ("conjunto", "20"), ("anuncio", "101")):
+        r = ler(db, *filtro)
+        assert not r["completa"] and r["dimensoes_pendentes"] == [nivel]
+        if filtro == (nivel, codigo):
+            assert r["pedidos"] == 1 and r["receita_centavos"] == 19220
+        elif not filtro:
+            assert r["pedidos"] == 2 and r["receita_centavos"] == 31220
+            assert r["investimento_centavos"] == 43386
+
+
+@pytest.mark.parametrize("marca", [" ", "\t", "\n", "\u00a0", "\u200b"])
+def test_chave_fora_da_forma_canonica_preserva_compras_sem_calcular_cac(db, marca):
+    db.execute(
+        "UPDATE meta_atribuicoes SET comprador=comprador||%s WHERE pedido='p1'",
+        (marca,),
+    )
+    for filtro in ((), ("campanha", "10"), ("conjunto", "20"), ("anuncio", "101")):
+        r = ler(db, *filtro)
+        assert not r["completa"] and r["compradores"] is r["cac"] is None
+        assert r["cpa"] == Decimal("216.93") and "chave-privada" not in str(r)
+        if not filtro:
+            assert r["pedidos"] == 2 and r["receita_centavos"] == 31220
+
+
+def test_chaves_opacas_distintas_permanecem_distintas(db):
+    db.execute(
+        "UPDATE meta_atribuicoes SET comprador=upper(comprador) WHERE pedido='p1'"
+    )
+    r = ler(db)
+    assert r["completa"] and r["compradores"] == 2 and r["cac"] == Decimal("216.93")
+
+
+def test_identificador_invalido_repetido_preserva_gastos_distintos(db):
+    db.execute("""
+        UPDATE midia_pet SET campanha='11' WHERE anuncio='102';
+        UPDATE midia_pet SET anuncio='000';
+    """)
+    r = ler(db)
+    assert not r["completa"] and r["dimensoes_pendentes"] == ["anuncio"]
+    assert r["pedidos"] is None and r["investimento_centavos"] == 43386
+
+
+@pytest.mark.parametrize(
+    "origem,campo,valor",
+    [
+        ("recibo", "geracao", None),
+        ("recibo", "revisao", "outra"),
+        ("recibo", "coletado_em", LIMITE - timedelta(seconds=1)),
+        ("midia", "segmento", "FARMA"),
+        ("midia", "conjunto", "000"),
+        ("midia", "campanha", None),
+        ("midia", "inicio", FIM),
+        ("pedido", "geracao", "outra"),
+        ("pedido", "pedido", ""),
+        ("pedido", "receita_centavos", -1),
+        ("pedido", "confirmado", False),
+        ("pedido", "anuncio", "999"),
+        ("pedido", "emissao", LIMITE + timedelta(seconds=1)),
+    ],
+)
+def test_guarda_do_produtor_valida_recibo_dimensoes_e_janela(db, origem, campo, valor):
+    with db.cursor(row_factory=dict_row) as cur:
+        dados = dict(
+            recibo=cur.execute(FONTES.recibo).fetchone(),
+            midia=cur.execute(
+                FONTES.midia + sql.SQL(" WHERE anuncio='101'")
+            ).fetchone(),
+            pedido=cur.execute(
+                FONTES.pedidos + sql.SQL(" WHERE anuncio='101'")
+            ).fetchone(),
+        )
+    validar_origem(**dados)
+    dados[origem][campo] = valor
+    with pytest.raises(ValueError, match="PET"):
+        validar_origem(**dados)
+
+
+def test_guarda_exige_recibo():
+    with pytest.raises(ValueError, match="PET"):
+        validar_origem(
+            recibo=None, midia={"segmento": "PET"}, pedido={"segmento": "PET"}
+        )
