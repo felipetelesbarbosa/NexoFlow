@@ -2439,17 +2439,14 @@ def _record_interrupted_review(path: Path, pending: Path) -> None:
 
 def inventory_review_versions(path: Path) -> dict[str, int]:
     """Conta cópias da revisão, sem recuperar, aplicar, apagar ou listar nomes."""
-    states = dict.fromkeys(
-        (
-            "ativa",
-            "arquivada",
-            "preparo_interrompido",
-            "substituida",
-            "sem_classificacao",
-            "recuperacao_pendente",
-        ),
-        0,
-    )
+    states: dict[str, int] = {
+        "ativa": 0,
+        "arquivada": 0,
+        "preparo_interrompido": 0,
+        "substituida": 0,
+        "sem_classificacao": 0,
+        "recuperacao_pendente": 0,
+    }
     with _review_lock(path):
         states["recuperacao_pendente"] = int(
             path.with_name(".weni-" + path.name + ".pending").exists()
