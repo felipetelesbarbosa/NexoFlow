@@ -439,19 +439,20 @@ class Reader(Store):
                         a.receita AS receita_atribuida_periodo,
                         a.primeiros AS primeiros_clientes_periodo,
                         a.compradores AS clientes_atribuidos_no_periodo,
-                        CASE WHEN m.moeda='BRL' THEN m.investimento_comprovado/nullif(a.pedidos,0) END AS cpa_periodo,
-                        CASE WHEN m.moeda='BRL' THEN a.receita/nullif(m.investimento_comprovado,0) END AS roas_periodo,
-                        CASE WHEN m.moeda='BRL' THEN m.investimento_comprovado/nullif(a.compradores,0) END AS cac_periodo,
+                        CASE WHEN m.moeda='BRL' AND NOT custo.parcial THEN m.investimento_comprovado/nullif(a.pedidos,0) END AS cpa_periodo,
+                        CASE WHEN m.moeda='BRL' AND NOT custo.parcial THEN a.receita/nullif(m.investimento_comprovado,0) END AS roas_periodo,
+                        CASE WHEN m.moeda='BRL' AND NOT custo.parcial THEN m.investimento_comprovado/nullif(a.compradores,0) END AS cac_periodo,
                         CASE WHEN a.pedidos=0 THEN 'Sem pedido'
                           WHEN a.pedidos IS NULL OR m.investimento_comprovado IS NULL OR m.moeda<>'BRL' THEN 'Sem dados suficientes'
-                          WHEN a.parciais>0 THEN 'Dados parciais' END AS status_cpa_periodo,
-                        CASE WHEN m.investimento_comprovado=0 THEN 'Sem investimento'
+                          WHEN a.parciais>0 OR custo.parcial THEN 'Dados parciais' END AS status_cpa_periodo,
+                        CASE WHEN m.investimento_comprovado=0 AND NOT custo.parcial THEN 'Sem investimento'
                           WHEN a.receita IS NULL OR m.investimento_comprovado IS NULL OR m.moeda<>'BRL' THEN 'Sem dados suficientes'
-                          WHEN a.parciais>0 THEN 'Dados parciais' END AS status_roas_periodo,
+                          WHEN a.parciais>0 OR custo.parcial THEN 'Dados parciais' END AS status_roas_periodo,
                         CASE WHEN a.compradores=0 THEN 'Sem comprador atribuído'
                           WHEN a.compradores IS NULL OR m.investimento_comprovado IS NULL OR m.moeda<>'BRL' THEN 'Sem dados suficientes'
-                          WHEN a.parciais>0 THEN 'Dados parciais' END AS status_cac_periodo
+                          WHEN a.parciais>0 OR custo.parcial THEN 'Dados parciais' END AS status_cac_periodo
                       FROM farma.ds_veiculacao_meta_v4(%s,%s,%s) m
+                      CROSS JOIN LATERAL (SELECT m.investimento_original IS NULL AND m.dias_parciais>0 AS parcial) custo
                       LEFT JOIN farma.ds_atribuicao_periodo_v2(%s,%s,%s) a
                         ON (m.conta_id,m.moeda,m.fuso,m.politica_atribuicao)=(a.conta_id,a.moeda,a.fuso,a.politica_atribuicao)
                         AND m.anuncio_id IS NOT DISTINCT FROM a.ad

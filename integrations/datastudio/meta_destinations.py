@@ -50,6 +50,23 @@ PERIOD = ("Anuncios_Veiculados_FARMA", "Resumo_Anuncios_Veiculados_FARMA")
 DETAIL = "Destinos_CTWA_Diarios"
 CATALOG = "Catalogo_Destinos_Meta"
 
+# A mesma conta pode ter mais de um fato sem anúncio identificável no dia.
+# Chaves técnicas distintas não comprovam veiculações distintas. Conserve a
+# presença desses fatos, mas não some seus valores nem lhes atribua um ID.
+_MEDIA_FACTS = """
+      fatos AS (
+        SELECT b.*, b.impressoes>0 OR b.investimento_original>0 AS entregue,
+          CASE WHEN b.anuncio_id ~ '^[0-9]{1,25}$' AND b.anuncio_id ~ '[1-9]'
+            THEN b.anuncio_id END AS id_valido
+        FROM farma.ds_destino_meta_base_v1 b WHERE b.data BETWEEN inicio AND fim
+      ), veiculacao AS MATERIALIZED (
+        SELECT f.*,
+          CASE WHEN f.id_valido IS NULL THEN f.entregue ELSE
+            bool_or(f.entregue) OVER(PARTITION BY f.conta_id,f.id_valido) END AS veiculado,
+          f.id_valido IS NULL AND count(*) OVER(PARTITION BY f.conta_id,f.data,f.id_valido)>1 AS ambiguo
+        FROM fatos f
+      )"""
+
 
 def specs():
     for name in PERIOD:
@@ -104,24 +121,27 @@ def install(conn):
     BEGIN
       IF inicio IS NULL OR fim IS NULL OR fim<inicio THEN RAISE EXCEPTION 'DS_PERIODO_INVALIDO'; END IF;
       IF EXISTS (SELECT 1 FROM farma.ds_destino_meta_base_v1 x WHERE x.data BETWEEN inicio AND fim
+        AND x.anuncio_id ~ '^[0-9]{1,25}$' AND x.anuncio_id ~ '[1-9]'
         GROUP BY x.conta_id,x.anuncio_id,x.data HAVING count(*)>1) THEN
         RAISE EXCEPTION 'DS_ANUNCIOS_GRAO_AMBIGUO'; END IF;
       IF EXISTS (SELECT 1 FROM farma.ds_destino_meta_base_v1 x WHERE x.data BETWEEN inicio AND fim
         AND x.audit IS NOT NULL AND x.eventos_ctwa IS DISTINCT FROM (SELECT coalesce(sum(value::numeric),0)
           FROM jsonb_each_text(x.audit->'eventos'))) THEN RAISE EXCEPTION 'DS_DESTINOS_CONTAGEM_DIVERGENTE'; END IF;
-      RETURN QUERY WITH base AS MATERIALIZED (
-        SELECT b.*,bool_or(b.impressoes>0 OR b.investimento_original>0)
-          OVER(PARTITION BY b.conta_id,b.anuncio_id) AS veiculado
-        FROM farma.ds_destino_meta_base_v1 b WHERE b.data BETWEEN inicio AND fim
+      RETURN QUERY WITH """ + _MEDIA_FACTS + """, escopos AS (
+        SELECT b.conta_id,b.moeda,b.fuso,b.politica_atribuicao,CASE WHEN resumo THEN NULL ELSE b.anuncio_id END ad,
+          count(*) FILTER(WHERE b.ambiguo) AS ambiguos
+        FROM veiculacao b WHERE b.veiculado AND (resumo OR NOT b.ambiguo) GROUP BY 1,2,3,4,5
+      ), base AS MATERIALIZED (
+        SELECT * FROM veiculacao b WHERE b.veiculado AND NOT b.ambiguo
       ), identidades AS (
         SELECT b.conta_id,b.moeda,b.fuso,b.politica_atribuicao,CASE WHEN resumo THEN NULL ELSE b.anuncio_id END ad,
         count(DISTINCT i.id) n FROM base b CROSS JOIN LATERAL jsonb_array_elements_text(
           CASE WHEN jsonb_typeof(b.audit->'conversas_distintas_privadas')='array'
                THEN b.audit->'conversas_distintas_privadas' ELSE '[]'::jsonb END) i(id)
-        WHERE b.veiculado GROUP BY 1,2,3,4,5
+        GROUP BY 1,2,3,4,5
       ), grupos AS (
         SELECT b.conta_id,b.moeda,b.fuso,b.politica_atribuicao,CASE WHEN resumo THEN NULL ELSE b.anuncio_id END ad,
-        count(DISTINCT b.anuncio_id) n,
+        count(DISTINCT b.id_valido) n,
         CASE WHEN count(b.investimento_original)=count(*) THEN sum(b.investimento_original) END custo,
         CASE WHEN count(*) FILTER(WHERE b.audit->>'configurado'='FARMA' AND b.investimento_atribuivel IS NOT NULL)=count(*)
           THEN sum(b.investimento_atribuivel) END exclusivo,
@@ -138,12 +158,22 @@ def install(conn):
           FILTER(WHERE b.campanha_nome IS NOT NULL))[1] END campanha,
         bool_and(coalesce(jsonb_typeof(b.audit->'conversas_distintas_privadas')='array',false)) identidades_completas,
         count(*) FILTER(WHERE b.audit->>'cobertura' IS DISTINCT FROM 'COMPLETA') parciais
-        FROM base b WHERE b.veiculado GROUP BY 1,2,3,4,5
-      ) SELECT inicio,g.conta_id,g.moeda,g.fuso,g.politica_atribuicao,g.ad,g.n,g.custo,g.exclusivo,
-        g.pedidos,g.receita,g.ctwa,g.wa1,g.wa2,g.ctwa-g.wa1-g.wa2,g.conv,CASE WHEN g.identidades_completas THEN coalesce(i.n,0) END,g.parciais,
-        g.exclusivo/nullif(g.pedidos,0),CASE WHEN g.moeda='BRL' THEN g.receita/nullif(g.exclusivo,0) END,
-        g.conv_informadas,g.sem_metrica,g.campanha
-        FROM grupos g LEFT JOIN identidades i ON (i.conta_id,i.moeda,i.fuso,i.politica_atribuicao)=(g.conta_id,g.moeda,g.fuso,g.politica_atribuicao) AND i.ad IS NOT DISTINCT FROM g.ad ORDER BY g.conta_id,g.moeda,g.fuso,g.politica_atribuicao,g.ad;
+        FROM base b GROUP BY 1,2,3,4,5
+      ) SELECT inicio,e.conta_id,e.moeda,e.fuso,e.politica_atribuicao,e.ad,coalesce(g.n,0),
+        CASE WHEN e.ambiguos=0 THEN g.custo END,g.exclusivo,
+        g.pedidos,g.receita,g.ctwa,g.wa1,g.wa2,g.ctwa-g.wa1-g.wa2,
+        CASE WHEN e.ambiguos=0 THEN g.conv END,
+        CASE WHEN e.ambiguos=0 AND g.identidades_completas THEN coalesce(i.n,0) END,
+        coalesce(g.parciais,0)+e.ambiguos,
+        CASE WHEN e.ambiguos=0 THEN g.exclusivo/nullif(g.pedidos,0) END,
+        CASE WHEN e.ambiguos=0 AND g.moeda='BRL' THEN g.receita/nullif(g.exclusivo,0) END,
+        g.conv_informadas,coalesce(g.sem_metrica,0)+e.ambiguos,g.campanha
+        FROM escopos e LEFT JOIN grupos g
+          ON (e.conta_id,e.moeda,e.fuso,e.politica_atribuicao)=(g.conta_id,g.moeda,g.fuso,g.politica_atribuicao)
+          AND e.ad IS NOT DISTINCT FROM g.ad
+        LEFT JOIN identidades i ON (i.conta_id,i.moeda,i.fuso,i.politica_atribuicao)=(g.conta_id,g.moeda,g.fuso,g.politica_atribuicao)
+          AND i.ad IS NOT DISTINCT FROM g.ad
+        ORDER BY e.conta_id,e.moeda,e.fuso,e.politica_atribuicao,e.ad;
     END $fn$""")
     # Preserve a assinatura e a cobertura exigida pelos leitores anteriores.
     conn.execute("""CREATE OR REPLACE FUNCTION farma.ds_veiculacao_meta_v1(inicio date,fim date,resumo boolean)
@@ -290,13 +320,10 @@ def install_commercial(conn):
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $fn$
       WITH legacy AS MATERIALIZED (
         SELECT * FROM farma.ds_veiculacao_meta_v3(inicio,fim,resumo)
-      ), base AS MATERIALIZED (
+      ), """ + _MEDIA_FACTS + """, base AS (
         SELECT b.conta_id,b.moeda,b.fuso,b.politica_atribuicao,b.anuncio_id,
-          bool_or(b.impressoes>0 OR b.investimento_original>0)
-            OVER(PARTITION BY b.conta_id,b.anuncio_id) AS veiculado,
-          b.atrib_comercial AS audit
-        FROM farma.ds_destino_meta_base_v1 b
-        WHERE b.data BETWEEN inicio AND fim
+          CASE WHEN NOT b.ambiguo THEN b.atrib_comercial END AS audit
+        FROM veiculacao b WHERE b.veiculado
       ), comercial AS (
         SELECT b.conta_id,b.moeda,b.fuso,b.politica_atribuicao,
           CASE WHEN resumo THEN NULL ELSE b.anuncio_id END ad,
@@ -307,7 +334,7 @@ def install_commercial(conn):
           CASE WHEN count(b.audit->>'novos_clientes_anuncio')=count(*)
             THEN sum((b.audit->>'novos_clientes_anuncio')::numeric) END AS novos,
           count(*) FILTER(WHERE b.audit->>'cobertura_comercial' IS DISTINCT FROM 'true') AS parciais
-        FROM base b WHERE b.veiculado GROUP BY 1,2,3,4,5
+        FROM base b GROUP BY 1,2,3,4,5
       )
       SELECT l.*, c.pedidos_diretos, c.receita_direta, c.pedidos_posteriores, c.receita_posterior,
         c.novos,
@@ -369,7 +396,7 @@ def install_period_attribution(conn):
         SELECT conta_id,moeda,fuso,politica_atribuicao,
           count(DISTINCT (evidencia->>'geracao',evidencia->>'coletado_em',
                           evidencia->>'inicio',evidencia->>'fim',evidencia->>'ultimo_clique_em'))
-            FILTER(WHERE presente)<=1 coerente
+            FILTER(WHERE presente AND identificado)<=1 coerente
         FROM pacotes JOIN ativos USING(conta_id,moeda,fuso,politica_atribuicao,anuncio_id)
         GROUP BY 1,2,3,4
       ), formatos AS MATERIALIZED (
@@ -428,12 +455,19 @@ def install_period_attribution(conn):
             -- posteriores à coleta no respectivo fuso, sem inventar horas.
             WHEN item->>'clique' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
             AND pg_input_is_valid(item->>'clique','date')
+            AND item->>'abertura' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            AND pg_input_is_valid(item->>'abertura','date')
             THEN item->>'clique'<=to_char(coleta AT TIME ZONE fuso,'YYYY-MM-DD')
               AND item->>'emissao'<=to_char(coleta AT TIME ZONE 'America/Belem','YYYY-MM-DD')
-              AND item->>'emissao' BETWEEN
-              to_char((item->>'clique')::date::timestamp AT TIME ZONE fuso
+              -- O primeiro instante possível do clique precisa anteceder
+              -- o fim do dia da abertura em Belém. As datas podem diferir.
+              AND item->>'abertura'>=to_char((item->>'clique')::date::timestamp AT TIME ZONE fuso
                 AT TIME ZONE 'America/Belem','YYYY-MM-DD')
-              AND to_char((((item->>'clique')::date+1)::timestamp AT TIME ZONE fuso
+              -- O mesmo clique precisa caber antes da abertura e no máximo
+              -- 168 horas antes da emissão, mesmo ao cruzar a meia-noite.
+              AND item->>'emissao'<=to_char((least(
+                  ((item->>'clique')::date+1)::timestamp AT TIME ZONE fuso,
+                  ((item->>'abertura')::date+1)::timestamp AT TIME ZONE 'America/Belem')
                 + interval '168 hours' - interval '1 microsecond')
                 AT TIME ZONE 'America/Belem','YYYY-MM-DD') END
           AND NOT EXISTS (

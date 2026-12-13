@@ -2,6 +2,7 @@ import json
 import os
 from decimal import Decimal
 
+import psycopg
 import pytest
 
 from ds_backend.contract import StorageError
@@ -626,6 +627,15 @@ def test_period_validates_links_and_generation_before_filtering_ads(store):  # n
         zone="America/Noronha",
     )
     ad("belem", [purchase("early2", abertura="2026-11-01", emissao="2026-11-01")])
+    for account, opening in (("previous", "2026-11-01"), ("year", "2025-11-02")):
+        ad(account, [purchase(account + "-valid")])
+        ad(account, [purchase(account + "-invalid", abertura=opening)], number="2")
+    ad("overlap", [purchase("midnight", abertura="2026-11-01")], zone="America/Noronha")
+    ad(
+        "split",
+        [purchase("no-common-click", abertura="2026-11-01", emissao="2026-11-09")],
+        zone="America/Noronha",
+    )
     ad("empty", [])
     batch(store, revision, "BI_Meta_Resultados", facts)
     batch(store, revision, "Meta_Ads_Diario", daily)
@@ -647,7 +657,7 @@ def test_period_validates_links_and_generation_before_filtering_ads(store):  # n
         for r in totals:
             account = r["conta_id"]
             detail = by_account[account]
-            complete = account in {"duplicate", "zone", "empty", "nobuyer"}
+            complete = account in {"duplicate", "zone", "empty", "nobuyer", "overlap"}
             assert detail["completa"] is complete
             assert (r["parciais"] == 0) is (complete and account != "nobuyer")
             if account == "nobuyer":
@@ -655,7 +665,7 @@ def test_period_validates_links_and_generation_before_filtering_ads(store):  # n
                 assert detail["valor"] == r["receita"] == Decimal("312.20")
                 assert r["compradores"] is None
                 assert r["primeiros"] is None
-            elif account in {"duplicate", "zone", "partial", "short"}:
+            elif account in {"duplicate", "zone", "partial", "short", "overlap", "previous", "year"}:
                 assert detail["n"] == r["pedidos"] == r["compradores"] == 1
                 assert detail["valor"] == r["receita"] == Decimal("156.10")
             elif account == "empty":
@@ -767,3 +777,122 @@ def test_cac_requires_identifiable_ad_and_collection_after_facts(store):  # noqa
         assert r["receita"] == (Decimal("156.10") * count if count else None), account
         assert r["compradores"] == (1 if count else None), account
         assert r["completa"] is complete and (r["parciais"] == 0) is complete, account
+
+
+def publish_ambiguous_media(store):  # noqa: F811
+    """Dados de contas independentes da mesma READY, incluindo mídia sem anúncio."""
+    with store.connect() as conn:
+        grants(conn, "FARMA")
+    revision = begin(store)
+    facts, daily = [], []
+    day = "2026-11-02"
+    for account, campaign, group, ads in (
+        ("mixed", "555", "222", ("101", "", "")),
+        ("unknown", "556", "223", ("", "")),
+        ("clean", "557", "224", ("201",)),
+        ("zeros", "558", "225", ("301", "00", "0")),
+    ):
+        for index, ad in enumerate(ads):
+            base = dict(
+                chave=f"{account}-{index}", conta_id=account, anuncio_id=ad,
+                segmento="FARMA", classificacao="FARMA", data=day, moeda="BRL",
+                fuso="America/Belem", politica_atribuicao="A",
+            )
+            identified = ad in {"101", "201", "301"}
+            facts.append(
+                row(
+                    "BI_Meta_Resultados", **base, impressoes=1, eventos_ctwa=0,
+                    investimento_original="216.93", investimento_atribuivel="216.93",
+                    conversas_iniciadas_meta=1, pedidos_confirmados=1,
+                    receita_confirmada="156.10", moeda_receita="BRL",
+                )
+            )
+            orders = [
+                dict(
+                    pedido=f"p-{account}", comprador="b1", clique=day, abertura=day,
+                    emissao=day, receita="156.10", vinculo="direto",
+                )
+            ] if identified else []
+            payload = {
+                "nf_pedidos_periodo_v1": dict(
+                    criterio="clique_168h", geracao="7aa50f90-9b7b-4b38-89fe-bc07346ec756",
+                    coletado_em="2026-11-11T00:00:00Z", inicio=day, fim=day,
+                    cobertura="conferida" if identified else "dados_parciais",
+                    quantidade_pedidos=len(orders), pedidos=orders,
+                ),
+                "nf_destino_v1": {"configurado": "FARMA", "eventos": {}, "cobertura": "COMPLETA"},
+                "nf_atribuicao_comercial_v1": {
+                    "pedidos_conversa_anuncio": 1, "receita_conversa_anuncio": "156.10",
+                    "cobertura_comercial": True,
+                },
+            }
+            daily.append(
+                row(
+                    "Meta_Ads_Diario", **base, campanha_id=campaign, conjunto_id=group,
+                    payload_api_json=json.dumps(payload),
+                )
+            )
+    batch(store, revision, "BI_Meta_Resultados", facts)
+    batch(store, revision, "Meta_Ads_Diario", daily)
+    finish(store, revision)
+    update_farma_report(store, revision, destinations=True)
+    return revision
+
+
+def test_ambiguous_unidentified_grains_preserve_other_sales_and_accounts(store):  # noqa: F811
+    publish_ambiguous_media(store)
+    day = "2026-11-02"
+    query = "SELECT * FROM farma.ds_veiculacao_meta_v4(%s,%s,%s)"
+
+    def check_summary(conn):
+        totals = {
+            r["conta_id"]: r for r in conn.execute(query, (day, day, True)).fetchall()
+        }
+        assert set(totals) == {"mixed", "unknown", "clean", "zeros"}
+        for account in ("mixed", "zeros"):
+            summary = totals[account]
+            assert summary["anuncios"] == 1
+            assert summary["investimento_original"] is None
+            assert summary["investimento_comprovado"] == Decimal("216.93")
+            assert summary["dias_parciais"] > 0
+            assert summary["conversas_meta_informadas"] == 1
+            assert summary["pedidos_confirmados"] == summary["pedidos_conversa_anuncio"] == 1
+            assert summary["cpa"] is summary["roas"] is None
+        assert totals["unknown"]["investimento_comprovado"] is None
+        assert totals["unknown"]["dias_parciais"] > 0
+        assert totals["clean"]["investimento_original"] == Decimal("216.93")
+        assert totals["clean"]["dias_parciais"] == 0
+        details = conn.execute(query, (day, day, False)).fetchall()
+        assert any(
+            r["anuncio_id"] == "101" and r["investimento_comprovado"] == Decimal("216.93")
+            for r in details
+        )
+
+    with store.connect() as conn:
+        check_summary(conn)
+        # O contrato dos lotes normaliza None para ''. Simule também JSON nulo
+        # de uma origem legada, apenas durante a transação de teste.
+        conn.execute("""UPDATE farma.nf_atuais
+                        SET registro=jsonb_set(registro,'{anuncio_id}','null'::jsonb)
+                        WHERE registro->>'anuncio_id'=''""")
+        check_summary(conn)
+        conn.rollback()
+    fields = [
+        "conta_id", "pedidos_atribuidos_periodo", "receita_atribuida_periodo",
+        "cac_periodo", "cpa_periodo", "roas_periodo", "status_cac_periodo",
+    ]
+    rows = Reader(DSN, "homologacao", "FARMA").query(PERIOD[1], fields, day, day, [], {})["rows"]
+    by_account = {account: values for account, *values in rows}
+    for account in ("mixed", "zeros"):
+        assert [Decimal(x) for x in by_account[account][:2]] == [1, Decimal("156.10")]
+        assert by_account[account][2:] == [None, None, None, "Dados parciais"]
+    assert by_account["unknown"][:5] == [None] * 5
+    assert Decimal(by_account["clean"][2]) == Decimal("216.93")
+    assert by_account["clean"][-1] is None
+    with store.connect() as conn:
+        conn.execute("""UPDATE farma.nf_atuais
+                        SET registro=jsonb_set(registro,'{anuncio_id}','"101"'::jsonb)
+                        WHERE registro->>'conta_id'='mixed'""")
+        with pytest.raises(psycopg.errors.RaiseException, match="DS_ANUNCIOS_GRAO_AMBIGUO"):
+            conn.execute(query, (day, day, True))
+        conn.rollback()

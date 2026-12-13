@@ -775,20 +775,33 @@ def audit_conversations(
         if row["segmento"] == row["classificacao"] == "FARMA"
         and start.isoformat() <= row["data"] <= end.isoformat()
     ]
+    # Se dois fatos sem identificação podem representar a mesma entrega,
+    # guarde o subtotal comprovado sem usá-lo como custo de todas as vendas.
+    unidentified = Counter(
+        (row["conta_id"], row["data"])
+        for row in media
+        if not _valid_ad(row["anuncio_id"])
+    )
+    proven_media = [
+        row for row in media
+        if _valid_ad(row["anuncio_id"])
+        or unidentified[row["conta_id"], row["data"]] == 1
+    ]
     meta = [
         Decimal(row["conversas_iniciadas_meta"])
-        for row in media
+        for row in proven_media
         if row["conversas_iniciadas_meta"] != ""
     ]
     spend = (
-        sum((Decimal(row["investimento_atribuivel"]) for row in media), Decimal(0))
-        if media
+        sum((Decimal(row["investimento_atribuivel"]) for row in proven_media), Decimal(0))
+        if proven_media
         and all(
             row["moeda"] == "BRL" and row["investimento_atribuivel"] != ""
-            for row in media
+            for row in proven_media
         )
         else None
     )
+    comparable_spend = spend if len(proven_media) == len(media) else None
     revenue = sum((p.revenue for p in attributed), Decimal(0))
     media_ads = {row["anuncio_id"] for row in media}
     period_begin = datetime.combine(start, time.min, BELEM)
@@ -865,14 +878,14 @@ def audit_conversations(
         pedidos_atribuidos_no_periodo=metric_order_count
         if metric_order_count or audited_completely
         else None,
-        cpa_sobre_pedidos_comprovados=str(spend / metric_order_count)
-        if spend is not None and metric_order_count
+        cpa_sobre_pedidos_comprovados=str(comparable_spend / metric_order_count)
+        if comparable_spend is not None and metric_order_count
         else None,
-        roas_sobre_receita_comprovada=str(metric_revenue / spend)
-        if spend and (metric_purchases or audited_completely)
+        roas_sobre_receita_comprovada=str(metric_revenue / comparable_spend)
+        if comparable_spend and (metric_purchases or audited_completely)
         else None,
-        roas_na_conversa_original=str(direct_revenue / spend)
-        if spend and ("direto" in metric_purchases.values() or audited_completely)
+        roas_na_conversa_original=str(direct_revenue / comparable_spend)
+        if comparable_spend and ("direto" in metric_purchases.values() or audited_completely)
         else None,
         clientes_com_primeira_compra_atribuida_comprovada=len(first_buyers)
         if complete_first_purchase
@@ -880,8 +893,8 @@ def audit_conversations(
         clientes_atribuidos_no_periodo=len(buyers)
         if buyers or audited_completely
         else None,
-        cac_sobre_clientes_comprovados=str(spend / len(buyers))
-        if spend is not None and buyers
+        cac_sobre_clientes_comprovados=str(comparable_spend / len(buyers))
+        if comparable_spend is not None and buyers
         else None,
     )
 

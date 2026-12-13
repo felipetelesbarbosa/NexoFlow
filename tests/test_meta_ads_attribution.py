@@ -428,6 +428,27 @@ class ConversationAuditTests(unittest.TestCase):
                 self.assertIsNone(result["pedidos_atribuidos_no_periodo"])
                 self.assertIsNone(result["cac_sobre_clientes_comprovados"])
 
+    def test_ambiguous_spend_keeps_only_identifiable_subtotal_and_suppresses_ratios(self):
+        ad = dict(self.media[0], conversas_iniciadas_meta="1", investimento_atribuivel="216.93")
+        self.add_conversation("1", "1", "77", moment(2))
+        for first, second in (("", ""), (None, ""), ("00", "0"), ("X", "00")):
+            with self.subTest(first=first, second=second):
+                self.media = [ad, dict(ad, anuncio_id=first), dict(ad, anuncio_id=second)]
+                report = self.run_audit(
+                    [historical("p", "77", "1", moment(2).date(), "156.10")],
+                    [order("p", "77", "1", moment(2, 10, 30))],
+                )
+                self.assertEqual(report["investimento_brl"], "216.93")
+                self.assertEqual(report["pedidos_atribuidos_no_periodo"], 1)
+                self.assertEqual(report["receita_atribuida_comprovada"], "156.10")
+                self.assertEqual(report["status"], "dados_parciais")
+                self.assertIsNone(report["cpa_sobre_pedidos_comprovados"])
+                self.assertIsNone(report["cac_sobre_clientes_comprovados"])
+                self.assertIsNone(report["roas_sobre_receita_comprovada"])
+                self.assertIsNone(report["roas_na_conversa_original"])
+        self.media = self.media[1:]
+        self.assertIsNone(self.run_audit()["investimento_brl"])
+
     def test_audit_includes_exact_deadline_but_not_the_opening_delay(self):
         click = moment(2)
         self.add_conversation("1", "1", "77", click + timedelta(seconds=4))
