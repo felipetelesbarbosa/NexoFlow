@@ -293,6 +293,64 @@ def test_concurrent_workers_single_owner_per_segment(store):
     assert {t["segmento"] for t in claimed} == {"FARMA", "PET"}
 
 
+@pytest.mark.parametrize("workers", [1, 2])
+def test_pet_entre_as_duas_primeiras_eleicoes_com_100_farma(store, workers):
+    with store.connect() as db:
+        db.execute(
+            """INSERT INTO hub.tarefas(id,segmento,origem,chave,pedido_hash,cenario,estado)
+               SELECT gen_random_uuid(),'FARMA','teste',i::text,'sintetico','normal','pendente'
+               FROM generate_series(1,100) AS i"""
+        )
+    pet = task(store, "PET")
+    if workers == 1:
+        first = store.claim()
+        store.finish(first, "concluida")
+        # O próximo processo precisa respeitar a vez do outro segmento.
+        claimed = [first, Store(store.settings).claim()]
+    else:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claimed = list(pool.map(lambda _: store.claim(), range(2)))
+        assert store.claim() is None
+    assert {t["segmento"] for t in claimed} == {"FARMA", "PET"}
+    assert pet["id"] in {t["id"] for t in claimed}
+    with store.connect() as db:
+        row = db.execute(
+            "SELECT count(*) AS n FROM hub.tarefas WHERE segmento='FARMA' AND estado='pendente'"
+        ).fetchone()
+        assert row["n"] == 99
+
+
+def test_fila_alterna_enquanto_ambos_continuam_elegiveis(store):
+    for segment in ("FARMA", "PET"):
+        task(store, segment)
+    served = []
+    for _ in range(6):
+        current = store.claim()
+        segment = current["segmento"]
+        served.append(segment)
+        task(store, segment)
+        store.finish(current, "concluida")
+    assert served == ["FARMA", "PET"] * 3
+
+
+def test_fila_nao_bloqueia_farma_enquanto_pet_aguarda_retentativa(store):
+    pet = task(store, "PET")
+    with store.connect() as db:
+        db.execute(
+            """UPDATE hub.tarefas SET estado='aguardando', disponivel_em=now()+interval '1 hour'
+               WHERE id=%s""",
+            (pet["id"],),
+        )
+    for _ in range(2):
+        task(store, "FARMA")
+        current = store.claim()
+        assert current["segmento"] == "FARMA"
+        store.finish(current, "concluida")
+    task(store, "FARMA")
+    retry_now(store)
+    assert store.claim()["id"] == pet["id"]
+
+
 def test_checkpoint_restart_fencing_and_no_duplicate_effect(store):
     item = task(store)
     with pytest.raises(SystemExit):

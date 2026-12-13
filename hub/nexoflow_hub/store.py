@@ -161,9 +161,20 @@ class Store:
 
     def claim(self):
         with self.connect() as db:
+            # INICIADA é gravada na própria transação da eleição. A preferência
+            # sobrevive a reinícios e não depende de qual worker terminou antes.
+            last = db.execute(
+                """SELECT segmento FROM hub.auditoria
+                   WHERE evento='INICIADA' ORDER BY id DESC LIMIT 1"""
+            ).fetchone()
+            segments = (
+                ("PET", "FARMA")
+                if last and last["segmento"] == "FARMA"
+                else ("FARMA", "PET")
+            )
             # Só uma eleição por segmento por transação; diferentes segmentos
             # continuam livres. SKIP LOCKED evita head-of-line entre workers.
-            for segment in ("FARMA", "PET"):
+            for segment in segments:
                 elected = db.execute(
                     "SELECT pg_try_advisory_xact_lock(%s) AS ok",
                     (812632 if segment == "FARMA" else 812633,),
