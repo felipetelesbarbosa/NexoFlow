@@ -78,11 +78,13 @@ def specs():
 
 def install(conn):
     conn.execute("""CREATE OR REPLACE VIEW farma.ds_destino_meta_base_v1 WITH(security_barrier=true) AS
-      SELECT b.*, (nullif(d.registro->>'payload_api_json','')::jsonb)->'nf_destino_v1' AS audit,
+      SELECT b.*, p.payload->'nf_destino_v1' AS audit,
         nullif(btrim(d.registro->>'campanha_nome'),'') AS campanha_nome,
-        (nullif(d.registro->>'payload_api_json','')::jsonb)->'nf_atribuicao_comercial_v1' AS atrib_comercial
+        p.payload->'nf_atribuicao_comercial_v1' AS atrib_comercial
       FROM farma.ds_bi_meta_resultados b LEFT JOIN farma.nf_atuais d ON
       d.tabela='Meta_Ads_Diario' AND d.registro->>'chave'=b.chave
+      CROSS JOIN LATERAL (SELECT CASE WHEN pg_input_is_valid(d.registro->>'payload_api_json','jsonb')
+        THEN (d.registro->>'payload_api_json')::jsonb END payload) p
       WHERE b.segmento='FARMA' AND b.classificacao='FARMA'""")
     conn.execute("""CREATE OR REPLACE VIEW farma.ds_destinos_ctwa_diarios WITH(security_barrier=true) AS
       SELECT b.data,b.conta_id,b.moeda,b.fuso,b.politica_atribuicao,b.anuncio_id,
@@ -330,43 +332,113 @@ def install_commercial(conn):
 
 
 def install_period_attribution(conn):
+    # Função interna da mesma revisão READY para os dois leitores. O papel de
+    # consulta só executa os agregados e a pesquisa que remove as chaves privadas.
+    conn.execute("""CREATE OR REPLACE FUNCTION farma.ds_atribuicao_linhas_v2(
+        inicio date,fim date)
+    RETURNS TABLE(conta_id text,moeda text,fuso text,politica_atribuicao text,anuncio_id text,
+      presente boolean,completa boolean,pedido jsonb)
+    LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog AS $fn$
+      WITH ativos AS (
+        SELECT DISTINCT b.conta_id,b.moeda,b.fuso,b.politica_atribuicao,b.anuncio_id
+        FROM farma.ds_destino_meta_base_v1 b
+        WHERE b.data BETWEEN inicio AND fim AND (b.impressoes>0 OR b.investimento_original>0)
+      ), fontes AS MATERIALIZED (
+        -- Confira conflitos na geração inteira antes de restringir aos anúncios
+        -- ativos. A pesquisa por um só dia não deve transformar um conflito em venda.
+        SELECT registro->>'conta_id' conta_id,registro->>'moeda' moeda,registro->>'fuso' fuso,
+          registro->>'politica_atribuicao' politica_atribuicao,registro->>'anuncio_id' anuncio_id,
+          CASE WHEN pg_input_is_valid(registro->>'payload_api_json','jsonb')
+            THEN (registro->>'payload_api_json')::jsonb->'nf_pedidos_periodo_v1' END valor
+        FROM farma.nf_atuais WHERE tabela='Meta_Ads_Diario'
+          AND registro->>'segmento'='FARMA' AND registro->>'classificacao'='FARMA'
+      ), pacotes AS (
+        SELECT conta_id,moeda,fuso,politica_atribuicao,anuncio_id,
+          coalesce(bool_or(valor->>'criterio'='clique_168h'),false) presente,
+          CASE WHEN count(DISTINCT valor)=1 THEN (array_agg(valor))[1] END evidencia
+        FROM fontes WHERE valor IS NOT NULL GROUP BY 1,2,3,4,5
+      ), geracoes AS (
+        SELECT conta_id,moeda,fuso,politica_atribuicao,
+          count(DISTINCT (evidencia->>'geracao',evidencia->>'coletado_em',
+                          evidencia->>'inicio',evidencia->>'fim')) FILTER(WHERE presente)<=1 coerente
+        FROM pacotes JOIN ativos USING(conta_id,moeda,fuso,politica_atribuicao,anuncio_id)
+        GROUP BY 1,2,3,4
+      ), conferidos AS MATERIALIZED (
+        SELECT p.conta_id,p.moeda,p.fuso,p.politica_atribuicao,p.anuncio_id,p.presente,
+          CASE WHEN p.presente
+            AND jsonb_typeof(evidencia->'pedidos')='array'
+            AND evidencia->>'cobertura' IN ('conferida','dados_parciais')
+            AND evidencia->>'geracao' ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+            AND evidencia->>'coletado_em' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T.*(Z|[+-][0-9]{2}:[0-9]{2})$'
+            AND pg_input_is_valid(evidencia->>'coletado_em','timestamptz')
+            AND evidencia->>'inicio' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            AND evidencia->>'fim' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            AND pg_input_is_valid(evidencia->>'inicio','date')
+            AND pg_input_is_valid(evidencia->>'fim','date')
+            AND evidencia->>'inicio'<=evidencia->>'fim'
+            THEN evidencia END ev
+        FROM pacotes p
+      ), unicos AS (
+        -- Primeiro elimina a retransmissão idêntica. A mesma chave de pedido
+        -- em anúncios ou versões de item diferentes é sempre inconclusiva.
+        SELECT DISTINCT conta_id,moeda,fuso,politica_atribuicao,anuncio_id,
+          ev->>'geracao' geracao,ev->>'inicio' de,ev->>'fim' ate,x.item
+        FROM conferidos CROSS JOIN LATERAL jsonb_array_elements(ev->'pedidos') x(item)
+      ), itens AS MATERIALIZED (
+        SELECT u.*,coalesce(
+          count(*) OVER(PARTITION BY geracao,item->>'pedido')=1
+          AND jsonb_typeof(item->'pedido')='string' AND item->>'pedido' ~ '^[a-zA-Z0-9_-]+$'
+          AND jsonb_typeof(item->'comprador')='string' AND item->>'comprador' ~ '^[a-zA-Z0-9_-]+$'
+          AND item->>'vinculo' IN ('direto','posterior','sem_vinculo_conversa')
+          AND item->>'receita' ~ '^[0-9]{1,30}([.][0-9]{1,2})?$'
+          AND item->>'clique' BETWEEN de AND ate
+          AND item->>'abertura'<=item->>'emissao'
+          -- O produtor comprova os instantes. Com as datas civis publicadas,
+          -- rejeite emissões impossíveis mesmo nas extremidades do dia Meta.
+          AND CASE WHEN item->>'clique' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            AND pg_input_is_valid(item->>'clique','date')
+            AND fuso IN (SELECT name FROM pg_timezone_names)
+            THEN item->>'emissao' BETWEEN
+              to_char((item->>'clique')::date::timestamp AT TIME ZONE fuso
+                AT TIME ZONE 'America/Belem','YYYY-MM-DD')
+              AND to_char((((item->>'clique')::date+1)::timestamp AT TIME ZONE fuso
+                + interval '168 hours' - interval '1 microsecond')
+                AT TIME ZONE 'America/Belem','YYYY-MM-DD') END
+          AND NOT EXISTS (
+            SELECT FROM (VALUES (item->>'clique'),(item->>'abertura'),(item->>'emissao'),
+              (coalesce(item->>'compra_anterior',item->>'emissao')),
+              (coalesce(item->>'primeira_compra_desde',item->>'emissao'))) d(dia)
+            WHERE dia IS NULL OR dia !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+               OR NOT pg_input_is_valid(dia,'date')
+          ),false) valido
+        FROM unicos u
+      ), controle AS (
+        SELECT conta_id,moeda,fuso,politica_atribuicao,anuncio_id,bool_and(valido) integro
+        FROM itens GROUP BY 1,2,3,4,5
+      )
+      SELECT a.conta_id,a.moeda,a.fuso,a.politica_atribuicao,a.anuncio_id,
+        coalesce(c.presente,false),
+        coalesce(g.coerente AND c.ev->>'cobertura'='conferida' AND coalesce(integro,true)
+          AND (c.ev->>'inicio')::date<=inicio AND (c.ev->>'fim')::date>=fim,false),
+        i.item
+      FROM ativos a LEFT JOIN conferidos c USING(conta_id,moeda,fuso,politica_atribuicao,anuncio_id)
+      LEFT JOIN geracoes g USING(conta_id,moeda,fuso,politica_atribuicao)
+      LEFT JOIN controle USING(conta_id,moeda,fuso,politica_atribuicao,anuncio_id)
+      LEFT JOIN itens i ON g.coerente AND i.valido
+        AND (a.conta_id,a.moeda,a.fuso,a.politica_atribuicao,a.anuncio_id)
+          =(i.conta_id,i.moeda,i.fuso,i.politica_atribuicao,i.anuncio_id)
+        AND i.item->>'clique' BETWEEN to_char(inicio,'YYYY-MM-DD') AND to_char(fim,'YYYY-MM-DD')
+    $fn$""")
+    conn.execute(
+        "REVOKE ALL ON FUNCTION farma.ds_atribuicao_linhas_v2(date,date) FROM PUBLIC"
+    )
     conn.execute("""CREATE OR REPLACE FUNCTION farma.ds_atribuicao_periodo_v2(
         inicio date,fim date,resumo boolean)
     RETURNS TABLE(conta_id text,moeda text,fuso text,politica_atribuicao text,ad text,
       pedidos numeric,receita numeric,diretos numeric,receita_direta numeric,
       posteriores numeric,receita_posterior numeric,primeiros numeric,parciais bigint,compradores numeric)
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $fn$
-      WITH ativos AS (
-        SELECT DISTINCT b.conta_id,b.moeda,b.fuso,b.politica_atribuicao,b.anuncio_id
-        FROM farma.ds_destino_meta_base_v1 b
-        WHERE b.data BETWEEN inicio AND fim AND (b.impressoes>0 OR b.investimento_original>0)
-      ), pacotes AS (
-        SELECT a.*, p.evidence FROM ativos a LEFT JOIN LATERAL (
-          SELECT (d.registro->>'payload_api_json')::jsonb->'nf_pedidos_periodo_v1' evidence
-          FROM farma.nf_atuais d WHERE d.tabela='Meta_Ads_Diario'
-            AND d.registro->>'segmento'='FARMA' AND d.registro->>'classificacao'='FARMA'
-            AND d.registro->>'conta_id'=a.conta_id AND d.registro->>'anuncio_id'=a.anuncio_id
-            AND d.registro->>'moeda'=a.moeda AND d.registro->>'fuso'=a.fuso
-            AND d.registro->>'politica_atribuicao'=a.politica_atribuicao
-            AND (nullif(d.registro->>'payload_api_json','')::jsonb) ? 'nf_pedidos_periodo_v1'
-          ORDER BY (d.registro->>'payload_api_json')::jsonb->'nf_pedidos_periodo_v1'->>'coletado_em' DESC NULLS LAST,
-            d.registro->>'data' DESC LIMIT 1
-        ) p ON true
-      ), validados AS (
-        SELECT a.*, coalesce(a.evidence->>'criterio'='clique_168h'
-          AND jsonb_typeof(a.evidence->'pedidos')='array',false) vigente
-        FROM pacotes a
-      ), linhas AS (
-        -- A data do clique já está no fuso Meta. A compra pode cair no mês seguinte.
-        SELECT a.conta_id,a.moeda,a.fuso,a.politica_atribuicao,a.anuncio_id,
-          coalesce(a.vigente AND a.evidence->>'cobertura'='conferida'
-            AND (a.evidence->>'inicio')::date<=inicio AND (a.evidence->>'fim')::date>=fim
-            AND (x IS NULL OR x->>'clique' IS NOT NULL),false) completo,
-          CASE WHEN x->>'clique' IS NOT NULL THEN x END pedido
-        FROM validados a LEFT JOIN LATERAL jsonb_array_elements(
-          CASE WHEN a.vigente THEN a.evidence->'pedidos' ELSE '[]'::jsonb END
-        ) x ON x->>'clique' IS NULL OR (x->>'clique')::date BETWEEN inicio AND fim
-      ), grupos AS (
+      WITH grupos AS (
         SELECT conta_id,moeda,fuso,politica_atribuicao,
           CASE WHEN resumo THEN NULL ELSE anuncio_id END ad,
           count(pedido) n,sum((pedido->>'receita')::numeric) valor,
@@ -380,10 +452,9 @@ def install_period_attribution(conn):
           count(*) FILTER(WHERE (pedido->>'emissao')::date BETWEEN inicio AND fim
             AND ((pedido->>'compra_anterior') IS NULL OR (pedido->>'compra_anterior')::date<inicio)
             AND ((pedido->>'primeira_compra_desde') IS NULL OR (pedido->>'primeira_compra_desde')::date>inicio)) incertos,
-          count(DISTINCT anuncio_id) FILTER(WHERE NOT completo) parciais,
-          count(DISTINCT nullif(pedido->>'comprador','')) clientes,
-          count(nullif(pedido->>'comprador','')) identificados
-        FROM linhas GROUP BY 1,2,3,4,5
+          count(DISTINCT anuncio_id) FILTER(WHERE NOT completa) parciais,
+          count(DISTINCT pedido->>'comprador') clientes
+        FROM farma.ds_atribuicao_linhas_v2(inicio,fim) GROUP BY 1,2,3,4,5
       )
       SELECT conta_id,moeda,fuso,politica_atribuicao,ad,
         CASE WHEN n>0 OR parciais=0 THEN n END,
@@ -394,7 +465,7 @@ def install_period_attribution(conn):
         CASE WHEN t>0 OR parciais=0 THEN coalesce(vt,0) END,
         CASE WHEN novos>0 OR (parciais=0 AND incertos=0) THEN novos END,
         parciais,
-        CASE WHEN n=identificados AND (n>0 OR parciais=0) THEN clientes END
+        CASE WHEN n>0 OR parciais=0 THEN clientes END
       FROM grupos
     $fn$""")
     # A assinatura anterior permanece disponível sem expor as chaves de comprador.

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from uuid import uuid4
 from zipfile import BadZipFile
 from zoneinfo import ZoneInfo
 
@@ -28,6 +29,7 @@ from pedido_utils import business_order_datetime
 from weni_client import WeniError
 
 PAYLOAD_KEY = "nf_atribuicao_comercial_v1"
+PERIOD_KEY = "nf_pedidos_periodo_v1"
 FLOWS_SOURCE = "WENI_FLOWS_V2"
 XLSX_SOURCE = "WENI_XLSX_SALAS"
 WINDOW = CLICK_WINDOW
@@ -248,7 +250,14 @@ def _ad_accounts(rows):
     accounts = defaultdict(set)
     for row in rows:
         if row.get("fuso"):
-            accounts[row["anuncio_id"]].add((row.get("conta_id", ""), row["fuso"]))
+            accounts[row["anuncio_id"]].add(
+                (
+                    row.get("conta_id", ""),
+                    row["fuso"],
+                    row.get("moeda"),
+                    row.get("politica_atribuicao"),
+                )
+            )
     return accounts
 
 
@@ -257,7 +266,7 @@ def _click_grain(event, at, accounts):
     targets = accounts[event["ad_id"]]
     if len(targets) != 1:
         return None
-    account, zone = next(iter(targets))
+    account, zone, _, _ = next(iter(targets))
     if (
         event.get("account_id")
         and str(event["account_id"]).removeprefix("act_") != account
@@ -677,9 +686,11 @@ def audit_conversations(
     # Um único índice interno para todos os anúncios desta revisão. A ordem dos
     # pedidos torna a reexecução determinística sem publicar IDs ou hashes de CPF.
     buyer_keys = {}
+    order_keys = {}
     if period_evidence is not None:
         for purchase in sorted(matched, key=lambda p: p.order_id):
             buyer_keys.setdefault(purchase.owner, f"b{len(buyer_keys) + 1}")
+            order_keys[purchase.order_id] = f"p{len(order_keys) + 1}"
     for purchase, candidates in matched.items():
         priority = max((direct, click) for direct, click, *_ in candidates)
         winners = {
@@ -729,6 +740,7 @@ def audit_conversations(
                 period_evidence[ad].append(
                     dict(
                         clique=click_day,
+                        pedido=order_keys[purchase.order_id],
                         comprador=buyer_keys[purchase.owner],
                         abertura=opening.astimezone(BELEM).date().isoformat(),
                         emissao=purchase_day.isoformat(),
@@ -856,6 +868,70 @@ def audit_conversations(
         if spend is not None and buyers
         else None,
     )
+
+
+def attach_period_evidence(tables, previous, conference, period_evidence, clock):
+    """Reutiliza uma geração só quando todos os anúncios e seus vínculos coincidem."""
+    latest = {}
+    for row in tables["Meta_Ads_Diario"]:
+        if row["segmento"] != "FARMA" or row["classificacao"] != "FARMA":
+            continue
+        scope = (
+            row["conta_id"],
+            row["moeda"],
+            row["fuso"],
+            row["politica_atribuicao"],
+            row["anuncio_id"],
+        )
+        if scope not in latest or row["data"] > latest[scope]["data"]:
+            latest[scope] = row
+
+    packets = {
+        row["chave"]: dict(
+            criterio="clique_168h",
+            inicio=conference["inicio"],
+            fim=conference["fim"],
+            cobertura=conference["status"],
+            pedidos=sorted(
+                period_evidence.get(row["anuncio_id"], ()),
+                key=lambda item: item["pedido"],
+            ),
+        )
+        for row in latest.values()
+    }
+    old = {}
+    for row in previous.get("Meta_Ads_Diario", ()):
+        if row["segmento"] != "FARMA" or row["classificacao"] != "FARMA":
+            continue
+        packet = json.loads(row["payload_api_json"] or "{}").get(PERIOD_KEY)
+        if isinstance(packet, dict):
+            old[row["chave"]] = packet
+
+    # Os índices locais de pedido e comprador podem mudar juntos quando se
+    # acrescenta ou remove um anúncio. Nunca reaproveitar só parte da geração.
+    generation, collected = str(uuid4()), clock.isoformat()
+    if old and old.keys() == packets.keys():
+        first = next(iter(old.values()))
+        prior = first.get("geracao")
+        observed = first.get("coletado_em")
+        if (
+            _uuid(prior)
+            and observed
+            and all(
+                old[key] == dict(packet, geracao=prior, coletado_em=observed)
+                for key, packet in packets.items()
+            )
+        ):
+            generation, collected = prior, observed
+
+    for row in latest.values():
+        payload = json.loads(row["payload_api_json"] or "{}")
+        payload[PERIOD_KEY] = dict(
+            packets[row["chave"]], geracao=generation, coletado_em=collected
+        )
+        row["payload_api_json"] = json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
 
 
 def prepare_attribution(tables, evidence, orders, history, rooms, *, through):

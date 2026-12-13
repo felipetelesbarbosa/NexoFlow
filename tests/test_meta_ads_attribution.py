@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -14,9 +15,11 @@ from openpyxl import Workbook
 from meta_ads_attribution import (
     FLOWS_SOURCE,
     PAYLOAD_KEY,
+    PERIOD_KEY,
     Conversation,
     Room,
     apply_attribution,
+    attach_period_evidence,
     audit_conversations,
     load_conversations,
     optional_room_export,
@@ -342,7 +345,35 @@ class ConversationAuditTests(unittest.TestCase):
                     packets = evidence["a"] + evidence["b"]
                     self.assertEqual(len(packets), 2)
                     self.assertEqual(len({p["comprador"] for p in packets}), buyers)
+                    self.assertEqual({p["pedido"] for p in packets}, {"p1", "p2"})
                     self.assertNotIn("owner-", json.dumps(packets))
+
+    def test_generation_is_reused_or_replaced_for_all_ads_together(self):
+        original = facts()
+        for row in original["Meta_Ads_Diario"]:
+            row.update(chave=row["anuncio_id"], moeda="BRL", politica_atribuicao="A")
+        evidence = {
+            ad: [dict(pedido=f"p{i}", comprador="b1", receita="156.10")]
+            for i, ad in enumerate("ab", start=1)
+        }
+        report = dict(inicio="2026-11-01", fim="2026-11-04", status="conferida")
+
+        def publish(previous, clock):
+            current = deepcopy(original)
+            attach_period_evidence(current, previous, report, evidence, clock)
+            packets = [
+                json.loads(row["payload_api_json"])[PERIOD_KEY]
+                for row in current["Meta_Ads_Diario"]
+            ]
+            self.assertEqual(len({p["geracao"] for p in packets}), 1)
+            self.assertEqual(len({p["coletado_em"] for p in packets}), 1)
+            return current, packets[0]["geracao"]
+
+        snapshot, generation = publish({}, moment(15))
+        self.assertEqual(publish(snapshot, moment(16)), (snapshot, generation))
+        evidence["b"][0]["receita"] = "120.00"
+        _, changed = publish(snapshot, moment(17))
+        self.assertNotEqual(changed, generation)
 
     def test_account_click_day_controls_filter_even_if_emission_is_next_month(self):
         # 23h59min58 no fuso Meta, já no dia seguinte em Belém.

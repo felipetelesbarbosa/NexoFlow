@@ -77,8 +77,10 @@ def test_two_stage_population_shared_grain_and_lost_ack(store):  # noqa: F811
                 "fim": "2026-11-04",
                 "cobertura": "conferida",
                 "criterio": "clique_168h",
+                "geracao": "7aa50f90-9b7b-4b38-89fe-bc07346ec756",
                 "pedidos": [
                     {
+                        "pedido": "p1",
                         "abertura": "2026-11-02",
                         "clique": "2026-11-02",
                         "comprador": "a",
@@ -469,6 +471,8 @@ def test_cac_counts_distinct_buyers_across_ads_by_click_date(store):  # noqa: F8
                     )
                     if account != "legacy":
                         packet["criterio"] = "clique_168h"
+                        packet["geracao"] = "7aa50f90-9b7b-4b38-89fe-bc07346ec756"
+                        purchase["pedido"] = f"{account}-{ad}"
                         purchase["clique"] = "2026-11-30"
                         if account != "unknown":
                             purchase["comprador"] = (
@@ -527,3 +531,127 @@ def test_cac_counts_distinct_buyers_across_ads_by_click_date(store):  # noqa: F8
             "SELECT compradores FROM farma.ds_atribuicao_periodo_v2('2026-11-30','2026-11-30',true) "
             "WHERE conta_id='same'"
         ).fetchone()["compradores"] == 1
+
+
+def test_period_validates_links_and_generation_before_filtering_ads(store):  # noqa: F811
+    with store.connect() as conn:
+        grants(conn, "FARMA")
+    revision = begin(store)
+    facts, daily = [], []
+    day = "2026-11-02"
+    generation = "7aa50f90-9b7b-4b38-89fe-bc07346ec756"
+
+    def ad(account, orders, *, number="1", date=day, zone="America/Belem", **changes):
+        base = dict(
+            chave=account + number,
+            conta_id=account,
+            anuncio_id=number,
+            segmento="FARMA",
+            classificacao="FARMA",
+            data=date,
+            moeda="BRL",
+            fuso=zone,
+            politica_atribuicao="A",
+        )
+        facts.append(
+            row(
+                "BI_Meta_Resultados",
+                **base,
+                impressoes=1,
+                investimento_original="10.00",
+                investimento_atribuivel="10.00",
+                eventos_ctwa=0,
+            )
+        )
+        packet = dict(
+            criterio="clique_168h",
+            geracao=generation,
+            coletado_em="2026-12-15T00:00:00+00:00",
+            inicio="2026-11-01",
+            fim="2026-12-05",
+            cobertura="conferida",
+            pedidos=orders,
+        )
+        packet.update(changes)
+        payload = json.dumps({"nf_pedidos_periodo_v1": packet})
+        if account == "broken":
+            payload = "{"
+        daily.append(row("Meta_Ads_Diario", **base, payload_api_json=payload))
+
+    def purchase(key, **changes):
+        item = dict(
+            pedido=key,
+            comprador="b1",
+            clique=day,
+            abertura=day,
+            emissao=day,
+            receita="156.10",
+            vinculo="direto",
+        )
+        return item | changes
+
+    ad("duplicate", [purchase("one"), purchase("one")])
+    ad("missing", [purchase("no1", vinculo=None), purchase("no2", vinculo="outro")])
+    ad("partial", [purchase("good"), purchase("missing", pedido=None)])
+    ad("amount", [purchase("conflict"), purchase("conflict", receita="42.50")])
+    ad("otherad", [purchase("twice")])
+    ad("otherad", [purchase("twice")], number="2", date="2026-11-01")
+    ad("generation", [purchase("first")])
+    ad(
+        "generation",
+        [purchase("second")],
+        number="2",
+        geracao="ed9d15c8-8c20-4a74-a493-602076c5afdd",
+    )
+    ad("mixed", [purchase("before")])
+    ad("mixed", [purchase("after")], number="2", coletado_em="2026-12-16T00:00:00Z")
+    ad("legacy", [purchase("legacy")], geracao=None)
+    ad("broken", [])
+    ad("days", [purchase("late", emissao="2026-12-02")])
+    ad("dates", [purchase("invalid", clique="2026-11-31")])
+    ad("badmoney", [purchase("nan", receita="NaN")])
+    ad(
+        "zone",
+        [purchase("early", abertura="2026-11-01", emissao="2026-11-01")],
+        zone="America/Noronha",
+    )
+    ad("belem", [purchase("early2", abertura="2026-11-01", emissao="2026-11-01")])
+    ad("empty", [])
+    batch(store, revision, "BI_Meta_Resultados", facts)
+    batch(store, revision, "Meta_Ads_Diario", daily)
+    finish(store, revision)
+    update_farma_report(store, revision, destinations=True)
+    with store.connect() as conn:
+        totals = conn.execute(
+            "SELECT * FROM farma.ds_atribuicao_periodo_v2(%s,%s,true)", (day, day)
+        ).fetchall()
+        details = conn.execute(
+            """SELECT conta_id, count(pedido) n, sum((pedido->>'receita')::numeric) valor,
+                      bool_and(completa) completa
+               FROM farma.ds_atribuicao_linhas_v2(%s,%s) GROUP BY 1""",
+            (day, day),
+        ).fetchall()
+        by_account = {r["conta_id"]: r for r in details}
+        assert set(by_account) == {r["conta_id"] for r in facts}
+        assert {r["conta_id"] for r in totals} == set(by_account)
+        for r in totals:
+            account = r["conta_id"]
+            detail = by_account[account]
+            complete = account in {"duplicate", "zone", "empty"}
+            assert detail["completa"] is complete
+            assert (r["parciais"] == 0) is complete
+            if account in {"duplicate", "zone", "partial"}:
+                assert detail["n"] == r["pedidos"] == r["compradores"] == 1
+                assert detail["valor"] == r["receita"] == Decimal("156.10")
+            elif account == "empty":
+                assert (
+                    detail["n"] == r["pedidos"] == r["compradores"] == r["receita"] == 0
+                )
+            else:
+                assert detail["n"] == 0
+                assert r["pedidos"] is r["compradores"] is r["receita"] is None
+        conn.execute("SET LOCAL ROLE nf_ds_farma_read")
+        assert not conn.execute(
+            "SELECT has_function_privilege(current_user,"
+            "'farma.ds_atribuicao_linhas_v2(date,date)','EXECUTE') AS permitido"
+        ).fetchone()["permitido"]
