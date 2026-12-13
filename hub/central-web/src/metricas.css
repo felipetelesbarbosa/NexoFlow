@@ -276,3 +276,11 @@
   .nf-titulo-impresso { display: inline; }
   .nf-titulo-detalhe { display: none; }
 }
+
+.nf-estado-impresso { display: block; font-size: .78em; font-weight: 500; white-space: normal; color: var(--muted); }
+@media print {
+  .metricas-table th:first-child { width: 30%; }
+  .metricas-table th:nth-child(2) { width: 10%; }
+  .metricas-table th:nth-child(n+3) { width: 20%; }
+  .metricas-graphs [aria-label="Datas do gráfico"] { display: none !important; }
+}

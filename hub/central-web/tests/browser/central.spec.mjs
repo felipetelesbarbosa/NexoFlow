@@ -641,6 +641,7 @@ test("só o Super Admin vê o cadastro de convites e o atalho para autorização
 
 test("Vendas FARMA abre em outra aba, mostra os indicadores e imprime no celular", async ({ page: central, context }) => {
   await central.setViewportSize({ width: 320, height: 740 });
+  await context.clock.setFixedTime(new Date("2026-12-01T15:00:00Z"));
   await context.route("**/api/central/v1/sessao", (route) => route.fulfill({
     json: { ambientes: ["homologacao"], metricas_farma: true },
   }));
@@ -659,6 +660,7 @@ test("Vendas FARMA abre em outra aba, mostra os indicadores e imprime no celular
       inicio, fim, segmento: "FARMA", fonte: "data_studio_producao",
       revisao: "f3f4cbfd-eb3d-4c37-973c-b17190c3fe27", versao: 61,
       totais: totals, dias: empty ? [] : [{ data: inicio, ...totals }],
+      cobertura: empty ? { dias: [inicio, fim].map(data => ({ data, situacao: "completo" })) } : undefined,
     } });
   });
   await central.goto("/#geral");

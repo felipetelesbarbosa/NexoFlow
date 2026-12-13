@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Banknote, CalendarDays, Package, Printer, ShoppingBag, Truck } from "lucide-react";
 import { dataLocal } from "./resumo";
+import { estadoDia, type CoberturaDia } from "./cobertura-vendas";
 import "./metricas.css";
 
 type Totais = {
@@ -38,23 +39,27 @@ function lerVendas(data: Vendas, periodo: Periodo) {
     row.produtos_centavos + row.frete_centavos === row.faturamento_centavos;
   if (data?.segmento !== "FARMA" || data.fonte !== "data_studio_producao" ||
       data.inicio !== periodo.inicio || data.fim !== periodo.fim ||
-      typeof data.revisao !== "string" || !/^[\da-f-]{36}$/i.test(data.revisao) ||
+      typeof data.revisao !== "string" || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(data.revisao) ||
       !Number.isSafeInteger(data.versao) || data.versao < 1 ||
       !valido(data.totais) || !Array.isArray(data.dias) || data.dias.length > 366 ||
       data.dias.some((dia, i) => !valido(dia) || !/^\d{4}-\d{2}-\d{2}$/.test(dia.data) ||
         dia.data < data.inicio || dia.data > data.fim || (i > 0 && data.dias[i - 1].data >= dia.data))) {
     throw new Error("A fonte devolveu uma resposta incompatível.");
   }
+  const leituras = data.cobertura?.dias;
+  if (leituras != null && (!Array.isArray(leituras) || leituras.length > 366 ||
+      leituras.some(dia => !dia || typeof dia.data !== "string" || dia.data < data.inicio || dia.data > data.fim ||
+        typeof dia.situacao !== "string" ||
+        [dia.pedidos_pendentes, dia.vinculos_pendentes].some(n => n != null && (!Number.isSafeInteger(n) || n < 0))) ||
+      new Set(leituras.map(dia => dia.data)).size !== leituras.length)) {
+    throw new Error("A cobertura dos dias é incompatível com a consulta.");
+  }
+  for (const campo of ["pedidos", "produtos_centavos", "frete_centavos", "faturamento_centavos"] as const) {
+    const soma = data.dias.reduce((total, dia) => total + BigInt(dia[campo]), 0n);
+    if (soma !== BigInt(data.totais[campo])) throw new Error("O total é incompatível com as vendas por dia.");
+  }
   return data;
 }
-
-type CoberturaDia = {
-  data: string;
-  situacao: string;
-  pedidos_pendentes?: number;
-  vinculos_pendentes?: number;
-  quantidade_desconhecida?: boolean;
-};
 
 const feriadosFixos = new Set([
   "01-01", "04-21", "05-01", "08-15", "09-07", "10-12", "11-02", "11-15", "12-08", "12-25",
@@ -82,16 +87,6 @@ function eventoDia(data: string) {
   return date.getUTCDay() === 0 ? "Domingo" : "";
 }
 
-type Faixa = "fechado" | "domingo" | "semVenda" | "pendente" | "corrente" | "futuro";
-const estilos: Record<Faixa, { nome: string; cor: string }> = {
-  fechado: { nome: "Feriado · Delivery fechado", cor: "#da791d" },
-  domingo: { nome: "Domingo · Delivery fechado", cor: "#64748b" },
-  semVenda: { nome: "Sem vendas", cor: "#428495" },
-  pendente: { nome: "Sem confirmação", cor: "#a9543b" },
-  corrente: { nome: "Dia em andamento", cor: "#5d819e" },
-  futuro: { nome: "Data futura", cor: "#8995a4" },
-};
-
 function serie(report: Vendas, indicador: Indicador) {
   const dias = new Map(report.dias.map(dia => [dia.data, dia]));
   const leituras = report.cobertura?.dias;
@@ -104,29 +99,12 @@ function serie(report: Vendas, indicador: Indicador) {
     const dia = dias.get(data);
     const leitura = cobertura.get(data);
     const evento = eventoDia(data);
-    const domingo = date.getUTCDay() === 0;
-    const feriado = evento === "Feriado";
-    const venda = dia && (dia.pedidos > 0 || (dia.faturamento_centavos != null && dia.faturamento_centavos !== 0));
-    const semPendencia = !leitura?.quantidade_desconhecida && !leitura?.pedidos_pendentes;
-    const zero = semPendencia && (leitura ? leitura.situacao === "completo" :
-      dia?.pedidos === 0 && dia.faturamento_centavos === 0);
-    let faixa: Faixa | undefined;
-    const pendencia = leitura?.situacao === "sem_cobertura" ? "Sem cobertura" :
-      leitura?.pedidos_pendentes ? "Validação financeira pendente" :
-      leitura?.vinculos_pendentes ? "Vínculo em conferência" :
-      leitura?.quantidade_desconhecida ? "Leitura pendente" :
-      leitura?.situacao === "parcial" ? "Conciliação parcial" : "";
-    if (!venda) {
-      if (data > hoje) faixa = "futuro";
-      else if (pendencia && !domingo) faixa = "pendente";
-      else if (domingo) faixa = feriado ? "fechado" : "domingo";
-      else if (data === hoje) faixa = "corrente";
-      else if (zero) faixa = feriado ? "fechado" : "semVenda";
-      else faixa = "pendente";
-    }
+    const venda = !!dia && (dia.pedidos > 0 || dia.faturamento_centavos !== 0);
+    const estado = estadoDia(data, hoje, venda, leitura);
     const valor = dia?.[indicador];
-    const total = faixa ? null : valor == null ? null : indicador === "pedidos" ? valor : valor / 100;
-    pontos.push({ data, total, faixa, evento, pendencia });
+    const total = !venda || valor == null ? null : indicador === "pedidos" ? valor : valor / 100;
+    const cor = evento === "Feriado" ? "#da791d" : evento ? "#64748b" : estado.completo ? "#428495" : "#a9543b";
+    pontos.push({ data, dia, total, evento, cor, ...estado });
   }
   return pontos;
 }
@@ -141,16 +119,14 @@ function IconeDia({ feriado }: { feriado: boolean }) {
 }
 
 function SeloDia({ ponto }: { ponto: PontoDia }) {
-  const { faixa, evento, pendencia } = ponto;
-  const estado = faixa === "domingo" || faixa === "fechado" ? "Fechado" :
-    faixa === "pendente" && pendencia ? pendencia : faixa ? estilos[faixa].nome : "Aberto";
+  const { evento, estado, aviso } = ponto;
   const estilo = evento === "Feriado" ? "feriado" : evento ? "domingo" :
-    estado === "Aberto" ? "aberto" : "neutro";
+    ponto.total !== null && ponto.completo ? "aberto" : "neutro";
   return <><span className={"nf-dia-selo " + estilo}>
     {evento && <IconeDia feriado={evento === "Feriado"} />}
     <span>{evento ? evento + " · " : ""}{estado}</span>
   </span>
-    {pendencia && pendencia !== estado && <small className="nf-aviso">{pendencia}</small>}
+    {aviso && <small className="nf-aviso">{aviso}</small>}
   </>;
 }
 
@@ -177,7 +153,7 @@ function CalendarioVendas({ report }: { report: Vendas }) {
           <tbody>{pontos.map(p => <tr key={p.data} className={p.data.startsWith(mes) ? "" : "nf-outro-mes"}>
             <th scope="row"><time dateTime={p.data} title={dataBr(p.data)}>{dataBr(p.data).slice(0,5)}</time></th>
             <td><SeloDia ponto={p} /></td>
-            <td>{p.total != null ? dinheiro(Math.round(p.total * 100)) : p.faixa === "semVenda" ? dinheiro(0) : "—"}</td>
+            <td>{p.total != null ? dinheiro(Math.round(p.total * 100)) : p.zero ? dinheiro(0) : "—"}</td>
           </tr>)}</tbody>
         </table>
       </div>
@@ -195,7 +171,7 @@ function CalendarioVendas({ report }: { report: Vendas }) {
           const p = porData.get(chave);
           const evento = eventoDia(chave);
           const descricao = [dataBr(chave), evento, !p ? "Fora do período" :
-            p.faixa ? estilos[p.faixa].nome.split(" · ").pop() : "Aberto", p?.pendencia].filter(Boolean).join(" · ");
+            p.estado, p?.aviso].filter(Boolean).join(" · ");
           return <span key={chave} style={i === 0 ? { gridColumnStart: primeiro.getUTCDay()+1 } : undefined}
             className={(evento === "Feriado" ? "feriado" : evento ? "domingo" : "") + (p ? "" : " nf-fora")}
             aria-label={descricao} title={descricao}>{i+1}</span>;
@@ -208,13 +184,11 @@ function CalendarioVendas({ report }: { report: Vendas }) {
 }
 
 function CalendarioGrafico({ pontos }: { pontos: ReturnType<typeof serie> }) {
-  const marcados = pontos.filter(ponto => ponto.faixa || ponto.evento);
+  const marcados = pontos.filter(ponto => ponto.total == null || ponto.evento || !ponto.completo);
   if (!marcados.length) return null;
   const grupos = new Map<string, { cor: string; datas: string[] }>();
-  for (const { data, faixa, evento } of marcados) {
-    const { nome, cor } = estilos[faixa || (evento === "Feriado" ? "fechado" : "domingo")];
-    const titulo = !faixa ? evento + " · Com vendas" :
-      evento && faixa !== "fechado" && faixa !== "domingo" ? evento + " · " + nome : nome;
+  for (const { data, estado, aviso, evento, cor } of marcados) {
+    const titulo = [evento, estado, aviso].filter(Boolean).join(" · ");
     if (!grupos.has(titulo)) grupos.set(titulo, { cor, datas: [] });
     grupos.get(titulo)?.datas.push(dataBr(data).slice(0, 5));
   }
@@ -297,11 +271,11 @@ function GraficoVendas({ report, indicador }: { report: Vendas; indicador: Indic
         ctx.fillStyle = ink;
         ctx.fillText(dataBr(pontos[index].data).slice(0, 5), Math.max(20, Math.min(width - 20, x(index))), bottom + 17);
       });
-      pontos.forEach(({ evento, faixa }, index) => {
-        if (!evento && !faixa) return;
+      pontos.forEach(({ evento, total, completo, cor: corDia }, index) => {
+        if (!evento && total != null && completo) return;
         const domingo = evento === "Domingo";
         const cor = domingo ? (grafite ? "#cad5e5" : "#43546c") :
-          evento ? (grafite ? "#ffcc74" : "#894509") : faixa ? estilos[faixa].cor : ink;
+          evento ? (grafite ? "#ffcc74" : "#894509") : corDia;
         const largura = Math.min(96, Math.max(1, intervalo - 3));
         const centro = Math.max(largura / 2, Math.min(width - largura / 2, x(index)));
         const legenda = largura >= 67 ? evento : largura >= 29 ? evento.slice(0,3) : "";
@@ -388,7 +362,7 @@ export function Metricas() {
     fetch("/api/central/v1/metricas/vendas?" + new URLSearchParams(consulta), {
       credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
     }).then(async (response) => {
-      if (response.status === 403) throw new Error("Sua conta ainda não tem acesso a Vendas FARMA.");
+      if (response.status === 403) throw new Error("Sua conta ainda não tem acesso a Vendas da FarmaLíder.");
       if (!response.ok) throw new Error("Não foi possível consultar a fonte de vendas. Tente novamente.");
       const report = lerVendas(await response.json(), consulta);
       if (active) setVendas(report);
@@ -408,6 +382,9 @@ export function Metricas() {
   }, [consulta]);
 
   const totals = vendas?.totais;
+  const pontos = vendas ? serie(vendas, "faturamento_centavos") : [];
+  const semLeitura = !pontos.some(p => p.total != null || p.zero || p.completo);
+  const incompletos = pontos.filter(p => !p.completo).length;
   const kpis = totals && [
     { title: "Faturamento", value: dinheiro(totals.faturamento_centavos), icon: Banknote, primary: true },
     { title: "Pedidos válidos", value: numeros.format(totals.pedidos), icon: ShoppingBag },
@@ -418,9 +395,9 @@ export function Metricas() {
     <div className="metricas">
       <header className="metricas-heading">
         <div>
-          <p className="metricas-kicker"><span className="metricas-print-name">NexoFlow Métricas</span><span>FARMA</span></p>
+          <p className="metricas-kicker"><span className="metricas-print-name">NexoFlow Métricas</span><span>FarmaLíder</span></p>
           <h1>Vendas</h1>
-          <p>Homologação · Dados reais do Data Studio</p>
+          <p>Homologação · Dados da VPS</p>
         </div>
         <div className="metricas-export">
           <button className="metricas-secondary" disabled={!vendas || busy} onClick={() => window.print()}>
@@ -463,11 +440,16 @@ export function Metricas() {
               <article key={title} className={primary ? "metrica-card metrica-primary" : "metrica-card"}>
                 <span className="metrica-icon"><Icon size={17} aria-hidden="true" /></span>
                 <h2>{title}</h2>
-                <p>{value}</p>
+                <p>{semLeitura ? "Em análise" : value}</p>
               </article>
             ))}
           </section>
-          {totals.pedidos === 0 && (
+          {semLeitura ? (
+            <p className="metricas-empty" role="status">Sem cobertura de vendas confirmada no período.</p>
+          ) : incompletos ? (
+            <p className="metricas-empty" role="status">Dados parciais · {incompletos === 1 ?
+              "1 dia sem confirmação completa" : numeros.format(incompletos) + " dias sem confirmação completa"}.</p>
+          ) : totals.pedidos === 0 && (
             <p className="metricas-empty" role="status">Sem vendas registradas na revisão para este período.</p>
           )}
           <div className="metricas-graphs">
@@ -496,7 +478,7 @@ export function Metricas() {
                       const share = totals.faturamento_centavos > 0 && value >= 0 && value <= totals.faturamento_centavos
                         ? value / totals.faturamento_centavos : null;
                       return <div key={name}>
-                        <dt>{name}</dt><dd>{dinheiro(value)}</dd>
+                        <dt>{name}</dt><dd>{semLeitura ? "Em análise" : dinheiro(value)}</dd>
                         {share !== null && <>
                           <progress aria-label={"Participação de " + name.toLowerCase()} value={share} max={1} />
                           <small>{percentual.format(share)} do faturamento</small>
@@ -507,23 +489,28 @@ export function Metricas() {
               </section>
             </div>
           <CalendarioVendas report={vendas} />
-          {vendas.dias.length > 0 && (
+          {pontos.length > 0 && (
             <section className="panel metricas-section metricas-detail" aria-labelledby="metricas-dias">
               <h2 id="metricas-dias"><span className="nf-titulo-impresso">Vendas por dia</span><span className="nf-titulo-detalhe">Detalhamento financeiro diário</span></h2>
               <div className="metricas-table-wrap" tabIndex={0} role="region" aria-labelledby="metricas-dias">
                 <table className="metricas-table">
                   <thead><tr><th scope="col">Data</th><th scope="col">Pedidos</th><th scope="col">Produtos</th>
                     <th scope="col">Frete</th><th scope="col">Faturamento</th></tr></thead>
-                  <tbody>{vendas.dias.map((dia) => (
-                    <tr key={dia.data}><th scope="row">{dataBr(dia.data)}</th><td>{numeros.format(dia.pedidos)}</td>
-                      <td>{dinheiro(dia.produtos_centavos)}</td><td>{dinheiro(dia.frete_centavos)}</td>
-                      <td>{dinheiro(dia.faturamento_centavos)}</td></tr>
-                  ))}</tbody>
+                  <tbody>{pontos.map(p => {
+                    const valor = p.total != null ? p.dia : undefined;
+                    const ausente = p.zero ? dinheiro(0) : "—";
+                    return <tr key={p.data}><th scope="row">{dataBr(p.data)}
+                      <span className="nf-estado-impresso">{[p.evento, p.estado, p.aviso].filter(Boolean).join(" · ")}</span>
+                    </th><td>{valor ? numeros.format(valor.pedidos) : p.zero ? "0" : "—"}</td>
+                      <td>{valor ? dinheiro(valor.produtos_centavos) : ausente}</td>
+                      <td>{valor ? dinheiro(valor.frete_centavos) : ausente}</td>
+                      <td>{valor ? dinheiro(valor.faturamento_centavos) : ausente}</td></tr>;
+                  })}</tbody>
                 </table>
               </div>
             </section>
           )}
-          <p className="metricas-foot">Fonte PostgreSQL do Data Studio · FARMA · Revisão {vendas.revisao}</p>
+          <p className="metricas-foot">Fonte PostgreSQL da VPS · FarmaLíder · Revisão {vendas.revisao}</p>
         </>
       )}
     </div>
