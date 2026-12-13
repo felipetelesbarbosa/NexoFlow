@@ -51,7 +51,6 @@ class HistoryStore:
     def __init__(self, db, segment):
         self.db, self.segment = db, segment
         db.executescript(SCHEMA)
-        self.active_run = None
 
     def begin(self, query, *, restart=False):
         if query.segment != self.segment:
@@ -63,14 +62,32 @@ class HistoryStore:
                 (query.key, self.segment, query.start, query.end, query.limit, now),
             )
             if restart:
-                self.db.execute(
-                    "DELETE FROM history_seen WHERE window_key=?", (query.key,)
-                )
-                self.db.execute(
-                    "UPDATE history_windows SET next_page=1,total=NULL,pages=NULL,status='incompleta',reason='',updated=? WHERE key=?",
-                    (now, query.key),
-                )
+                self._reset(query, now)
         return self.state(query)
+
+    def _reset(self, query, now):
+        # A API começa na página 1. Zero mantém somente o vínculo da pendência
+        # com a janela até o ID voltar, mesmo se a resposta seguinte vier vazia.
+        self.db.execute(
+            """DELETE FROM history_seen WHERE window_key=? AND id NOT IN
+               (SELECT id FROM history_issues WHERE segment=?)""",
+            (query.key, self.segment),
+        )
+        self.db.execute(
+            "UPDATE history_seen SET page=0 WHERE window_key=?", (query.key,)
+        )
+        self.db.execute(
+            "UPDATE history_windows SET next_page=1,total=NULL,pages=NULL,status='incompleta',reason='',updated=? WHERE key=?",
+            (now, query.key),
+        )
+
+    def pending_count(self, keys):
+        return self.db.execute(
+            """SELECT count(DISTINCT i.id) FROM history_issues i
+               JOIN history_seen s ON s.id=i.id
+               WHERE i.segment=? AND s.window_key IN (SELECT value FROM json_each(?))""",
+            (self.segment, json.dumps(keys)),
+        ).fetchone()[0]
 
     def state(self, query):
         row = self.db.execute(
@@ -80,7 +97,8 @@ class HistoryStore:
         if not row:
             raise HistoryError("JANELA_AUSENTE")
         count = self.db.execute(
-            "SELECT count(*) FROM history_seen WHERE window_key=?", (query.key,)
+            "SELECT count(*) FROM history_seen WHERE window_key=? AND page>0",
+            (query.key,),
         ).fetchone()[0]
         return dict(
             zip(("next_page", "total", "pages", "status", "reason"), row, strict=True),
@@ -105,12 +123,18 @@ class HistoryStore:
         now,
         received_at=None,
         mode="historica",
+        restart=False,
+        run_id=None,
         interrupt=None,
     ):
         rows, total, pages = page_envelope(payload, query, page)
         emission_cutoff = now if received_at is None else received_at
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            if restart:
+                if page != 1 or query.segment != self.segment:
+                    raise HistoryError("CURSOR_CONCORRENTE")
+                self._reset(query, now)
             state = self.state(query)
             if state["next_page"] != page or state["status"] == "extraida":
                 raise HistoryError("CURSOR_CONCORRENTE")
@@ -123,20 +147,20 @@ class HistoryStore:
                 record = normalize_order(payload_row, query.segment, emission_cutoff)
                 oid = record["id"]
                 if self.db.execute(
-                    "SELECT 1 FROM history_seen WHERE window_key=? AND id=?",
+                    "SELECT 1 FROM history_seen WHERE window_key=? AND id=? AND page>0",
                     (query.key, oid),
                 ).fetchone():
                     raise HistoryError("PAGINA_REPETIDA_RECONCILIAR")
                 if record["date"] and not query.contains(record["date"]):
                     raise HistoryError("EMISSAO_FORA_DA_FAIXA")
                 outcome = self.upsert(record, now=now, mode=mode)
-                if self.active_run:
+                if run_id:
                     self.db.execute(
                         """INSERT INTO history_run_receipts VALUES(?,?,?,?,?,?,?)
                     ON CONFLICT(run,segment,id) DO UPDATE SET occurrences=occurrences+1,
                     changed=max(changed,excluded.changed),state=excluded.state""",
                         (
-                            self.active_run,
+                            run_id,
                             self.segment,
                             oid,
                             1,
@@ -146,10 +170,13 @@ class HistoryStore:
                         ),
                     )
                 self.db.execute(
-                    "INSERT INTO history_seen VALUES(?,?,?)", (query.key, oid, page)
+                    """INSERT INTO history_seen VALUES(?,?,?)
+                       ON CONFLICT(window_key,id) DO UPDATE SET page=excluded.page""",
+                    (query.key, oid, page),
                 )
             count = self.db.execute(
-                "SELECT count(*) FROM history_seen WHERE window_key=?", (query.key,)
+                "SELECT count(*) FROM history_seen WHERE window_key=? AND page>0",
+                (query.key,),
             ).fetchone()[0]
             if count > total or (page >= pages and count != total):
                 raise HistoryError("TOTAL_IDS_DIVERGENTE_RECONCILIAR")
@@ -176,8 +203,12 @@ class HistoryStore:
             or (old_record and record["state"] == "ignorado")
             else ""
         )
-        if old_record and old and (
-            old_record["owner"] != record["owner"] or old[1] != old_record["owner"]
+        if (
+            old_record
+            and old
+            and (
+                old_record["owner"] != record["owner"] or old[1] != old_record["owner"]
+            )
         ):
             # Permite só o primeiro titular após a correção oficial. A divergência
             # entre dois titulares continua exigindo conferência.
@@ -218,10 +249,16 @@ class HistoryStore:
             if old_record:
                 return "preservado"
         else:
-            self.db.execute(
+            resolved = self.db.execute(
                 "DELETE FROM history_issues WHERE segment=? AND id=?",
                 (self.segment, oid),
-            )
+            ).rowcount
+            if resolved:
+                self.db.execute(
+                    """DELETE FROM history_seen WHERE page=0 AND id=? AND window_key IN
+                       (SELECT key FROM history_windows WHERE segment=?)""",
+                    (oid, self.segment),
+                )
         if old_record:
             record = dict(record)
             record["contact_uuid"] = old_record.get("contact_uuid", "")
@@ -374,26 +411,39 @@ def collect(
     progress=None,
     include_totals=True,
     use_page_receipt_time=False,
+    run_id=None,
 ):
     if max_pages is not None and (type(max_pages) is not int or max_pages < 1):
         raise HistoryError("MAXIMO_PAGINAS_INVALIDO")
-    state = store.begin(query, restart=restart)
+    state = store.begin(query)
+    restart = restart or (
+        mode == "reconciliacao"
+        and state["status"] == "extraida"
+        and bool(store.pending_count([query.key]))
+    )
     processed = 0
     # Limite finito por execução: budget operacional, não limite da API.
     budget = max_pages if max_pages is not None else 10000
-    while state["status"] != "extraida" and processed < budget:
+    while (restart or state["status"] != "extraida") and processed < budget:
+        # A primeira página nova substitui a geração anterior no mesmo commit.
+        page = 1 if restart else state["next_page"]
         try:
-            payload = client.get_pedidos_history(query, state["next_page"])
+            payload = client.get_pedidos_history(query, page)
             received_at = datetime.now(UTC) if use_page_receipt_time else None
             state = store.commit_page(
                 query,
-                state["next_page"],
+                page,
                 payload,
                 now=now,
+                restart=restart,
+                run_id=run_id,
                 received_at=received_at,
                 mode=mode,
             )
+            restart = False
         except Exception as exc:
+            if restart:
+                raise
             store.mark_failure(
                 query,
                 str(exc) if isinstance(exc, HistoryError) else "FALHA_LEITURA_API",
@@ -568,13 +618,22 @@ def collect_windows(
     from uuid import uuid4
 
     started = perf_counter()
-    store.active_run = uuid4().hex
+    run_id = uuid4().hex
     queries = []
     rejected_legacy_windows = 0
+    if query.segment != store.segment:
+        raise HistoryError("SEGMENTO_DIVERGENTE")
     if mode == "incremental" and resume_pending:
+        # Primeiro continuar cursores. Depois alternar as releituras pela última
+        # tentativa confirmada, sem alterar a primeira observação do pedido.
         for key, start, end, limit, cursor, total in store.db.execute(
-            "SELECT key,start,end,page_limit,next_page,total FROM history_windows WHERE segment=? AND status='incompleta' ORDER BY start",
-            (store.segment,),
+            """SELECT key,start,end,page_limit,next_page,total FROM history_windows w
+               WHERE segment=? AND (status='incompleta' OR key=? OR EXISTS (
+                  SELECT 1 FROM history_seen s JOIN history_issues i ON i.id=s.id
+                  WHERE s.window_key=w.key AND i.segment=w.segment
+                    AND i.reason!='FECHAMENTO_ANTIGO_REQUER_RECONCILIACAO'))
+               ORDER BY status='extraida',julianday(updated),start,key""",
+            (store.segment, query.key),
         ):
             if limit > MAX_HISTORY_PAGE_SIZE:
                 if (
@@ -588,12 +647,13 @@ def collect_windows(
                 rejected_legacy_windows += 1
                 continue
             queries.append(HistoryQuery(store.segment, start, end, limit))
+    requested = []
     if len(query.start) == len(query.end) == 10:
         cursor = query.start_at.date()
         end = query.end_at.date()
         while True:
             stop = min(end, cursor + timedelta(days=window_days))
-            queries.append(
+            requested.append(
                 HistoryQuery(
                     query.segment, cursor.isoformat(), stop.isoformat(), query.limit
                 )
@@ -602,7 +662,8 @@ def collect_windows(
                 break
             cursor = stop  # nunca pular um dia assumindo dataFim inclusivo
     else:
-        queries.append(query)
+        requested.append(query)
+    queries.extend(requested)
     # Uma janela incompleta aparece só uma vez, mesmo se for a janela corrente.
     queries = list({q.key: q for q in queries}.values())
     budget = max_pages if max_pages is not None else 10000
@@ -636,15 +697,26 @@ def collect_windows(
             if progress
             else None,
             include_totals=False,
+            run_id=run_id,
             use_page_receipt_time=use_page_receipt_time,
         )
         results.append(result)
         budget -= result["pages_this_run"]
     incomplete = sum(store.begin(q)["status"] != "extraida" for q in queries)
-    summary = dict(
+    deferred = (
+        {q.key for q in queries[len(results) :]}
+        if mode == "incremental" or restart
+        else set()
+    )
+    return dict(
         results[-1] if results else {},
         **store.totals(),
-        execution=execution_totals(store, results, query, perf_counter() - started),
+        pendencias_solicitadas=store.pending_count([q.key for q in requested]),
+        releituras_adiadas=len(deferred),
+        solicitadas_adiadas=sum(q.key in deferred for q in requested),
+        execution=execution_totals(
+            store, results, query, perf_counter() - started, run_id
+        ),
         audit=history_audit(store, query),
         status="incompleta" if incomplete else "extraida",
         windows=len(queries),
@@ -652,20 +724,18 @@ def collect_windows(
         rejected_legacy_windows=rejected_legacy_windows,
         pages_this_run=sum(r["pages_this_run"] for r in results),
     )
-    store.active_run = None
-    return summary
 
 
-def execution_totals(store, windows, query, elapsed):
+def execution_totals(store, windows, query, elapsed, run_id):
     row = store.db.execute(
         """SELECT coalesce(sum(occurrences),0),count(*),
         coalesce(sum(fresh),0),coalesce(sum(changed),0),
         coalesce(sum(state='cancelado'),0),coalesce(sum(state='pendente'),0)
         FROM history_run_receipts WHERE run=? AND segment=?""",
-        (store.active_run, store.segment),
+        (run_id, store.segment),
     ).fetchone()
     return dict(
-        execucao_id=store.active_run,
+        execucao_id=run_id,
         segmento=store.segment,
         inicio=query.start,
         fim=query.end,
@@ -800,9 +870,12 @@ def history_audit(store, query=None):
         cursor,
         status,
         received,
+        pending,
     ) in store.db.execute(
-        """SELECT w.key,w.start,w.end,w.page_limit,w.total,w.pages,w.next_page,w.status,count(s.id)
+        """SELECT w.key,w.start,w.end,w.page_limit,w.total,w.pages,w.next_page,w.status,
+                  count(CASE WHEN s.page>0 THEN 1 END), count(i.id)
         FROM history_windows w LEFT JOIN history_seen s ON s.window_key=w.key
+        LEFT JOIN history_issues i ON i.segment=w.segment AND i.id=s.id
         WHERE w.segment=? GROUP BY w.key ORDER BY w.start""",
         (store.segment,),
     ):
@@ -818,13 +891,14 @@ def history_audit(store, query=None):
                 declarados=total,
                 paginas=pages,
                 recebidos=received,
+                pendencias=pending,
                 extracao=status,
                 proxima_pagina_pendente=None if status == "extraida" else cursor,
             )
         )
     unique = (
         store.db.execute(
-            "SELECT count(DISTINCT id) FROM history_seen WHERE window_key IN ("
+            "SELECT count(DISTINCT id) FROM history_seen WHERE page>0 AND window_key IN ("
             + ",".join("?" for _ in keys)
             + ")",
             keys,
