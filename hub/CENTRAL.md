@@ -231,3 +231,9 @@ O produtor e a pesquisa devem ser avaliados juntos em cópia isolada com Postgre
 5. Para confirmar mídia zerada, conferir dia a dia o cruzamento do período da leitura e do período comercial, incluindo versão e UUID. Um recibo de produção da FarmaLíder não serve para outro segmento ou ambiente. Uma leitura com atividade posterior reabre a conferência. A falta de mídia demonstrada no banco de homologação, por si só, não comprova ausência de gasto.
 
 Para reverter o ensaio, parar os leitores da cópia e restaurar as definições, permissões, produtor e consumidor compatíveis anteriores. Validar novamente a revisão e o acesso do papel restrito. Não apagar evidências nem regenerar uma publicação comercial.
+
+### Pedidos confirmados e identificação do comprador
+
+O resumo e a busca usam a mesma versão comercial e o mesmo conjunto de evidências. Um pedido com vínculo confirmado e comprador ainda não identificado mantém receita e pedido. A contagem de compradores e o CAC do período ficam em análise. Quando falta identificar a campanha ou o conjunto de um anúncio ativo, a pesquisa correspondente pode mostrar o subtotal identificado. A conferência da dimensão fica parcial. A pesquisa pelo anúncio continua disponível.
+
+Na cópia privada, testar a perda de uma linha com a quantidade original do pacote preservada, as chaves ausentes, campanhas conflitantes e a repetição de um pedido. A contagem de controle vale antes do filtro por data do clique. Um pacote sem contagem de origem ou com divergência não atesta cobertura integral. Uma resposta parcial não autoriza publicar zero. O produto operacional deve preservar as permissões e as telas da versão instalada.

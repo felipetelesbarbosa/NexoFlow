@@ -65,29 +65,41 @@ BEGIN
         RETURN;
     END IF;
     RETURN QUERY
-    WITH alvos AS (
+    WITH catalogo AS (
         SELECT registro->>'conta_id' AS conta, registro->>'anuncio_id' AS ad,
                registro->>'moeda' AS moeda, registro->>'fuso' AS fuso,
                registro->>'politica_atribuicao' AS politica,
-               max(nullif(registro->>'campanha_nome','')) AS nome
+               nullif(registro->>'campanha_nome','') AS nome,
+               CASE tipo WHEN 'campanha' THEN registro->>'campanha_id'
+                         WHEN 'grupo' THEN registro->>'conjunto_id'
+                         ELSE registro->>'anuncio_id' END AS codigo
         FROM farma.nf_atuais
         WHERE tabela='Meta_Ads_Diario'
           AND registro->>'segmento'='FARMA' AND registro->>'classificacao'='FARMA'
           AND registro->>'data' BETWEEN to_char(inicio,'YYYY-MM-DD') AND to_char(fim,'YYYY-MM-DD')
-          AND CASE tipo WHEN 'campanha' THEN registro->>'campanha_id'
-                      WHEN 'grupo' THEN registro->>'conjunto_id'
-                      ELSE registro->>'anuncio_id' END = identificador
-        GROUP BY 1,2,3,4,5
+    ), alvos AS (
+        -- Uma campanha/conjunto divergente não autoriza repetir a mesma venda.
+        SELECT conta,ad,moeda,fuso,politica,max(nome) AS nome,
+               CASE WHEN count(DISTINCT codigo)=1 AND bool_and(coalesce(codigo ~ '^[0-9]{1,25}$',false))
+                    THEN min(codigo) END AS codigo
+        FROM catalogo GROUP BY 1,2,3,4,5
     ), base AS MATERIALIZED (
         SELECT * FROM farma.ds_atribuicao_linhas_v2(inicio,fim)
-    ), resultados AS (
-        SELECT a.*, b.pedido,
-               bool_or(b.presente) OVER () AS ha_evidencia,
-               bool_and(b.completa) OVER () AS integral,
-               count(b.pedido) OVER () AS quantidade
-        FROM base b JOIN alvos a
+    ), classificados AS (
+        SELECT a.*, b.pedido, b.presente, b.completa,
+               bool_and(a.codigo IS NOT NULL) OVER (
+                   PARTITION BY b.conta_id,b.moeda,b.fuso,b.politica_atribuicao
+               ) AS catalogo_integro
+        FROM base b LEFT JOIN alvos a
           ON (b.conta_id,b.moeda,b.fuso,b.politica_atribuicao,b.anuncio_id)
            = (a.conta,a.moeda,a.fuso,a.politica,a.ad)
+    ), resultados AS (
+        SELECT c.*,
+               bool_or(c.presente) OVER () AS ha_evidencia,
+               bool_and(c.catalogo_integro AND c.completa AND
+                  (c.pedido IS NULL OR c.pedido->>'comprador' IS NOT NULL)) OVER () AS integral,
+               count(c.pedido) OVER () AS quantidade
+        FROM classificados c WHERE c.codigo=identificador
     )
     SELECT r.ad, r.nome, r.ha_evidencia, r.integral,
            (r.pedido->>'clique')::date, (r.pedido->>'abertura')::date,

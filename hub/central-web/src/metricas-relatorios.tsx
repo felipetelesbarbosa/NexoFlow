@@ -193,7 +193,9 @@ export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
       O CAC de novos clientes usa apenas a primeira compra histórica comprovada.
     </p>}
     {totais && (totais.cobertura_parcial || totais.conversas_parciais || totais.compradores == null) &&
-      <p className="metricas-empty" role="status">Dados parciais. Os valores exibidos consideram a cobertura disponível.</p>}
+      <p className="metricas-empty" role="status">Dados parciais. {totais.compradores == null && (totais.pedidos ?? 0) > 0
+        ? "As vendas confirmadas estão incluídas. Falta identificar os compradores para calcular o CAC do período."
+        : "Os valores exibidos consideram a cobertura disponível."}</p>}
     <Barras titulo="5 anúncios com maior investimento" itens={anuncios.filter((row) => row.investimento !== null)
       .slice(0, 5).map((row) => ({ nome: row.campanha ? row.campanha + " · " + row.anuncio : row.anuncio ?? "Anúncio", total: Number(row.investimento) }))}
       valor={(value) => dinheiro(value * 100, totais.moeda)} />

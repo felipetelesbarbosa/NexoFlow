@@ -847,6 +847,8 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
   await page.getByRole("button", { name: "Aplicar período" }).click();
   await expect(page.getByText("01/11/2026 a 24/11/2026 · Fuso da conta Meta")).toBeVisible();
   await expect(cards.locator("article").filter({ hasText: "CAC do período" })).toContainText("Cálculo pendente");
+  await expect(page.getByText(/Falta identificar os compradores/)).toBeVisible();
+  await expect(cards.locator("article").filter({ hasText: "Receita atribuída" })).toContainText("461,20");
 
   await menu.selectOption("pedidos-dos-anuncios");
   await expect(page.getByRole("heading", { name: "Pedidos dos Anúncios" })).toBeVisible();
