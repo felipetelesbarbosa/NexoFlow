@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import shutil
@@ -43,6 +44,16 @@ def _archive_delivery_review(path: Path) -> Path:
             shutil.copy2(source, copied)
             if os.name != "nt":
                 copied.chmod(0o600)
+    # O arquivo deve continuar verificável depois da troca da revisão ativa.
+    from weni_update import _review_directory
+
+    try:
+        saved = json.loads((archive / path.name).read_bytes())
+    except ValueError:
+        saved = None
+    if isinstance(saved, dict) and saved.get("review_version"):
+        version = _review_directory(path, str(saved["review_version"]))
+        shutil.copytree(version, archive / version.name)
     return archive
 
 

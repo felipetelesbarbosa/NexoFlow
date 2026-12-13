@@ -4,12 +4,15 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import tempfile
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import reservas_farma
 from ad_attribution import (
@@ -257,6 +260,7 @@ class UpdateStats:
     order_diagnostics: list[dict[str, str]] = field(default_factory=list)
     pending_retry_uuids: list[str] = field(default_factory=list)
     meta_events_report: dict[str, Any] = field(default_factory=dict)
+    pending_review: tuple[dict[str, Any], str] | None = field(default=None, repr=False)
     quarter_scope: tuple[set[str], str] | None = field(default=None, repr=False)
     write_metrics: dict[str, float] = field(default_factory=dict)
 
@@ -2200,7 +2204,7 @@ def _audit_plan_event(
     }
 
 
-REVIEW_SCHEMA_VERSION = 6
+REVIEW_SCHEMA_VERSION = 7
 
 
 def _canonical_plan(plan: ContactUpdatePlan) -> dict[str, Any]:
@@ -2336,6 +2340,238 @@ def _review_summary(
     }
 
 
+def _review_directory(path: Path, version: str) -> Path:
+    # A versão nunca escolhe um caminho arbitrário.
+    if len(version) != 32 or any(c not in "0123456789abcdef" for c in version):
+        raise PlanAuditError("Versão privada da revisão inválida.")
+    folder = path.parent / f".weni-{version}"
+    if folder.resolve() != path.parent.resolve() / folder.name:
+        raise PlanAuditError("Diretório da versão privada inválido.")
+    return folder
+
+
+def _review_file_hash(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _protect_review_file(path: Path) -> None:
+    """No Windows, proteger o arquivo ainda vazio, inclusive após a troca de pasta."""
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    convert = advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+    ]
+    convert.restype = wintypes.BOOL
+    protect = advapi.SetFileSecurityW
+    protect.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
+    protect.restype = wintypes.BOOL
+    free = ctypes.WinDLL("kernel32").LocalFree
+    free.argtypes = [ctypes.c_void_p]
+    free.restype = ctypes.c_void_p
+    # DACL protegida, sem herança do diretório de logs. OW = proprietário.
+    descriptor = ctypes.c_void_p()
+    if not convert("D:P(A;;FA;;;OW)", 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not protect(str(path), 0x80000004, descriptor):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        free(descriptor)
+
+
+def _write_review_file(path: Path, content: bytes) -> None:
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        _protect_review_file(path)
+        stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
+    if _review_file_hash(path) != hashlib.sha256(content).hexdigest():
+        raise PlanAuditError("Falha ao conferir a gravação da revisão Weni.")
+
+
+def _review_files(path: Path, with_duplicates: bool) -> list[Path]:
+    files = [path.with_suffix(".txt"), path]
+    if with_duplicates:
+        files.insert(0, path.with_name(path.stem + "_duplicados.json"))
+    return files
+
+
+def _recover_review(path: Path) -> None:
+    """O processo pode ter terminado entre as trocas dos nomes operacionais."""
+    pending = path.with_name(".weni-" + path.name + ".pending")
+    if not pending.is_dir():
+        return
+    if pending.resolve() != path.parent.resolve() / pending.name:
+        raise PlanAuditError("Diretório de revisão pendente inválido.")
+    # O JSON é a última troca e nunca é retirado antes da publicação.
+    # Enquanto estiver no diretório de preparo a revisão anterior está ativa.
+    if (pending / path.name).exists():
+        for target in _review_files(path, True)[:-1]:
+            backup = pending / (target.name + ".old")
+            if backup.is_file():
+                os.replace(backup, target)
+            elif (pending / (target.name + ".absent")).is_file():
+                target.unlink(missing_ok=True)
+    shutil.rmtree(pending)
+
+
+def _review_lock(path: Path):
+    # Delivery e a leitura direta também usam o publicador. A recuperação
+    # só é segura quando o gravador anterior já liberou o arquivo no SO.
+    from recompra_lock import execution_file_lock
+
+    return execution_file_lock(
+        path.with_name(".weni-" + path.name + ".lock"),
+        protocol="nexoflow-weni-review-v1",
+        operation="revisão Weni",
+        error_type=PlanAuditError,
+    )
+
+
+def _publish_review(
+    path: Path,
+    payload: dict[str, Any],
+    report: str,
+    duplicates: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Publica uma única versão, sem expor o preparo à recuperação concorrente."""
+    with _review_lock(path):
+        return _publish_locked_review(path, payload, report, duplicates)
+
+
+def _publish_locked_review(
+    path: Path, payload: dict[str, Any], report: str, duplicates: dict[str, Any] | None
+) -> dict[str, Any]:
+    _recover_review(path)
+    version = uuid4().hex
+    folder = _review_directory(path, version)
+    pending = path.with_name(".weni-" + path.name + ".pending")
+    files = _review_files(path, duplicates is not None)
+    report_bytes = report.encode("utf-8-sig")
+    payload = {
+        **payload,
+        "review_version": version,
+        "report_sha256": hashlib.sha256(report_bytes).hexdigest(),
+    }
+    if duplicates is not None:
+        payload["dedup_sha256"] = duplicates["sha256"]
+    previous = None
+    if path.is_file():
+        try:
+            old = json.loads(path.read_bytes())
+            if isinstance(old, dict) and "review_version" in old:
+                candidate = _review_directory(path, str(old["review_version"]))
+                if _review_file_hash(candidate / path.name) == _review_file_hash(path):
+                    previous = candidate
+            del old
+        except (OSError, ValueError, PlanAuditError):
+            pass  # Um novo dry-run pode substituir uma revisão inválida.
+
+    folder.mkdir(mode=0o700)
+    try:
+        pending.mkdir(mode=0o700)
+        # A versão privada não recebe mais escritas após a conferência.
+        # Cópias independentes preservam a versão se o operador editar o TXT.
+        for target in files:
+            if target == path:
+                content = json.dumps(
+                    payload, ensure_ascii=False, indent=2, default=str
+                ).encode()
+            elif target == path.with_suffix(".txt"):
+                content = report_bytes
+            else:
+                content = json.dumps(duplicates, ensure_ascii=False).encode()
+            _write_review_file(folder / target.name, content)
+            _write_review_file(pending / target.name, content)
+        for target in files[:-1]:
+            if target.exists():
+                os.replace(target, pending / (target.name + ".old"))
+            else:
+                (pending / (target.name + ".absent")).touch()
+            os.replace(pending / target.name, target)
+        os.replace(pending / path.name, path)
+    except BaseException:
+        # Também cobre a interrupção depois de os.replace concluir a troca.
+        committed = (
+            pending.is_dir()
+            and not (pending / path.name).exists()
+            and (
+                path.is_file()
+                and (folder / path.name).is_file()
+                and _review_file_hash(path) == _review_file_hash(folder / path.name)
+            )
+        )
+        _recover_review(path)
+        if not committed:
+            shutil.rmtree(folder, ignore_errors=True)
+        raise
+    shutil.rmtree(pending, ignore_errors=True)
+    if previous is not None:
+        # Uma falha de limpeza não desfaz a publicação já confirmada.
+        with suppress(OSError):
+            for target in _review_files(path, True):
+                (previous / target.name).unlink(missing_ok=True)
+            previous.rmdir()
+    return payload
+
+
+def _read_review(path: Path) -> tuple[dict[str, Any], str]:
+    with _review_lock(path):
+        return _read_locked_review(path)
+
+
+def _read_locked_review(path: Path) -> tuple[dict[str, Any], str]:
+    try:
+        _recover_review(path)
+        if not path.is_file():
+            raise PlanAuditError(
+                f"Snapshot de revisão não encontrado: {path}. Execute o dry-run e revise o relatório novamente."
+            )
+        raw = path.read_bytes()
+        payload = json.loads(raw)
+        snapshot_hash = hashlib.sha256(raw).hexdigest()
+        del raw
+        if not isinstance(payload, dict) or not payload.get("review_version"):
+            raise PlanAuditError(
+                "Revisão sem versão privada verificável. Execute novo dry-run e revise o relatório."
+            )
+        folder = _review_directory(path, str(payload["review_version"]))
+        for target in _review_files(path, "dedup_sha256" in payload):
+            expected = _review_file_hash(folder / target.name)
+            actual = snapshot_hash if target == path else _review_file_hash(target)
+            if actual != expected:
+                raise PlanAuditError(
+                    "Arquivos divergentes da versão privada da revisão."
+                )
+        report_bytes = (folder / path.with_suffix(".txt").name).read_bytes()
+        report = report_bytes.decode("utf-8-sig")
+        if (
+            hashlib.sha256(report_bytes).hexdigest() != payload.get("report_sha256")
+            or f"\nPlano SHA-256: {payload.get('plan_sha256')}\n" not in report
+            or (
+                "dedup_sha256" in payload
+                and f"\nPlano de duplicados SHA-256: {payload['dedup_sha256']}\n"
+                not in report
+            )
+        ):
+            raise PlanAuditError("Relatório divergente do plano revisado.")
+        return payload, report
+    except (OSError, ValueError) as exc:
+        raise PlanAuditError(
+            "Revisão Weni incompleta, inválida ou corrompida."
+        ) from exc
+
+
 def write_review_snapshot(
     plans: list[ContactUpdatePlan],
     stats: UpdateStats,
@@ -2348,6 +2584,7 @@ def write_review_snapshot(
     quarter_total_contacts: int = 0,
     quarter_selected_contacts: int = 0,
     quarter_proposal: dict[str, Any] | None = None,
+    defer_publication: bool = False,
 ) -> tuple[Path, Path, str]:
     """Grava snapshot verificável e relatório TXT para revisão humana antes do apply."""
     json_path = Path(json_path)
@@ -2397,18 +2634,6 @@ def write_review_snapshot(
         }
         if quarter_proposal is not None:
             payload["partition"]["proposal"] = quarter_proposal
-    # O JSON preserva o plano integral para conferência e retomada. Publicar
-    # por substituição só depois de gravá-lo por inteiro em arquivo privado.
-    fd, temporary = tempfile.mkstemp(dir=json_path.parent, prefix=".weni-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(payload, stream, ensure_ascii=False, indent=2, default=str)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, json_path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
-
     lines = [
         "==========================================================",
         " NexoFlow - Revisão Humana do NexoFlow Weni",
@@ -2505,7 +2730,11 @@ def write_review_snapshot(
         if plan.purchase_confirmed:
             lines.append("Pedido FarmaLíder confirmado.")
 
-    txt_path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+    report = "\n".join(lines) + "\n"
+    if defer_publication:
+        stats.pending_review = payload, report
+    else:
+        _publish_review(json_path, payload, report)
     return json_path, txt_path, digest
 
 
@@ -2517,15 +2746,7 @@ def verify_review_snapshot(
     quarter: int | None = None,
 ) -> str:
     """Impede aplicar um plano diferente daquele que foi exibido ao operador."""
-    path = Path(json_path)
-    if not path.exists():
-        raise PlanAuditError(
-            f"Snapshot de revisão não encontrado: {path}. Execute o dry-run e revise o relatório novamente."
-        )
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise PlanAuditError("Snapshot de revisão inválido ou corrompido.") from exc
+    payload, _ = _read_review(Path(json_path))
 
     if payload.get("segment", "FARMA") != segment():
         raise PlanAuditError("Revisão de outro segmento; nenhuma gravação iniciada.")
@@ -2569,15 +2790,7 @@ def load_review_snapshot(
     quarter: int | None = None,
 ) -> tuple[list[ContactUpdatePlan], dict[str, Any], str]:
     """Carrega exatamente o plano revisado e valida a integridade do snapshot."""
-    path = Path(json_path)
-    if not path.exists():
-        raise PlanAuditError(
-            f"Snapshot de revisão não encontrado: {path}. Execute o dry-run e revise o relatório novamente."
-        )
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise PlanAuditError("Snapshot de revisão inválido ou corrompido.") from exc
+    payload, _ = _read_review(Path(json_path))
 
     if payload.get("segment", "FARMA") != segment():
         raise PlanAuditError("Revisão de outro segmento; nenhuma gravação iniciada.")
@@ -3915,6 +4128,7 @@ def run_update(
                 stats,
                 full=full,
                 json_path=Path(review_out),
+                defer_publication=dedup_contacts is not None,
                 captured_at_utc=captured_at,
                 quarter=quarter,
                 quarter_proposal=quarter_context.get("proposal") if quarter_context else None,
@@ -3935,7 +4149,7 @@ def run_update(
                 ),
             )
             logging.info(
-                "Relatório de revisão humana gerado: %s | snapshot=%s | sha256=%s",
+                "Relatório de revisão humana preparado: %s | snapshot=%s | sha256=%s",
                 review_txt,
                 review_json,
                 digest,

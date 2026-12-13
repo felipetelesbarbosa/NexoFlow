@@ -106,7 +106,8 @@ class WeniUpdateTests(unittest.TestCase):
             self.assertFalse(manifest.exists())
             save_state.assert_not_called()
             self.assertEqual(prepare.call_args.kwargs["scope"], {"u0", "u1"})
-            snapshot = json.loads(review.read_text(encoding="utf-8"))
+            original = review.read_bytes()
+            snapshot = json.loads(original)
             first_id = snapshot["partition"]["campaign_id"]
             changed = deepcopy(snapshot)
             changed["partition"]["proposal"]["manifest"]["contact_uuids"][0] = "outro"
@@ -117,7 +118,7 @@ class WeniUpdateTests(unittest.TestCase):
             save_state.assert_not_called()
             client.update_contact_fields.assert_not_called()
             client.contact_group_action.assert_not_called()
-            review.write_text(json.dumps(snapshot), encoding="utf-8")
+            review.write_bytes(original)
             run(True)
             active = analytics._full_load_25_load()
             self.assertEqual(active["campaign_id"], first_id)
@@ -1568,6 +1569,7 @@ class WeniUpdateTests(unittest.TestCase):
                 [], UpdateStats(), full=True, json_path=path
             )
             previous = path.read_bytes(), report.read_bytes()
+            before = set(path.parent.iterdir())
             with (
                 patch("weni_update.os.replace", side_effect=PermissionError),
                 self.assertRaises(PermissionError),
@@ -1579,7 +1581,7 @@ class WeniUpdateTests(unittest.TestCase):
                     json_path=path,
                 )
             self.assertEqual((path.read_bytes(), report.read_bytes()), previous)
-            self.assertEqual(set(path.parent.iterdir()), {path, report})
+            self.assertEqual(set(path.parent.iterdir()), before)
 
     def test_invalid_page_preserves_checkpoint_and_last_review_before_any_write(self):
         from weni_client import WeniClient, WeniError

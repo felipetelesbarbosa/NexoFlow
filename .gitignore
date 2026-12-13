@@ -13,6 +13,8 @@ credentials/weni/
 
 # Logs
 logs/privado/
+.weni-*/
+.weni-*.lock
 diagnosticos_privados/
 farmalider_falhas_*.jsonl
 logs/*.log

@@ -357,7 +357,11 @@ def prepare(contacts, farm, store_factory, *, scope=None):
     return {"pairs": pairs, "pending": pending, "renames": renames}
 
 
-def write_review(path, result, *, full, quarter, campaign_id):
+def write_review(path, result, *, full, quarter, campaign_id, prepared=None):
+    from weni_update import _publish_review, _read_review
+
+    path = Path(path)
+    main, report = prepared if prepared is not None else _read_review(path)
     payload = {
         "schema": SCHEMA,
         "segment": active_segment(),
@@ -370,11 +374,6 @@ def write_review(path, result, *, full, quarter, campaign_id):
     reservas = reservas_farma.carregar(active_segment())
     reservas.registrar(payload)
     payload["sha256"] = digest(payload)
-    save_private(companion(path), payload)
-    if Path(path).exists():
-        main = json.loads(Path(path).read_text(encoding="utf-8"))
-        main["dedup_sha256"] = payload["sha256"]
-        save_private(path, main)
     lines = [
         "",
         "DEDUPLICAÇÃO DE CONTATOS",
@@ -392,9 +391,7 @@ def write_review(path, result, *, full, quarter, campaign_id):
             f"Par {index} no JSON privado. Pedidos comprovados: {len(pair['orders'])}. "
             f"Proteções a preservar: {len(pair['refusals']['reasons'])}."
         )
-    report = Path(path).with_suffix(".txt")
-    with report.open("a", encoding="utf-8") as stream:
-        stream.write("\n".join(lines) + "\n")
+    _publish_review(path, main, report + "\n".join(lines) + "\n", payload)
     return payload
 
 
@@ -841,7 +838,9 @@ def run_with_dedup(*, apply, full, quarter, review_path, update):
                     full=full,
                     quarter=quarter,
                     campaign_id=campaign,
+                    prepared=stats.pending_review,
                 )
+                stats.pending_review = None
                 logging.info(
                     "Duplicados: exclusões propostas=%s; pendências preservadas=%s. Relatório: %s",
                     len(payload["pairs"]),

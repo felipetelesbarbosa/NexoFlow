@@ -106,9 +106,6 @@ call "%NEXOFLOW_HOME%\comandos\testar_update_weni.bat"
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" goto :erro
 
-if exist "%REVIEW_JSON%" del /q "%REVIEW_JSON%" >nul 2>&1
-if exist "%REVIEW_TXT%" del /q "%REVIEW_TXT%" >nul 2>&1
-
 echo.
 echo [ETAPA 3/6] Dry-run + auditoria + snapshot congelado
 echo ----------------------------------------------------------

@@ -173,7 +173,7 @@ def main() -> int:
         )
         if args.dry_run and review_out is None:
             review_out = default_review
-        if args.apply and args.full and require_review is None:
+        if args.apply and require_review is None:
             require_review = default_review
 
         if args.apply:

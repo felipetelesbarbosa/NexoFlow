@@ -13,6 +13,7 @@ from collections import Counter
 from copy import deepcopy
 from datetime import UTC, datetime
 from decimal import Decimal
+from io import StringIO
 from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -50,6 +51,7 @@ from weni_update import (
     _execute_contact_plan,
     _guard_recompra_removal,
     _prepare_frozen_plan_for_apply,
+    _publish_review,
     _recompra_removals,
     _same_guard_value,
     _same_value,
@@ -439,16 +441,15 @@ def write_delivery_review(plans, delivery, path):
         orders_validated=sum(p.order_validated for p in plans),
     )
     write_review_snapshot(
-        plans, stats, full=True, json_path=path, captured_at_utc=delivery["cutoff"]
+        plans, stats, full=True, json_path=path, captured_at_utc=delivery["cutoff"],
+        defer_publication=True,
     )
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    if stats.pending_review is None:
+        raise PlanAuditError("Falha na preparação da revisão Delivery.")
+    payload, base = stats.pending_review
     payload["delivery"] = delivery
     payload["delivery_sha256"] = _digest(delivery)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    if os.name != "nt":
-        path.chmod(0o600)
-        path.with_suffix(".txt").chmod(0o600)
-    with path.with_suffix(".txt").open("a", encoding="utf-8-sig") as report:
+    with StringIO() as report:
         report.write("\nATENDIMENTOS DELIVERY\n")
         report.write(
             f"Tickets selecionados: {len(delivery['tickets'])}; pedidos únicos confirmados: {len(delivery['orders'])}.\n"
@@ -482,7 +483,7 @@ def write_delivery_review(plans, delivery, path):
                 f"checagem {ticket['resultado_validacao']} | pedido {ticket['pedido_id'] or '<não validado>'} | "
                 f"emissão {ticket['pedido_data'] or '<ausente>'} | vínculo {ticket['vinculo_atendimento']}\n"
             )
-    return payload
+        return _publish_review(path, payload, base + report.getvalue())
 
 
 def _digest(value):
@@ -647,7 +648,10 @@ def _delivery_conflict_differences(plan, current):
 
 
 def apply_delivery_review(path, weni, *, store_factory=None, target=None):
-    plans, payload, _ = load_review_snapshot(full=True, json_path=path)
+    try:
+        plans, payload, _ = load_review_snapshot(full=True, json_path=path)
+    except PlanAuditError as exc:
+        raise ValueError(f"Revisão Delivery recusada. {exc}") from exc
     delivery = payload.get("delivery")
     if not isinstance(delivery, dict) or _digest(delivery) != payload.get(
         "delivery_sha256"

@@ -180,7 +180,9 @@ class Fixtures(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "review.json"
-            save_private(path, {})
+            from weni_update import UpdateStats, write_review_snapshot
+
+            write_review_snapshot([], UpdateStats(), full=True, json_path=path)
             dedup.write_review(path, result, full=True, quarter=None, campaign_id="")
             text = path.with_suffix(".txt").read_text(encoding="utf-8")
             payload = dedup.load_review(path, full=True, quarter=None)
@@ -313,7 +315,9 @@ class Fixtures(unittest.TestCase):
     def test_review_tampering_and_mode_mismatch_are_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "review.json"
-            path.write_text("{}")
+            from weni_update import UpdateStats, write_review_snapshot
+
+            write_review_snapshot([], UpdateStats(), full=True, json_path=path)
             payload = dedup.write_review(
                 path, self.prepare(), full=True, quarter=None, campaign_id=""
             )
