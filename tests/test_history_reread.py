@@ -84,6 +84,25 @@ class RereadTests(unittest.TestCase):
                 self.assertEqual(self.collect(b, "incremental")["pages_this_run"], 1)
                 self.assertEqual(self.collect(a, "reconciliacao")["pages_this_run"], 0)
 
+    def test_upgrade_keeps_unseen_pending_out_of_publisher_receipt(self):
+        self.collect(self.a)
+        with self.db:
+            self.db.execute(
+                "UPDATE history_seen SET page=0 WHERE window_key=?", (self.a.key,)
+            )
+        for _ in range(2):
+            self.store = HistoryStore(self.db, self.a.segment)
+            self.assertEqual(self.store.pending_count([self.a.key]), 1)
+            self.assertEqual(
+                receipts(self.store)["janelas"][0]["ids_unicos_observados"], 0
+            )
+        self.source.by_start[self.a.start][0]["capa"]["codCliente"] = 10
+        self.assertEqual(self.collect(self.a, "reconciliacao")["pendencias"], 0)
+        self.assertEqual(receipts(self.store)["janelas"][0]["ids_unicos_observados"], 1)
+        self.assertEqual(
+            self.db.execute("SELECT count(*) FROM history_deferred").fetchone()[0], 0
+        )
+
     def test_reconciliation_retains_unseen_issue_and_resumes_page_after_interruption(
         self,
     ):

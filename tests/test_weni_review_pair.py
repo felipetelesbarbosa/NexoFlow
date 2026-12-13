@@ -214,7 +214,7 @@ $ErrorActionPreference = 'Stop'
 $files = @(Get-ChildItem -Force -File -Recurse | Where-Object { $_.Extension -in ".json",".txt" })
 if ($files.Count -ne 6) { exit 1 }
 foreach ($file in $files) {
-  $acl = Get-Acl -LiteralPath $file.FullName
+  $acl = [System.IO.File]::GetAccessControl($file.FullName)
   $rules = @($acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]))
   if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1) { exit 2 }
   if ($rules[0].IdentityReference.Value -ne 'S-1-3-4') { exit 3 }

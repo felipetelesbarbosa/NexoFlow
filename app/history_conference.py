@@ -146,18 +146,12 @@ def receipts(store):
     }
     windows = []
     if {"history_windows", "history_seen"} <= names:
-        has_page = any(
-            col[1] == "page"
-            for col in store.db.execute("PRAGMA table_info(history_seen)")
-        )
         for key, start, end, total, status in store.db.execute(
             "SELECT key,start,end,total,status FROM history_windows WHERE segment=? ORDER BY start,key",
             (store.segment,),
         ):
             unique = store.db.execute(
-                "SELECT count(*) FROM history_seen WHERE window_key=?"
-                + (" AND page>0" if has_page else ""),
-                (key,),
+                "SELECT count(*) FROM history_seen WHERE window_key=?", (key,)
             ).fetchone()[0]
             windows.append(
                 dict(

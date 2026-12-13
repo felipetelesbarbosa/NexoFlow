@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS history_windows (
 CREATE TABLE IF NOT EXISTS history_seen (
  window_key TEXT NOT NULL, id TEXT NOT NULL, page INTEGER NOT NULL,
  PRIMARY KEY(window_key,id));
+CREATE INDEX IF NOT EXISTS history_legacy_pending ON history_seen(window_key) WHERE page=0;
+CREATE TABLE IF NOT EXISTS history_deferred (
+ window_key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(window_key,id));
+CREATE VIEW IF NOT EXISTS history_window_ids AS
+ SELECT window_key,id,page FROM history_seen
+ UNION ALL SELECT window_key,id,0 FROM history_deferred;
 CREATE TABLE IF NOT EXISTS history_orders (
  segment TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL,
  record TEXT NOT NULL, first_seen TEXT NOT NULL, updated TEXT NOT NULL,
@@ -51,6 +57,21 @@ class HistoryStore:
     def __init__(self, db, segment):
         self.db, self.segment = db, segment
         db.executescript(SCHEMA)
+        # Migração da prévia 1.5.66. Nenhuma página observada usa o índice zero.
+        if not db.execute("SELECT 1 FROM history_seen WHERE page=0 LIMIT 1").fetchone():
+            return
+        with db:
+            db.execute(
+                """INSERT OR IGNORE INTO history_deferred
+                       SELECT window_key,id FROM history_seen WHERE page=0 AND window_key IN
+                       (SELECT key FROM history_windows WHERE segment=?)""",
+                (segment,),
+            )
+            db.execute(
+                """DELETE FROM history_seen WHERE page=0 AND window_key IN
+                       (SELECT key FROM history_windows WHERE segment=?)""",
+                (segment,),
+            )
 
     def begin(self, query, *, restart=False):
         if query.segment != self.segment:
@@ -66,16 +87,15 @@ class HistoryStore:
         return self.state(query)
 
     def _reset(self, query, now):
-        # A API começa na página 1. Zero mantém somente o vínculo da pendência
-        # com a janela até o ID voltar, mesmo se a resposta seguinte vier vazia.
+        # O recibo de leitura só pode contar IDs observados nesta geração.
+        # Vínculos ainda pendentes ficam separados até a resposta oficial.
         self.db.execute(
-            """DELETE FROM history_seen WHERE window_key=? AND id NOT IN
+            """INSERT OR IGNORE INTO history_deferred
+               SELECT window_key,id FROM history_seen WHERE window_key=? AND id IN
                (SELECT id FROM history_issues WHERE segment=?)""",
             (query.key, self.segment),
         )
-        self.db.execute(
-            "UPDATE history_seen SET page=0 WHERE window_key=?", (query.key,)
-        )
+        self.db.execute("DELETE FROM history_seen WHERE window_key=?", (query.key,))
         self.db.execute(
             "UPDATE history_windows SET next_page=1,total=NULL,pages=NULL,status='incompleta',reason='',updated=? WHERE key=?",
             (now, query.key),
@@ -84,7 +104,7 @@ class HistoryStore:
     def pending_count(self, keys):
         return self.db.execute(
             """SELECT count(DISTINCT i.id) FROM history_issues i
-               JOIN history_seen s ON s.id=i.id
+               JOIN history_window_ids s ON s.id=i.id
                WHERE i.segment=? AND s.window_key IN (SELECT value FROM json_each(?))""",
             (self.segment, json.dumps(keys)),
         ).fetchone()[0]
@@ -170,8 +190,11 @@ class HistoryStore:
                         ),
                     )
                 self.db.execute(
-                    """INSERT INTO history_seen VALUES(?,?,?)
-                       ON CONFLICT(window_key,id) DO UPDATE SET page=excluded.page""",
+                    "DELETE FROM history_deferred WHERE window_key=? AND id=?",
+                    (query.key, oid),
+                )
+                self.db.execute(
+                    "INSERT INTO history_seen VALUES(?,?,?)",
                     (query.key, oid, page),
                 )
             count = self.db.execute(
@@ -255,7 +278,7 @@ class HistoryStore:
             ).rowcount
             if resolved:
                 self.db.execute(
-                    """DELETE FROM history_seen WHERE page=0 AND id=? AND window_key IN
+                    """DELETE FROM history_deferred WHERE id=? AND window_key IN
                        (SELECT key FROM history_windows WHERE segment=?)""",
                     (oid, self.segment),
                 )
@@ -629,7 +652,7 @@ def collect_windows(
         for key, start, end, limit, cursor, total in store.db.execute(
             """SELECT key,start,end,page_limit,next_page,total FROM history_windows w
                WHERE segment=? AND (status='incompleta' OR key=? OR EXISTS (
-                  SELECT 1 FROM history_seen s JOIN history_issues i ON i.id=s.id
+                  SELECT 1 FROM history_window_ids s JOIN history_issues i ON i.id=s.id
                   WHERE s.window_key=w.key AND i.segment=w.segment
                     AND i.reason!='FECHAMENTO_ANTIGO_REQUER_RECONCILIACAO'))
                ORDER BY status='extraida',julianday(updated),start,key""",
@@ -874,7 +897,7 @@ def history_audit(store, query=None):
     ) in store.db.execute(
         """SELECT w.key,w.start,w.end,w.page_limit,w.total,w.pages,w.next_page,w.status,
                   count(CASE WHEN s.page>0 THEN 1 END), count(i.id)
-        FROM history_windows w LEFT JOIN history_seen s ON s.window_key=w.key
+        FROM history_windows w LEFT JOIN history_window_ids s ON s.window_key=w.key
         LEFT JOIN history_issues i ON i.segment=w.segment AND i.id=s.id
         WHERE w.segment=? GROUP BY w.key ORDER BY w.start""",
         (store.segment,),
