@@ -207,6 +207,7 @@ def main():
                         "hub/tests/test_history.py",
                         "hub/tests/test_pets_aberturas.py",
                         "hub/tests/test_pets_executor.py",
+                        "hub/tests/test_pets_historico.py",
                         *(["hub/tests/test_central.py"] if args.central else []),
                         "-q",
                     ],
