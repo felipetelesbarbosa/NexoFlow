@@ -101,3 +101,22 @@ Interromper antes e depois da troca, com e sem deduplicação, em ambos os perfi
 ### Identificação de compradores
 
 Na atribuição, cada pacote contém a quantidade de chaves distintas de pedido antes do filtro de cliques. Divergência ou ausência do controle exige cobertura parcial. Se apenas o comprador estiver ausente e os demais dados sustentarem o vínculo, preservar pedido, receita e CPA. Deixar o CAC e a quantidade de compradores em análise. Um pedido sem vínculo válido continua pendente. Para pesquisar, usar a mesma revisão, o mesmo contrato de evidências e o mesmo mapa de identidades do resumo.
+
+## Reteste do corte de 19h42 de Belém
+
+O parecer do Work de 13/12 refere-se à revisão `51ea3f45` deste PR. O próximo aceite é por serviço, em cópias privadas. Preserve os comprovantes anteriores. Os erros reproduzidos com massa sintética não demonstram perda de vendas em produção.
+
+| Componente | Contraprova para a revisão seguinte |
+| --- | --- |
+| [Histórico](../../../hub/HISTORICO.md) | Alterar ou remover um ID recebido, deslocar o pedido para outra janela e trocar o cursor na retomada. Comparar os totais de cada janela separadamente. Uma falha anterior à página 1 não pode apagar um vínculo pendente. |
+| [Windows e publicador](../../NOTURNO.md) | Apresentar na sexta etapa a última READY de outro ciclo, inclusive quando não há revisões em escrita. Alterar a completude do manifesto, o perfil ou a finalidade. Bloquear a Recompra e preservar o comprovante. Testar a perda de resposta com o comprovante correto. |
+| Anúncios FarmaLíder | Usar o produtor e as funções desta revisão com o leitor do [PR 54](https://github.com/felipetelesbarbosa/NexoFlow/pull/54). Uma abertura anterior a qualquer clique possível nos dois fusos deixa o vínculo pendente. Na mesma conta e data, simular duas linhas sem identificação e outra válida. Manter o investimento comprovado e comparar a venda no resumo e nas três buscas. Gastos ambíguos deixam os custos e o retorno em análise. |
+| Vendas e Produtos | Trocar a versão mantendo o UUID durante a preparação da impressão. Conferir o cancelamento. No leitor de Produtos do PR 54, testar item pago, gratuito e incompleto antes e depois da meia-noite de Belém. |
+| [Pets Líder](https://github.com/felipetelesbarbosa/NexoFlow/pull/53) | Verificar posições e titulares contra a origem, os repasses consumidos e a integridade da geração. O ensaio requer o executor e o processo de atribuição efetivamente usados. |
+| [Operações](https://github.com/felipetelesbarbosa/NexoFlow-Operacoes/pull/3) | Reabrir o corte anterior se falhar a comparação integral. Vincular as seis provas de retorno ao cadastro inicial e às execuções certas no mesmo ambiente. |
+
+### Limites de integração
+
+A equivalência dos 73 arquivos estáticos informada pelo Work permite comparar o último ajuste no JavaScript. Ainda é preciso reproduzir a Web por compilação limpa e portar cada alteração na árvore completa das onze seções. Use o PostgreSQL privado como único destino, incluindo as APIs com nome técnico `datastudio`. Em falha, mantenha a última revisão comprovada e o estado de retomada. Não reative Google Sheets, Looker Studio ou Apps Script durante instalação, teste ou reversão. A importação de XLSX local da Weni permanece compatível.
+
+Mantenha a distribuição vigente e um escritor por segmento. Antes de promover, confirme a elegibilidade de uma versão anterior, suas montagens, a compatibilidade dos estados gravados e o ensaio completo de retorno. A referência para a instalação do Windows é o artefato do SHA exato da CI, com os hashes conferidos, em estação física segregada.
