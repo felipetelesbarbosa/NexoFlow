@@ -2,12 +2,38 @@
 
 from __future__ import annotations
 
+import os
+import re
 from enum import IntEnum
 
 from ds_backend.client import Client, configured, enabled
 from ds_backend.contract import StorageError
 
 CURRENT_STORE = None
+NIGHTLY_PUBLICATION = "NEXOFLOW_NOTURNO_PUBLICACAO"
+
+
+def _record_publication(store, *, receipt=None):
+    """O Noturno precisa distinguir a própria revisão de uma READY anterior."""
+    token = os.getenv(NIGHTLY_PUBLICATION)
+    if not token:
+        return
+    from recompra import atomic_json
+    from runtime_profile import scoped_path
+
+    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z_[a-f0-9]{8}/publicacao_[0-9]+\.json", token):
+        raise StorageError("DS_REGISTRO_NOTURNO_INVALIDO")
+    proof = dict(
+        target=store.client.expected_target, revision=store.revision, state="WRITING"
+    )
+    if receipt is not None:
+        # finish já conferiu o ID, o manifesto, o estado e a versão do recibo.
+        proof.update(
+            state=receipt["state"],
+            version=receipt["version"],
+            manifest_hash=receipt["manifest_hash"],
+        )
+    atomic_json(scoped_path("logs") / "noturno" / token, proof)
 
 
 class WeniCompletion(IntEnum):
@@ -40,8 +66,11 @@ def open_store(settings, google_factory, *, purpose="analytics", readonly=False)
             state = client.call("/v1/estados/ler", {"name": "weni_update"})
             if state.get("document") is None:
                 raise StorageError("DS_ESTADO_EXIGE_MIGRACAO_INICIAL")
-        CURRENT_STORE = PostgresStore(client, purpose=purpose, readonly=readonly)
-        return CURRENT_STORE
+        store = PostgresStore(client, purpose=purpose, readonly=readonly)
+        if not readonly:
+            _record_publication(store)
+        CURRENT_STORE = store
+        return store
     except Exception:
         client.close()
         raise
@@ -51,7 +80,9 @@ def complete(store, *, success=True):
     from ds_backend.adapter import PostgresStore
 
     if isinstance(store, PostgresStore):
-        return store.finish(complete=success)
+        receipt = store.finish(complete=success)
+        _record_publication(store, receipt=receipt)
+        return receipt
     return None
 
 
@@ -159,7 +190,11 @@ def backend_session(purpose):
                     parsed, "dry_run", "--dry-run" in argv
                 ):
                     info = store.client.info
-                    if not info["version"] or info.get("pending"):
+                    if (
+                        type(info.get("version")) is not int
+                        or info["version"] < 1
+                        or info.get("pending") != []
+                    ):
                         raise StorageError("DS_SIMULACAO_EXIGE_READY_SEM_PENDENCIA")
                     store.client.expected_read_version = info["version"]
                 result = function(*args, **kwargs)

@@ -1,5 +1,6 @@
 """Simulações Windows usam a CLI e o transporte PostgreSQL com dados sintéticos."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -87,8 +88,19 @@ def test_weni_cli_preview_cannot_publish(client, monkeypatch, error):
     assert not client.tables
 
 
-def test_weni_preview_blocks_pending_revision_even_with_short_option(client, monkeypatch):
-    client.info["pending"] = ["WRITING"]
+@pytest.mark.parametrize(
+    "info",
+    [
+        {"version": 7, "pending": ["WRITING"]},
+        {"version": 7},
+        {"version": True, "pending": []},
+        {"version": 0, "pending": []},
+    ],
+)
+def test_weni_preview_blocks_pending_revision_even_with_short_option(
+    client, monkeypatch, info
+):
+    client.info = info
     monkeypatch.setattr("sys.argv", ["weni", "--dry"])
     with pytest.raises(StorageError, match="DS_SIMULACAO_EXIGE_READY_SEM_PENDENCIA"):
         run_update_weni.main()
@@ -194,3 +206,98 @@ def test_readonly_store_refuses_checkpoint_and_publication(client, tmp_path):
         client.call.assert_called_once_with("/v1/estados/ler", {"name": "weni_update"})
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("stage", [5, 6, 10, 11])
+def test_noturno_reconfere_recibo_parcial_da_propria_etapa(
+    client, tmp_path, monkeypatch, stage
+):
+    import run_noturno
+
+    calls = []
+    receipt = {}
+
+    def runner(arguments, **kwargs):
+        calls.append(arguments)
+        if len(calls) != stage:
+            return 0
+        path = kwargs["publication"]
+        monkeypatch.setenv(
+            runtime.NIGHTLY_PUBLICATION, f"{path.parent.name}/{path.name}"
+        )
+        purpose = {5: "weni", 10: "recompra"}.get(stage, "analytics")
+        store = runtime.open_store(
+            project_paths.load_private_settings(), None, purpose=purpose
+        )
+        try:
+            writing = json.loads(path.read_text(encoding="utf-8"))
+            assert (
+                writing["state"] == "WRITING" and writing["revision"] == store.revision
+            )
+            receipt.update(runtime.complete(store))
+            proof = json.loads(path.read_text(encoding="utf-8"))
+            assert proof["revision"] == store.revision and proof["state"] == "READY"
+        finally:
+            store.close()
+        client.info["version"] = receipt["version"]
+        client.call.side_effect = lambda path: dict(
+            state="READY",
+            revision=receipt["revision"],
+            version=receipt["version"],
+            receipt=receipt,
+        )
+        return 3
+
+    assert run_noturno.execute(tmp_path, runner=runner) == 3
+    assert len(calls) == 11
+    client.call.assert_called_with("/v1/revisoes/" + receipt["revision"])
+    report = json.loads(
+        next(tmp_path.rglob("resultado.json")).read_text(encoding="utf-8")
+    )
+    assert report["fluxo_completo"] and report["status"] == "parcial"
+    record = report["etapas"][stage - 1]
+    assert record["codigo"] == 3 and record["verificacao_publicacao"] == "READY"
+    assert record["arquivo_publicacao"] == f"publicacao_{stage}.json"
+
+
+def test_noturno_recusa_prova_incompleta_ou_de_outra_revisao(
+    client, tmp_path, monkeypatch
+):
+    import run_noturno
+
+    token = "20261213T120000Z_01234567/publicacao_6.json"
+    monkeypatch.setenv(runtime.NIGHTLY_PUBLICATION, token)
+    path = tmp_path / run_noturno.profile_path("logs") / "noturno" / token
+    store = runtime.open_store(project_paths.load_private_settings(), None)
+    try:
+        with pytest.raises(StorageError, match="DS_REVISAO_NAO_CONFIRMADA"):
+            run_noturno.pending_publications(path)
+        receipt = runtime.complete(store)
+    finally:
+        store.close()
+    status = dict(
+        state="READY",
+        revision=receipt["revision"],
+        version=receipt["version"],
+        receipt=receipt,
+    )
+    client.call.side_effect = lambda _path: status
+    for version in (True, 0, "2", None):
+        client.info["version"] = version
+        with pytest.raises(StorageError, match="DS_RESPOSTA_NAO_CONFIRMADA_RETOMAR"):
+            run_noturno.pending_publications(path)
+    client.info["version"] = receipt["version"]
+    for change in (
+        {"revision": "outra"},
+        {"state": "ABORTADA"},
+        {"version": 9},
+        {"receipt": None},
+        {"receipt": dict(receipt, manifest_hash="divergente")},
+    ):
+        client.call.side_effect = lambda _path, change=change: dict(status, **change)
+        with pytest.raises(StorageError, match="DS_RECIBO_DIVERGENTE"):
+            run_noturno.pending_publications(path)
+    assert client.begin.call_count == 1
+    assert [call.args[0] for call in client.call.call_args_list].count(
+        "/v1/confirmar"
+    ) == 1
