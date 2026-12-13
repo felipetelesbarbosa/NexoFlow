@@ -729,6 +729,11 @@ def test_metrics_pilot_requires_owner_farma_and_pinned_read(
     result = client.get(route, params=query, headers=secrets)
     assert result.status_code == 200
     assert result.json()["dias"] == []
+    assert result.json()["cobertura"] == {
+        "dias": [
+            {"data": f"2026-11-0{i}", "situacao": "sem_cobertura"} for i in range(1, 4)
+        ]
+    }
     assert calls == [(dsn, date(2026, 11, 1), date(2026, 11, 3), UUID(int=5))]
     assert result.headers["Cache-Control"] == "no-store"
     settings.identities_file.write_text('{"operador-f": "PET"}')

@@ -43,8 +43,10 @@ export function lerVendas(data: Vendas, periodo: Periodo, segmento: Segmento = "
     : data?.fonte === "postgresql_pet" && /^(?:incremental|noturno):[0-9]+$/.test(data.revisao) && data.versao === null;
   const valido = (row: Totais) =>
     Number.isSafeInteger(row?.pedidos) && row.pedidos >= 0 &&
-    Number.isSafeInteger(row.produtos_centavos) && Number.isSafeInteger(row.frete_centavos) &&
+    Number.isSafeInteger(row.produtos_centavos) && row.produtos_centavos >= 0 &&
+    Number.isSafeInteger(row.frete_centavos) && row.frete_centavos >= 0 &&
     Number.isSafeInteger(row.faturamento_centavos) &&
+    (row.pedidos > 0 || row.faturamento_centavos === 0) &&
     row.produtos_centavos + row.frete_centavos === row.faturamento_centavos;
   if (data?.segmento !== segmento || !publicacao || typeof data.revisao !== "string" ||
       data.inicio !== periodo.inicio || data.fim !== periodo.fim ||
@@ -108,7 +110,7 @@ function serie(report: Vendas, indicador: Indicador) {
     const dia = dias.get(data);
     const leitura = cobertura.get(data);
     const evento = eventoDia(data);
-    const venda = !!dia && (dia.pedidos > 0 || dia.faturamento_centavos !== 0);
+    const venda = !!dia && dia.pedidos > 0;
     const estado = estadoDia(data, hoje, venda, leitura);
     const valor = dia?.[indicador];
     const total = !venda || valor == null ? (estado.zero ? 0 : null) : indicador === "pedidos" ? valor : valor / 100;
@@ -371,8 +373,10 @@ export function RelatorioVendas({ vendas, segmento, ambiente, busy, children }: 
   const edicao = vendas && !busy ? [ambiente, segmento, vendas.inicio, vendas.fim, vendas.revisao, indicador].join("|") : undefined;
   const totals = vendas?.totais;
   const pontos = vendas ? serie(vendas, "faturamento_centavos") : [];
-  const semLeitura = !pontos.some(p => p.total != null || p.zero || p.completo);
+  const semLeitura = !pontos.some(p => p.total != null || p.completo);
   const incompletos = pontos.filter(p => !p.completo).length;
+  // Um zero confirmado em um dia não comprova ausência de pedidos no restante.
+  const emAnalise = semLeitura || (totals?.pedidos === 0 && incompletos > 0);
   const kpis = totals && [
     { title: "Faturamento", value: dinheiro(totals.faturamento_centavos), icon: Banknote, primary: true },
     { title: "Pedidos válidos", value: numeros.format(totals.pedidos), icon: ShoppingBag },
@@ -409,7 +413,7 @@ export function RelatorioVendas({ vendas, segmento, ambiente, busy, children }: 
               <article key={title} className={primary ? "metrica-card metrica-primary" : "metrica-card"}>
                 <span className="metrica-icon"><Icon size={17} aria-hidden="true" /></span>
                 <h2>{title}</h2>
-                <p>{semLeitura ? "Em análise" : value}</p>
+                <p>{emAnalise ? "Em análise" : value}</p>
               </article>
             ))}
           </section>
@@ -421,7 +425,7 @@ export function RelatorioVendas({ vendas, segmento, ambiente, busy, children }: 
           ) : totals.pedidos === 0 && (
             <p className="metricas-empty" role="status">Sem vendas registradas na revisão para este período.</p>
           )}
-          {!semLeitura && <div className="metricas-graphs">
+          {!emAnalise && <div className="metricas-graphs">
               <section className="panel metricas-section" aria-labelledby="metricas-evolucao">
                 <div className="metricas-graph-head">
                   <h2 id="metricas-evolucao">{pontos.length === 1 ? "Vendas do dia" : "Evolução diária"}</h2>
@@ -447,7 +451,7 @@ export function RelatorioVendas({ vendas, segmento, ambiente, busy, children }: 
                       const share = totals.faturamento_centavos > 0 && value >= 0 && value <= totals.faturamento_centavos
                         ? value / totals.faturamento_centavos : null;
                       return <div key={name}>
-                        <dt>{name}</dt><dd>{semLeitura ? "Em análise" : dinheiro(value)}</dd>
+                        <dt>{name}</dt><dd>{dinheiro(value)}</dd>
                         {share !== null && <>
                           <progress aria-label={"Participação de " + name.toLowerCase()} value={share} max={1} />
                           <small>{percentual.format(share)} do faturamento</small>

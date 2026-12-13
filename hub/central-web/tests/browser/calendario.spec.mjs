@@ -56,10 +56,41 @@ test("cobertura independente do domingo e do feriado na tela e na impressão", a
 });
 
 test("sem evidência de leitura, calendário e cartões não simulam zero ou fechamento", async ({ page }) => {
-  await abrir(page, {});
+  await abrir(page, { dias: [{ data: "2025-11-02", ...zero }] });
   await expect(page.locator(".nf-lista-dias")).not.toContainText("Fechado");
   await expect(page.locator(".metricas-kpis")).not.toContainText("0,00");
   await expect(page.locator(".metricas-empty")).toContainText("Sem cobertura");
+  await page.emulateMedia({ media: "print" });
+  await expect(page.locator(".metricas-table tbody")).not.toContainText("0,00");
+  await expect(page.locator(".metricas-graphs")).toHaveCount(0);
+});
+
+test("um dia zerado não confirma zero para o intervalo com lacunas", async ({ page }) => {
+  await abrir(page, { cobertura: { dias: [
+    { data: "2025-11-01", situacao: "completo" },
+    { data: "2025-11-02", situacao: "sem_cobertura" },
+    { data: "2025-11-03", situacao: "parcial" },
+  ] } });
+  for (const media of ["screen", "print"]) {
+    await page.emulateMedia({ media });
+    await expect(page.locator(".metricas-kpis p")).toHaveText(Array(4).fill("Em análise"));
+    await expect(page.locator(".metricas-empty")).toContainText("Dados parciais");
+    await expect(page.locator(".metricas-breakdown")).toHaveCount(0);
+    const linhas = page.locator(media === "screen" ? ".nf-lista-dias tbody tr" : ".metricas-table tbody tr");
+    await expect(linhas.nth(0)).toContainText("0,00");
+    await expect(linhas.nth(1)).not.toContainText("0,00");
+    await expect(linhas.nth(2)).not.toContainText("0,00");
+  }
+});
+
+test("zero pedidos com frete de R$ 5,00 impede exibição e exportação", async ({ page }) => {
+  const frete = { ...zero, frete_centavos: 500, faturamento_centavos: 500 };
+  await abrir(page, { totais: frete, dias: [{ data: "2025-11-02", ...frete }] });
+  await expect(page.getByRole("alert")).toContainText("incompatível");
+  await expect(page.getByRole("button", { name: "Exportar PDF" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Imprimir" })).toBeDisabled();
+  await page.emulateMedia({ media: "print" });
+  await expect(page.locator(".metricas-kpis, .metricas-graphs, .metricas-table")).toHaveCount(0);
 });
 
 test("rejeita um resumo da revisão com dias que não fecham nos centavos", async ({ page }) => {

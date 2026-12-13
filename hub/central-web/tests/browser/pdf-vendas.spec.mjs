@@ -55,6 +55,21 @@ function exemplo(segmento, inicio, tamanho, tipo) {
 }
 
 for (const segmento of ["FARMA", "PET"]) {
+  test(`Vendas ${segmento} recusa inconsistências diárias mesmo com totais conciliados`, async ({page}) => {
+    await abrirRelatorio(page);
+    for (const [pedidos, produtos, frete] of [[0, 0, 500], [0, 100, 0], [0, -500, 500], [1, 100, -50], [1, -50, 100]]) {
+      const data = exemplo(segmento, "2026-11-30", 2, "completo");
+      const segundo = data.dias[1];
+      const valores = { pedidos, produtos_centavos: produtos, frete_centavos: frete, faturamento_centavos: produtos + frete };
+      for (const campo of Object.keys(valores)) {
+        data.totais[campo] += valores[campo] - segundo[campo];
+        segundo[campo] = valores[campo];
+      }
+      await expect(page.evaluate(report => window.exibir(report, report.segmento), data)).rejects.toThrow(/incompatível/);
+    }
+    await expect(page.locator(".metricas")).toHaveCount(0);
+  });
+
   test(`A4 ${segmento} preserva proporções, revisão, dias sem dados e paginação`, async ({page}) => {
     test.setTimeout(180000);
     await abrirRelatorio(page);

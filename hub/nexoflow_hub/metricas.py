@@ -1,13 +1,14 @@
-"""Leitura da revisão de vendas FARMA publicada para o Looker Studio."""
+"""Leitura da revisão de vendas FARMA publicada no PostgreSQL."""
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
-from pydantic import BaseModel
+from pydantic import BaseModel, computed_field
 
 DATABASE = "nexoflow_datastudio"
 ROLE = "nf_metricas_farma_leitor"
@@ -34,6 +35,15 @@ class SalesDay(SalesTotals):
     data: date
 
 
+class CoverageDay(BaseModel):
+    data: date
+    situacao: Literal["parcial", "sem_cobertura"]
+
+
+class SalesCoverage(BaseModel):
+    dias: list[CoverageDay]
+
+
 class SalesReport(BaseModel):
     segmento: str = "FARMA"
     fonte: str = "data_studio_producao"
@@ -43,6 +53,25 @@ class SalesReport(BaseModel):
     fim: date
     totais: SalesTotals
     dias: list[SalesDay]
+
+    @computed_field
+    @property
+    def cobertura(self) -> SalesCoverage:
+        # A visão registra vendas, mas não certifica o fim da leitura de um dia.
+        observed = {day.data for day in self.dias if day.pedidos > 0}
+        dates = (
+            self.inicio + timedelta(days=i)
+            for i in range((self.fim - self.inicio).days + 1)
+        )
+        return SalesCoverage(
+            dias=[
+                CoverageDay(
+                    data=day,
+                    situacao="parcial" if day in observed else "sem_cobertura",
+                )
+                for day in dates
+            ]
+        )
 
 
 def validate_source(dsn: str) -> None:
@@ -66,6 +95,8 @@ def integer(value: Decimal | None, scale: int = 1) -> int:
 def read_sales(
     dsn: str, start: date, end: date, expected: UUID | None = None
 ) -> SalesReport:
+    if not 0 <= (end - start).days < MAX_PERIOD_DAYS:
+        raise SourceUnavailable
     with (
         psycopg.connect(dsn, connect_timeout=4) as connection,
         connection.cursor(row_factory=dict_row) as db,
@@ -106,8 +137,12 @@ def read_sales(
         )
         if (
             day.pedidos < 0
+            or day.produtos_centavos < 0
+            or day.frete_centavos < 0
+            or (day.pedidos == 0 and day.faturamento_centavos != 0)
             or day.produtos_centavos + day.frete_centavos != day.faturamento_centavos
-            or (days and days[-1].data == day.data)
+            or not start <= day.data <= end
+            or (days and days[-1].data >= day.data)
         ):
             raise SourceUnavailable
         days.append(day)
