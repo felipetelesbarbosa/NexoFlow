@@ -29,6 +29,29 @@ A [Central de Operações em homologação](CENTRAL.md) reúne tarefas do Hub e 
 
 O PostgreSQL do n8n não é utilizado. A configuração só aceita nomes `nexoflow_hub_hml` ou `nexoflow_hub_hml_<sufixo>`. Não apontar nem executar migrações na VPS nesta etapa. Esse nome é uma guarda adicional; não substitui conferir host, banco, papel e autorização.
 
+### Conferência do esquema do Hub
+
+As migrações 001 a 009, inclusive as de reversão, coincidem com [a versão de referência bff08364](https://github.com/felipetelesbarbosa/NexoFlow/tree/bff08364e02788a731b01ea21b2728d4c1e29076/hub/migrations). A 008 acrescenta evidências de leitura e planejamento à visão `hub.central_tarefas`. A 009 acrescenta os resultados da referência congelada v15. O rótulo v15 pertence àquela simulação histórica. O número de migrações do Hub é independente da revisão comercial dos pedidos.
+
+Antes de iniciar os serviços, use bancos de homologação isolados e confirme host, papel e destino por canal privado. Compare os arquivos com a origem e a visão com uma referência recriada em PostgreSQL da mesma versão. Na raiz do repositório, com o ambiente de homologação configurado, execute as consultas em duas etapas.
+
+1. No banco temporário que recebeu as nove migrações desta candidata, obtenha o valor de `visao_sha256`.
+
+   ```sh
+   git diff --exit-code bff08364e02788a731b01ea21b2728d4c1e29076 HEAD -- hub/migrations
+   PYTHONPATH=hub:app python -m nexoflow_hub.migrate --verificar
+   ```
+
+2. Na restauração isolada do banco a conferir, use o valor registrado na primeira etapa.
+
+   ```sh
+   PYTHONPATH=hub:app python -m nexoflow_hub.migrate --verificar --sha256-visao "${SHA256_REFERENCIA:?}"
+   ```
+
+Com `--verificar`, a transação é somente leitura. O código de saída zero exige sequência 001–009, barreira de segurança, filtro por segmento, campos de evidência esperados e, quando fornecida, assinatura idêntica da definição da visão. A assinatura depende de como a versão do PostgreSQL representa o SQL. Compare também os privilégios do leitor e teste o isolamento FARMA/PET. A consulta não atesta o restante da aplicação instalada.
+
+Com sete ou oito migrações, a verificação indica divergência até a atualização explícita da **cópia descartável**. A migração aplica apenas as etapas ausentes em uma transação. Com nove válidas, preserva definições, permissões e datas de aplicação. Uma lacuna, uma versão posterior ou uma 009 com campos de revisão diferentes exige conciliar a origem antes de prosseguir. Preserve o histórico de migrações e o banco. Para reverter, use a cópia compatível com a imagem anterior em isolamento e confira tarefas e checkpoints. A remoção do esquema vazio é exclusiva dos testes descartáveis.
+
 ### Regras reutilizadas e limites
 
 Reutilização direta: `pedido_utils`, `business_identity`, `business_recompra`, detector Meta `ad_attribution`, `urn_utils` e classificação explícita `is_animal_product`. As funções extraídas mantêm as interfaces Windows e são cobertas pela regressão existente. O Hub não troca `NEXOFLOW_PERFIL` durante uma execução; recebe o segmento explicitamente em cada tarefa.
