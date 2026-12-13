@@ -9,7 +9,8 @@ on:
 permissions:
   contents: read
 jobs:
-  homologacao:
+  qualidade_hub:
+    name: Lint e tipagem do Hub
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -25,8 +26,29 @@ jobs:
         run: |
           ruff check hub app/business_identity.py app/business_recompra.py app/publication_receipt.py
           pyright --project hub/pyrightconfig.json --pythonpath "$(which python)"
+  dependencias_hub:
+    name: Dependências do Hub e da Central
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Ferramentas de qualidade
+        run: python -m pip --disable-pip-version-check install -r dependencias/requirements-dev.txt
       - name: Auditar dependências
         run: pip-audit -r hub/requirements.lock -r hub/central-requirements.lock
+  homologacao:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Instalar dependências fixadas sem atualizar pip
+        run: python -m pip --disable-pip-version-check install -r hub/requirements.lock -r hub/central-requirements.lock -r hub/requirements-dev.lock
       - name: Build, PostgreSQL real, API, worker e reinício sem integrações comerciais
         env:
           PYTHONPATH: 'hub:app'
