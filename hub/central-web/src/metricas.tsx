@@ -22,6 +22,8 @@ type Vendas = Periodo & {
   versao: number;
   totais: Totais;
   dias: Dia[];
+  cobertura?: { dias: { data: string; situacao: string; pedidos_pendentes?: number;
+    vinculos_pendentes?: number; quantidade_desconhecida?: boolean }[] };
 };
 type Indicador = "faturamento_centavos" | "pedidos";
 
@@ -36,7 +38,9 @@ const umDia = 86400000;
 function lerVendas(data: Vendas, periodo: Periodo) {
   const valido = (row: Totais) =>
     Number.isSafeInteger(row?.pedidos) && row.pedidos >= 0 &&
-    Number.isSafeInteger(row.produtos_centavos) && Number.isSafeInteger(row.frete_centavos) &&
+    Number.isSafeInteger(row.produtos_centavos) && row.produtos_centavos >= 0 &&
+    Number.isSafeInteger(row.frete_centavos) && row.frete_centavos >= 0 &&
+    (row.pedidos > 0 || row.faturamento_centavos === 0) &&
     Number.isSafeInteger(row.faturamento_centavos) &&
     row.produtos_centavos + row.frete_centavos === row.faturamento_centavos;
   if (data?.segmento !== "FARMA" || data.fonte !== "data_studio_producao" ||
@@ -48,7 +52,24 @@ function lerVendas(data: Vendas, periodo: Periodo) {
         dia.data < data.inicio || dia.data > data.fim || (i > 0 && data.dias[i - 1].data >= dia.data))) {
     throw new Error("A fonte devolveu uma resposta incompatível.");
   }
-  return data;
+  for (const campo of ["pedidos", "produtos_centavos", "frete_centavos", "faturamento_centavos"] as const) {
+    const soma = data.dias.reduce((total, dia) => total + BigInt(dia[campo]), 0n);
+    if (soma !== BigInt(data.totais[campo])) throw new Error("O total diverge das vendas por dia.");
+  }
+  const leituras = data.cobertura?.dias ?? [];
+  if (!Array.isArray(leituras) || leituras.length > 366 ||
+      new Set(leituras.map(d => d.data)).size !== leituras.length ||
+      leituras.some(d => d.data < data.inicio || d.data > data.fim ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(d.data) || !Number.isFinite(Date.parse(d.data)) ||
+        !new Date(d.data).toISOString().startsWith(d.data))) {
+    throw new Error("Não foi possível conferir a cobertura dos dias.");
+  }
+  const hoje = dataLocal(new Date());
+  const completos = new Set(leituras.filter(d => d.situacao === "completo" && d.data < hoje &&
+    !d.pedidos_pendentes && !d.vinculos_pendentes && !d.quantidade_desconhecida).map(d => d.data));
+  // Zeros antigos sem uma conferência diária não se tornam pontos no gráfico.
+  const dias = data.dias.filter(d => d.pedidos > 0 || completos.has(d.data));
+  return { ...data, dias, integral: completos.size === 1 + (Date.parse(data.fim) - Date.parse(data.inicio)) / umDia };
 }
 
 function serie(report: Vendas, indicador: Indicador) {
@@ -174,7 +195,7 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
   });
   const [consulta, setConsulta] = useState<Periodo>(filtros);
   const [carregado, setCarregado] = useState<
-    { destino: "vendas"; dados: Vendas } |
+    { destino: "vendas"; dados: ReturnType<typeof lerVendas> } |
     { destino: "produtos"; dados: RelatorioProdutos } |
     { destino: "anuncios"; dados: RelatorioAnuncios }
   >();
@@ -183,6 +204,8 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
   const atual = carregado?.destino === destino &&
     carregado.dados.inicio === consulta.inicio && carregado.dados.fim === consulta.fim ? carregado : undefined;
   const vendas = atual?.destino === "vendas" ? atual.dados : undefined;
+  const referencia = carregado?.destino === "anuncios" && carregado.dados.inicio === consulta.inicio &&
+    carregado.dados.fim === consulta.fim ? carregado.dados.revisao : undefined;
   const [indicador, setIndicador] = useState<Indicador>("faturamento_centavos");
   const [busy, setBusy] = useState(true);
   const [falha, setFalha] = useState<{ destino: string; periodo: Periodo; texto: string }>();
@@ -226,6 +249,7 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
   const carregando = destino !== null && (busy || (!atual && !erro));
 
   const totals = vendas?.totais;
+  const emAnalise = !vendas?.integral && !totals?.pedidos;
   const kpis = totals && [
     { title: "Faturamento", value: dinheiro(totals.faturamento_centavos), icon: Banknote, primary: true },
     { title: "Pedidos válidos", value: numeros.format(totals.pedidos), icon: ShoppingBag },
@@ -278,7 +302,7 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
       </div>}
       {previa && <PreviaMetricas key={previa} pagina={previa} periodo={pagina === "base" ? undefined :
         dataBr(consulta.inicio) + " a " + dataBr(consulta.fim)} />}
-      {pagina === "pedidos-dos-anuncios" && <PedidosAnuncios periodo={consulta} />}
+      {pagina === "pedidos-dos-anuncios" && <PedidosAnuncios periodo={consulta} revisao={referencia} />}
       {atual?.destino === "produtos" && <Produtos relatorio={atual.dados} />}
       {atual?.destino === "anuncios" && <Anuncios relatorio={atual.dados} />}
       {vendas && totals && kpis && (
@@ -288,14 +312,18 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
               <article key={title} className={primary ? "metrica-card metrica-primary" : "metrica-card"}>
                 <span className="metrica-icon"><Icon size={17} aria-hidden="true" /></span>
                 <h2>{title}</h2>
-                <p>{value}</p>
+                <p>{emAnalise ? "Em análise" : value}</p>
               </article>
             ))}
           </section>
-          {totals.pedidos === 0 && (
+          {!vendas.integral ? (
+            <p className="metricas-empty" role="status">{emAnalise
+              ? "Sem cobertura de vendas confirmada no período."
+              : "Dados parciais. Estes valores incluem as vendas já identificadas no período."}</p>
+          ) : totals.pedidos === 0 && (
             <p className="metricas-empty" role="status">Sem vendas registradas na revisão para este período.</p>
           )}
-          {vendas.dias.length > 0 && (
+          {!emAnalise && vendas.dias.length > 0 && (
             <div className="metricas-graphs">
               <section className="panel metricas-section" aria-labelledby="metricas-evolucao">
                 <div className="metricas-graph-head">

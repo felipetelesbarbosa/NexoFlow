@@ -3,7 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -90,6 +90,8 @@ def period_result(directory, revision, first, last):
         row = db.execute(
             """SELECT json_extract(documento,'$.comercial') FROM tentativas
              WHERE etapa='meta' AND json_extract(documento,'$.comercial.revisao')=?
+               AND json_extract(documento,'$.ambiente')='producao'
+               AND json_extract(documento,'$.segmento')='FARMA'
                AND json_extract(documento,'$.comercial.inicio')=?
                AND json_extract(documento,'$.comercial.fim')=?
              ORDER BY rowid DESC LIMIT 1""",
@@ -98,33 +100,46 @@ def period_result(directory, revision, first, last):
     return json.loads(row[0]) if row else None
 
 
-def confirmed_no_media(directory, revision, first, last):
-    """Cada dia precisa de leitura completa da conta, na própria revisão."""
-    if not (directory / "recibos.sqlite3").is_file():
+def confirmed_no_media(directory, revision, version, first, last):
+    """Ausência de mídia exige intervalo lido e prova comercial da mesma publicação."""
+    if not (directory / "recibos.sqlite3").is_file() or not 0 <= (last - first).days < 366:
         return False
-    pending = {
-        (first + timedelta(days=offset)).isoformat()
-        for offset in range((last - first).days + 1)
-    }
+    pending = {first + timedelta(days=i) for i in range((last - first).days + 1)}
     with closing(connection(directory, readonly=True)) as db:
-        for start, end, days, observed_revision in db.execute(
+        for (raw,) in db.execute(
             """
-            SELECT json_extract(documento,'$.inicio'),json_extract(documento,'$.fim'),
-                   json_extract(documento,'$.dias_com_midia_na_conta'),json_extract(documento,'$.comercial.revisao')
-              FROM tentativas WHERE etapa='meta'
-               AND json_extract(documento,'$.leitura_midia')='concluida'
-               AND json_extract(documento,'$.inicio')<=? AND json_extract(documento,'$.fim')>=?
-             ORDER BY rowid DESC""",
+            SELECT documento FROM tentativas WHERE etapa='meta'
+              AND json_extract(documento,'$.leitura_midia')='concluida'
+              AND json_extract(documento,'$.inicio')<=? AND json_extract(documento,'$.fim')>=?
+            ORDER BY rowid DESC""",
             (str(last), str(first)),
         ):
-            covered = {day for day in pending if start <= day <= end}
-            if not covered:
+            record = json.loads(raw)
+            if record.get("ambiente") != "producao" or record.get("segmento") != "FARMA":
                 continue
-            if days is None or covered.intersection(json.loads(days)):
+            try:
+                start, end = date.fromisoformat(record["inicio"]), date.fromisoformat(record["fim"])
+                covered = {d for d in pending if start <= d <= end}
+                if not covered:
+                    continue
+                # Uma mídia observada mais recentemente impede reaproveitar
+                # um zero anterior, mesmo enquanto a conciliação estiver aberta.
+                days = record.get("dias_com_midia_na_conta")
+                if not isinstance(days, list) or any(date.fromisoformat(d) in covered for d in days):
+                    return False
+                proof = record.get("comercial")
+                if not isinstance(proof, dict) or proof.get("revisao") != str(revision):
+                    continue
+                if (proof.get("versao") != version or record.get("estado") != "conferido"
+                        or proof.get("situacao") != "sem_veiculacao"
+                        or proof.get("investimento_brl") != "0.00"
+                        or type(record.get("linhas_observadas")) is not int
+                        or record["linhas_observadas"] != 0 or days):
+                    return False
+                a, b = date.fromisoformat(proof["inicio"]), date.fromisoformat(proof["fim"])
+                pending -= {d for d in covered if a <= d <= b}
+                if not pending:
+                    return True
+            except (ValueError, KeyError, TypeError):
                 return False
-            if observed_revision != str(revision):
-                continue
-            pending -= covered
-            if not pending:
-                return True
     return False

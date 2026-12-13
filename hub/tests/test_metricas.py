@@ -106,7 +106,7 @@ def test_ads_calculates_ratios_on_brl_facts_and_preserves_unknown(source):
         "conta_id": "123", "moeda": "BRL", "fuso": "America/Belem",
         "politica_atribuicao": "teste", "anuncio_id": "456", "campanha_nome": "Campanha teste",
         "investimento_comprovado": Decimal("251.02"), "conversas": Decimal("70"),
-        "fatos_sem_metrica_meta": 1, "pedidos": Decimal(3), "receita": Decimal("461.20"),
+        "dias_parciais": 0, "fatos_sem_metrica_meta": 1, "pedidos": Decimal(3), "receita": Decimal("461.20"),
         "primeiros": Decimal(1), "compradores": Decimal(2), "parciais": 1,
     }
     source["rows"] = [row]
@@ -136,7 +136,7 @@ def test_period_buyers_include_repeat_customers_and_are_not_summed_by_ad(source,
         "conta_id": "123", "moeda": "BRL", "fuso": "America/Belem",
         "politica_atribuicao": "teste", "anuncio_id": None, "campanha_nome": None,
         "investimento_comprovado": Decimal("433.86"), "investimento_original": Decimal("999"),
-        "conversas": Decimal(70), "fatos_sem_metrica_meta": 0, "pedidos": Decimal(2),
+        "conversas": Decimal(70), "dias_parciais": 0, "fatos_sem_metrica_meta": 0, "pedidos": Decimal(2),
         "receita": Decimal("312.20"), "compradores": Decimal(buyers),
         "primeiros": Decimal(0 if previous else buyers), "parciais": 0,
     }
@@ -184,7 +184,7 @@ def test_ad_order_search_preserves_partial_evidence_and_accepts_typed_identifier
     assert report.cobertura == "parcial"
     assert [row.receita_centavos for row in report.pedidos] == [6210]
     assert report.pedidos[0].clique == click and report.pedidos[0].emissao == DAY
-    assert "ds_metricas_pedidos_anuncios_v2" in source["statements"][-1][0]
+    assert "ds_metricas_pedidos_anuncios_v3" in source["statements"][-1][0]
     assert source["statements"][-1][1] == (click, click, "campanha", "900")
     source["v2"] = False
     missing = metricas.read_ad_orders("", DAY, DAY, "campanha", "900", REVISION)
@@ -223,7 +223,7 @@ def test_ads_accepts_proof_only_for_matching_uuid_period_and_totals(source, tmp_
     observed = {
         "conta_id":"123","moeda":"BRL","fuso":"America/Belem","politica_atribuicao":"teste",
         "anuncio_id":None,"campanha_nome":None,"investimento_comprovado":Decimal("12.96"),
-        "conversas":Decimal(9),"fatos_sem_metrica_meta":0,"pedidos":Decimal(2),
+        "conversas":Decimal(9),"dias_parciais": 0, "fatos_sem_metrica_meta":0,"pedidos":Decimal(2),
         "receita":Decimal("312.20"),"primeiros":None,"compradores":Decimal(2),"parciais":1,
     }
     source["rows"] = [observed]
@@ -263,7 +263,9 @@ def test_ads_accepts_proof_only_for_matching_uuid_period_and_totals(source, tmp_
     source["rows"] = []
     assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).situacao_midia == "cobertura_incompleta"
     source_receipts.finish(tmp_path, record | dict(estado="conferido",inicio=str(DAY),fim=str(DAY),
-                           leitura_midia="concluida", dias_com_midia_na_conta=[], comercial=proof | {"situacao":"sem_veiculacao"}))
+                           leitura_midia="concluida", dias_com_midia_na_conta=[], linhas_observadas=0,
+                           comercial=dict(revisao=str(REVISION), versao=14, inicio=str(DAY), fim=str(DAY),
+                                          investimento_brl="0.00", situacao="sem_veiculacao")))
     assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).situacao_midia == "sem_veiculacao"
     later = source_receipts.reserve(tmp_path, "meta", "124", datetime.now(UTC))
     source_receipts.finish(tmp_path, later | dict(estado="parcial", inicio=str(DAY),fim=str(DAY),
@@ -278,3 +280,49 @@ def test_ads_accepts_proof_only_for_matching_uuid_period_and_totals(source, tmp_
     assert metricas.read_ads("", DAY, DAY, aggregates=tmp_path).situacao_midia == "sem_veiculacao"
     source["ready"] = {"revisao":UUID(int=7),"versao":15}
     assert metricas.read_ads("",DAY,DAY,aggregates=tmp_path).situacao_midia == "cobertura_incompleta"
+
+
+def test_no_sales_coverage_for_empty_or_placeholder_rows_and_no_unbacked_freight(source):
+    start, end = date(2026, 12, 5), date(2026, 12, 7)
+    zero = dict(data=date(2026, 12, 6), pedidos=Decimal(0), faturamento_produtos=Decimal(0),
+                faturamento_frete=Decimal(0), faturamento_total=Decimal(0))
+    source["rows"] = [dict(zero, data=start, pedidos=Decimal(1), faturamento_produtos=Decimal(12),
+                           faturamento_total=Decimal(12)), zero]
+    report = metricas.read_sales("", start, end, REVISION)
+    assert report.totais.faturamento_centavos == 1200
+    assert [d.situacao for d in report.cobertura.dias] == ["parcial", "sem_cobertura", "sem_cobertura"]
+    source["rows"] = [dict(zero, faturamento_frete=Decimal(5), faturamento_total=Decimal(5))]
+    with pytest.raises(metricas.SourceUnavailable):
+        metricas.read_sales("", start, end, REVISION)
+
+
+def test_no_zero_for_different_commercial_period_or_unproven_dates(source, tmp_path):
+    from datetime import UTC, datetime
+
+    from nexoflow_hub import source_receipts
+
+    start, end = date(2026, 12, 1), date(2026, 12, 3)
+    record = source_receipts.reserve(tmp_path, "meta", "200", datetime.now(UTC))
+    proof = dict(revisao=str(REVISION), versao=14, inicio=str(start), fim=str(end), investimento_brl="0.00", situacao="sem_veiculacao")
+    verified = record | dict(estado="conferido", inicio=str(start), fim=str(end), leitura_midia="concluida",
+                             dias_com_midia_na_conta=[], linhas_observadas=0, comercial=proof)
+
+    for change in (dict(comercial=proof | {"fim":"2026-12-02"}), dict(comercial=proof | {"versao":13}),
+                   dict(comercial=proof | {"situacao":"cobertura_incompleta"}), dict(ambiente="homologacao"),
+                   dict(segmento="PET"), dict(dias_com_midia_na_conta={}), dict(estado="parcial"),
+                   dict(linhas_observadas=1), dict(comercial=proof | {"investimento_brl":"100.00"}),
+                   dict(dias_com_midia_na_conta=["2026-12-02"])):
+        source_receipts.finish(tmp_path, verified | change)
+        assert metricas.read_ads("", start, end, aggregates=tmp_path).situacao_midia == "cobertura_incompleta"
+    source_receipts.finish(tmp_path, verified)
+    assert metricas.read_ads("", start, end, aggregates=tmp_path).situacao_midia == "sem_veiculacao"
+
+
+def test_partial_ads_do_not_make_zero_orders_or_spend(source):
+    source["rows"] = [dict(conta_id="1", moeda="BRL", fuso="America/Noronha", politica_atribuicao="teste",
+                           anuncio_id="4", campanha_nome="Teste", investimento_comprovado=Decimal(0),
+                           conversas=None, dias_parciais=1, fatos_sem_metrica_meta=1, pedidos=Decimal(0),
+                           receita=Decimal(0), compradores=Decimal(0), primeiros=None, parciais=1)]
+    row = metricas.read_ads("", DAY, DAY).totais[0]
+    assert row.cobertura_parcial
+    assert row.investimento is row.compradores is row.pedidos is row.receita_centavos is row.roas is None

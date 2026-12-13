@@ -589,7 +589,7 @@ test("Vendas FARMA abre em outra aba, mostra os indicadores e imprime no celular
   await context.route("**/api/central/v1/metricas/vendas?*", (route) => {
     const params = new URL(route.request().url()).searchParams;
     const inicio = params.get("inicio"), fim = params.get("fim");
-    const empty = inicio === "2025-01-01";
+    const empty = inicio === "2025-01-01" || inicio === "2026-12-06";
     const totals = {
       pedidos: empty ? 0 : 2,
       produtos_centavos: empty ? 0 : 10100,
@@ -599,7 +599,8 @@ test("Vendas FARMA abre em outra aba, mostra os indicadores e imprime no celular
     return route.fulfill({ json: {
       inicio, fim, segmento: "FARMA", fonte: "data_studio_producao",
       revisao: "f3f4cbfd-eb3d-4c37-973c-b17190c3fe27", versao: 61,
-      totais: totals, dias: empty ? [] : [{ data: inicio, ...totals }],
+      totais: totals, dias: empty && inicio === "2025-01-01" ? [] : [{ data: inicio, ...totals }],
+      cobertura: inicio === "2026-12-06" ? { dias: [{ data: inicio, situacao: "sem_cobertura" }] } : undefined,
     } });
   });
   await central.goto("/#geral");
@@ -649,8 +650,18 @@ test("Vendas FARMA abre em outra aba, mostra os indicadores e imprime no celular
   await page.getByLabel("Início", { exact: true }).fill("2025-01-01");
   await page.getByLabel("Fim", { exact: true }).fill("2025-01-02");
   await page.getByRole("button", { name: "Aplicar período" }).click();
-  await expect(page.getByText("Sem vendas registradas na revisão para este período.")).toBeVisible();
-  await expect(kpis).toContainText("0,00");
+  await expect(page.getByText("Sem cobertura de vendas confirmada no período.")).toBeVisible();
+  await expect(kpis).not.toContainText("0,00");
+  await page.getByLabel("Início", { exact: true }).fill("2026-12-06");
+  await page.getByLabel("Fim", { exact: true }).fill("2026-12-06");
+  await page.getByRole("button", { name: "Aplicar período" }).click();
+  await expect(page.getByText("06/12/2026 a 06/12/2026 · Belém")).toBeVisible();
+  await expect(kpis.getByText("Em análise")).toHaveCount(4);
+  await expect(page.locator(".metricas-chart")).toHaveCount(0);
+  await page.emulateMedia({ media: "print" });
+  await expect(page.getByText("Sem cobertura de vendas confirmada no período.")).toBeVisible();
+  await expect(kpis).not.toContainText("0,00");
+  await page.emulateMedia({ media: "screen" });
   await back.click();
   await expect(page).toHaveURL(/#geral$/);
   await expect(page.getByRole("heading", { name: "Visão geral" })).toBeVisible();
@@ -792,6 +803,8 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
       revisao: "f3f4cbfd-eb3d-4c37-973c-b17190c3fe27", versao: 15,
     };
     if (pathname.endsWith("/pedidos-anuncios")) {
+      expect(searchParams.get("revisao")).toBe(report.revisao);
+      if (searchParams.get("identificador") === "999") return route.fulfill({ status: 409 });
       buscas.push([searchParams.get("tipo"), searchParams.get("identificador")]);
       return route.fulfill({ json: { ...report, fonte_disponivel: true, encontrado: true, cobertura: "parcial", limitado: false,
         pedidos: [{ anuncio: "789", campanha: "Campanha de teste", clique: report.fim, conversa: report.fim,
@@ -847,6 +860,10 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
     await expect(page.getByRole("cell", { name: "01/12/2026" })).toBeVisible();
   }
   expect(buscas).toEqual([["campanha", "123"], ["grupo", "456"], ["anuncio", "789"]]);
+  await page.getByLabel("ID na Meta").fill("999");
+  await page.getByRole("button", { name: "Buscar pedidos" }).click();
+  await expect(page.getByText(/Volte a Anúncios e confira os novos totais/)).toBeVisible();
+  await expect(page.getByRole("cell", { name: /149,00/ })).toHaveCount(0);
 
   for (const [slug, titulo] of [["resumo", "Resumo"], ["vendas", "Vendas"], ["clientes", "Meus clientes"],
     ["pedidos-por-cliente", "Pedidos por cliente"], ["produtos", "Produtos mais vendidos"], ["abc", "Curva ABC"], ["base", "Base de clientes"]]) {

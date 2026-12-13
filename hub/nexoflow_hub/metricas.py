@@ -1,7 +1,7 @@
-"""Leitura da revisão de vendas FARMA publicada para o Looker Studio."""
+"""Leitura da revisão FARMA no PostgreSQL para o NexoFlow Métricas."""
 
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Literal
@@ -10,7 +10,7 @@ from uuid import UUID
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
-from pydantic import BaseModel
+from pydantic import BaseModel, computed_field
 
 from . import source_receipts
 
@@ -40,6 +40,15 @@ class SalesDay(SalesTotals):
     data: date
 
 
+class CoverageDay(BaseModel):
+    data: date
+    situacao: Literal["parcial", "sem_cobertura"]
+
+
+class SalesCoverage(BaseModel):
+    dias: list[CoverageDay]
+
+
 class SalesReport(BaseModel):
     segmento: str = "FARMA"
     fonte: str = "data_studio_producao"
@@ -49,6 +58,25 @@ class SalesReport(BaseModel):
     fim: date
     totais: SalesTotals
     dias: list[SalesDay]
+
+    @computed_field
+    @property
+    def cobertura(self) -> SalesCoverage:
+        # A visão registra vendas, mas não certifica o fim da leitura de um dia.
+        observed = {day.data for day in self.dias if day.pedidos > 0}
+        dates = (
+            self.inicio + timedelta(days=i)
+            for i in range((self.fim - self.inicio).days + 1)
+        )
+        return SalesCoverage(
+            dias=[
+                CoverageDay(
+                    data=day,
+                    situacao="parcial" if day in observed else "sem_cobertura",
+                )
+                for day in dates
+            ]
+        )
 
 
 class ProductRow(BaseModel):
@@ -179,6 +207,8 @@ def published_snapshot(dsn: str, expected: UUID | None):
 def read_sales(
     dsn: str, start: date, end: date, expected: UUID | None = None
 ) -> SalesReport:
+    if not 0 <= (end - start).days < MAX_PERIOD_DAYS:
+        raise SourceUnavailable
     with published_snapshot(dsn, expected) as (db, revision):
         rows = db.execute(
             """SELECT data, pedidos, faturamento_produtos, faturamento_frete, faturamento_total
@@ -200,8 +230,12 @@ def read_sales(
         )
         if (
             day.pedidos < 0
+            or day.produtos_centavos < 0
+            or day.frete_centavos < 0
+            or (day.pedidos == 0 and day.faturamento_centavos != 0)
             or day.produtos_centavos + day.frete_centavos != day.faturamento_centavos
-            or (days and days[-1].data == day.data)
+            or not start <= day.data <= end
+            or (days and days[-1].data >= day.data)
         ):
             raise SourceUnavailable
         days.append(day)
@@ -288,6 +322,18 @@ def _can_execute(db, signature: str) -> bool:
     return bool(row and row["presente"])
 
 
+def _shared_attribution(db):
+    # Não misturar o resumo antigo com a pesquisa nova durante uma atualização.
+    row = db.execute(
+        """SELECT to_regprocedure('farma.ds_atribuicao_linhas_v2(date,date)') IS NOT NULL
+             AND has_function_privilege(current_user,to_regprocedure(%s),'EXECUTE')
+             AND has_function_privilege(current_user,to_regprocedure(%s),'EXECUTE') AS presente""",
+        ("farma.ds_atribuicao_periodo_v2(date,date,boolean)",
+         "farma.ds_metricas_pedidos_anuncios_v3(date,date,text,text)"),
+    ).fetchone()
+    return bool(row and row["presente"])
+
+
 def _ads_rows(db, start, end, summary, limit, *, by_click):
     # A v1 filtra por abertura e emissão. Sem a v2 só há prova de veiculação.
     if by_click:
@@ -307,7 +353,7 @@ def _ads_rows(db, start, end, summary, limit, *, by_click):
         """SELECT m.conta_id, m.moeda, m.fuso, m.politica_atribuicao,
                   m.anuncio_id, m.campanha_nome, m.investimento_comprovado,
                   coalesce(m.conversas_meta, m.conversas_meta_informadas) AS conversas,
-                  m.fatos_sem_metrica_meta, """ + attribution + """
+                  m.fatos_sem_metrica_meta, m.dias_parciais, """ + attribution + """
            ORDER BY m.investimento_comprovado DESC NULLS LAST, m.conta_id,
                     m.moeda, m.fuso, m.politica_atribuicao, m.anuncio_id
            LIMIT %s""",
@@ -319,6 +365,11 @@ def _ads_rows(db, start, end, summary, limit, *, by_click):
 def _ads_row(row) -> AdsRow:
     spend, revenue = row["investimento_comprovado"], row["receita"]
     orders, buyers = row["pedidos"], row["compradores"]
+    if row["parciais"] != 0 and orders == 0:
+        orders = buyers = revenue = None
+    media_pending = row["dias_parciais"] != 0
+    if media_pending and spend == 0:
+        spend = None
     if buyers is not None and (orders is None or not 0 <= buyers <= orders or bool(orders) != bool(buyers)):
         raise SourceUnavailable
     comparable = row["moeda"] == "BRL" and spend is not None
@@ -340,7 +391,7 @@ def _ads_row(row) -> AdsRow:
         cpa_centavos=cost(orders), cac_centavos=cost(buyers),
         roas=(revenue / spend).quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
         if comparable and spend and revenue is not None else None,
-        cobertura_parcial=(row["parciais"] != 0 or orders is None or revenue is None
+        cobertura_parcial=(media_pending or row["parciais"] != 0 or orders is None or revenue is None
                            or buyers is None or spend is None),
     )
 
@@ -379,14 +430,16 @@ def read_ads(
 ) -> AdsReport:
     with published_snapshot(dsn, expected) as (db, revision):
         db.execute("SET LOCAL statement_timeout = '22s'")
-        by_click = _can_execute(db, "farma.ds_atribuicao_periodo_v2(date,date,boolean)")
+        by_click = _shared_attribution(db)
         totals, limited = _ads_rows(db, start, end, True, 50, by_click=by_click)
         if limited:
             raise SourceUnavailable
         ads, ads_limited = _ads_rows(db, start, end, False, 100, by_click=by_click) if totals else ([], False)
         historical_cac = _attach_historical_cac(db, start, end, totals) if totals else False
     state = "com_veiculacao" if totals else "cobertura_incompleta"
-    if not totals and aggregates and source_receipts.confirmed_no_media(aggregates, revision["revisao"], start, end):
+    if not totals and aggregates and source_receipts.confirmed_no_media(
+        aggregates, revision["revisao"], revision["versao"], start, end
+    ):
         state = "sem_veiculacao"
     feed = source_receipts.period_result(aggregates, revision["revisao"], start, end) if aggregates and totals else None
     if feed and feed["versao"] == revision["versao"]:
@@ -426,17 +479,17 @@ def read_ad_orders(
     expected: UUID | None = None,
 ) -> AdOrdersReport:
     with published_snapshot(dsn, expected) as (db, revision):
-        if not _can_execute(db, "farma.ds_metricas_pedidos_anuncios_v2(date,date,text,text)"):
+        if not _shared_attribution(db):
             return AdOrdersReport(
                 revisao=revision["revisao"], versao=revision["versao"], inicio=start, fim=end,
                 fonte_disponivel=False, encontrado=False, cobertura="sem_evidencia", limitado=False, pedidos=[],
             )
         rows = db.execute(
             """SELECT anuncio, campanha, presente, completa, clique, conversa, emissao, vinculo, receita
-               FROM farma.ds_metricas_pedidos_anuncios_v2(%s,%s,%s,%s)""",
+               FROM farma.ds_metricas_pedidos_anuncios_v3(%s,%s,%s,%s)""",
             (start, end, kind, identifier),
         ).fetchall()
-    limited = len(rows) > 100
+    limited = sum(row["emissao"] is not None for row in rows) > 100
     if not any(row["presente"] for row in rows):
         coverage = "sem_evidencia"
     elif limited or any(not row["completa"] for row in rows):

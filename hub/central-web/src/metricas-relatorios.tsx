@@ -122,13 +122,14 @@ function Barras({ titulo, itens, valor }: {
 export function Produtos({ relatorio }: { relatorio: RelatorioProdutos }) {
   const [busca, setBusca] = useState("");
   const termo = busca.trim().toLocaleLowerCase("pt-BR");
+  const incompleto = !relatorio.ranking.length;
   const encontrados = relatorio.ranking.filter(({ nome, codigo }) =>
     !termo || nome.toLocaleLowerCase("pt-BR").includes(termo) || (codigo ?? "").toLowerCase().includes(termo));
   return <>
     <Cards titulo="Indicadores de produtos" dados={[
-      { titulo: "Receita de produtos", valor: dinheiro(relatorio.receita_centavos) },
-      { titulo: "Unidades vendidas", valor: numeros.format(Number(relatorio.unidades)) },
-      { titulo: "Produtos com código", valor: numeros.format(relatorio.produtos_com_codigo) },
+      { titulo: "Receita de produtos", valor: incompleto ? "Em análise" : dinheiro(relatorio.receita_centavos) },
+      { titulo: "Unidades vendidas", valor: incompleto ? "Em análise" : numeros.format(Number(relatorio.unidades)) },
+      { titulo: "Produtos com código", valor: incompleto ? "Em análise" : numeros.format(relatorio.produtos_com_codigo) },
     ]} />
     {relatorio.itens_incompletos > 0 && <p className="metricas-empty" role="status">
       Dados parciais. {numeros.format(relatorio.itens_incompletos)} itens sem quantidade ou receita válida.
@@ -141,7 +142,7 @@ export function Produtos({ relatorio }: { relatorio: RelatorioProdutos }) {
       valor={(v) => numeros.format(v)} />
     <Tabela titulo="Ranking por unidades · até 50 produtos" colunas={["Produto", "Código", "Unidades", "Receita"]}
       linhas={encontrados.map((row) => [row.nome, row.codigo ?? "Sem código", numeros.format(Number(row.unidades)), dinheiro(row.receita_centavos)])}
-      vazio={termo ? "Nenhum produto corresponde à busca no ranking." : relatorio.itens_incompletos ? "Nenhum item com quantidade e receita completas." : "Sem itens vendidos no período."}>
+      vazio={termo ? "Nenhum produto corresponde à busca no ranking." : relatorio.itens_incompletos ? "Nenhum item com quantidade e receita completas." : "Não há itens confirmados na leitura disponível."}>
       <label className="metricas-search"><Search size={16} aria-hidden="true" /> Buscar no ranking
         <input value={busca} onChange={(event) => setBusca(event.target.value)} type="search" />
       </label>
@@ -223,7 +224,7 @@ const vinculos = {
 const dataBr = (data: string) => data.split("-").reverse().join("/");
 const colunasPedidos = ["Campanha", "Identificação do anúncio", "Data do clique", "Data da conversa", "Emissão do pedido", "Vínculo", "Receita"];
 
-export function PedidosAnuncios({ periodo }: { periodo: Periodo }) {
+export function PedidosAnuncios({ periodo, revisao }: { periodo: Periodo; revisao?: string }) {
   const [tipo, setTipo] = useState("campanha");
   const [codigo, setCodigo] = useState("");
   const [selecionado, setSelecionado] = useState<{ tipo: string; identificador: string }>();
@@ -234,12 +235,15 @@ export function PedidosAnuncios({ periodo }: { periodo: Periodo }) {
     const timer = window.setTimeout(() => stop.abort(), 58000);
     let active = true;
     const query = new URLSearchParams({ ...periodo, ...selecionado });
+    if (revisao) query.set("revisao", revisao);
     fetch("/api/central/v1/metricas/pedidos-anuncios?" + query, {
       cache: "no-store", credentials: "same-origin", redirect: "error", signal: stop.signal,
     }).then(async (response) => {
+      if (response.status === 409) throw new Error("Os dados foram atualizados. Volte a Anúncios e confira os novos totais.");
       if (!response.ok) throw new Error("Não foi possível consultar os pedidos vinculados na VPS.");
       const report: RelatorioPedidos = await response.json();
       conferirPublicacao(report, periodo);
+      if (revisao && revisao !== report.revisao) throw new Error("Volte a Anúncios para atualizar os totais antes de comparar.");
       if (typeof report.fonte_disponivel !== "boolean" || !Array.isArray(report.pedidos) || report.pedidos.length > 100 ||
           report.pedidos.some((row) => !Object.hasOwn(vinculos, row.vinculo) ||
             !/^\d{4}-\d{2}-\d{2}$/.test(row.clique) || row.clique < periodo.inicio || row.clique > periodo.fim ||
@@ -253,7 +257,7 @@ export function PedidosAnuncios({ periodo }: { periodo: Periodo }) {
         error instanceof Error && !(error instanceof TypeError) ? error.message : "Falha ao acessar a VPS." });
     }).finally(() => window.clearTimeout(timer));
     return () => { active = false; window.clearTimeout(timer); stop.abort(); };
-  }, [periodo, selecionado]);
+  }, [periodo, selecionado, revisao]);
   const atual = resultado?.periodo === periodo ? resultado : undefined;
   const relatorio = atual?.relatorio;
   const vazio = !relatorio?.fonte_disponivel ? "Atribuição por clique ainda indisponível." :
