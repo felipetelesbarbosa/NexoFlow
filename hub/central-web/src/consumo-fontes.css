@@ -10,6 +10,29 @@
 .api-source-summary p { margin: 10px 0 0; color: var(--muted); font-size: .87rem; }
 .api-source-summary details { margin-top: 8px; }
 .api-source-summary summary { color: var(--blue); }
-.stat.stat-link { color: inherit; text-decoration: none; border-color: var(--control-line); }
-.stat.stat-link:hover, .stat.stat-link:focus-visible { background: var(--active); }
-.stat-link .stat-label { text-decoration: underline; text-underline-offset: .15em; }
+.stat.stat-link {
+  position: relative;
+  padding-block: 15px 42px;
+  color: inherit;
+  text-decoration: none;
+  overflow: hidden;
+}
+.stat-link .stat-label { text-decoration: none; }
+.stat-link .stat-footer {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 33px;
+  padding: 6px 24px;
+  background: color-mix(in srgb, var(--teal) 8%, transparent);
+  color: var(--teal);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.stat-link:is(:hover, :focus-visible) .stat-footer {
+  background: color-mix(in srgb, var(--teal) 15%, transparent);
+}
+.stat-link:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }

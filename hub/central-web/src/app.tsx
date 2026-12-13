@@ -694,7 +694,13 @@ function Stat({
         <strong>{digits.format(value)}</strong>
       </div>
     </>;
-  return href ? <a className="stat stat-link" href={href}>{content}</a> : <div className="stat">{content}</div>;
+  if (!href) return <div className="stat">{content}</div>;
+  return (
+    <a className="stat stat-link" href={href}>
+      {content}
+      <span className="stat-footer">Ver pendências <ArrowRight size={16} aria-hidden="true" /></span>
+    </a>
+  );
 }
 function Heading({ title, link }: { title: string; link?: Page }) {
   return (
