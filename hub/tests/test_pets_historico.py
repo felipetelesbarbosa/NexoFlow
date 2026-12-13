@@ -25,7 +25,9 @@ def test_retem_recibo_se_a_fonte_falha_na_conferencia_final(historico, monkeypat
     connect = MagicMock()
     connect.return_value.__enter__.return_value = db
     monkeypatch.setattr(historico.psycopg, "connect", connect)
-    db.execute.return_value.fetchone.side_effect = [(True,), (None,), (0,)]
+    db.info.backend_pid = 17
+    db.closed = False
+    db.execute.return_value.fetchone.side_effect = [(17,), (True,), (None,), (0,)]
     db.execute.return_value.fetchall.return_value = []
     checar_ancora = MagicMock(side_effect=[("", 0), historico.OrigemIndisponivel(500)])
     monkeypatch.setattr(historico, "ancora", checar_ancora)
@@ -35,7 +37,8 @@ def test_retem_recibo_se_a_fonte_falha_na_conferencia_final(historico, monkeypat
     assert recibo["total_api"] == 0
     assert not recibo["cobertura_completa"]
     assert recibo["ancora_final"] == "origem_indisponivel"
-    sql, args = db.execute.call_args.args
+    assert "pg_advisory_unlock" in db.execute.call_args.args[0]
+    sql, args = db.execute.call_args_list[-2].args
     assert "INSERT INTO recibos" in sql
     assert args[1].obj == recibo
 
@@ -206,7 +209,8 @@ def test_insercao_durante_http_exige_nova_leitura(banco, historico, monkeypatch)
 
     def concorrente(*_):
         with banco.transaction():
-            assert banco.execute(
+            # Só uma escrita fora do protocolo consegue alterar o recorte.
+            assert not banco.execute(
                 "SELECT pg_try_advisory_xact_lock(hashtext(current_database()),hashtext('pet-pedidos'))"
             ).fetchone()[0]
             historico.guardar(banco, [pedido(1)], janela, set(), {})
@@ -271,3 +275,31 @@ def test_recibos_legados_sobrepostos_ficam_preservados(banco, historico, monkeyp
         ).fetchone()[0]
         == 4
     )
+
+
+def test_historico_recusa_escritor_e_usa_sessao_ociosa_no_http(
+    banco, historico, pet, monkeypatch
+):
+    from psycopg.pq import TransactionStatus
+
+    def conferir(*_):
+        assert pet.connections[-1].info.transaction_status == TransactionStatus.IDLE
+        assert not banco.execute(
+            "SELECT pg_try_advisory_xact_lock(hashtext(current_database()),hashtext('pet-pedidos'))"
+        ).fetchone()[0]
+        return "", 0
+
+    ancora = MagicMock(side_effect=conferir)
+    monkeypatch.setattr(historico, "ancora", ancora)
+    with banco.transaction():
+        banco.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(current_database()),hashtext('pet-pedidos'))"
+        )
+        with pytest.raises(RuntimeError, match="historico_em_execucao"):
+            rodada(historico)
+    ancora.assert_not_called()
+    assert rodada(historico)["cobertura_completa"]
+    assert ancora.call_count == 2
+    assert banco.execute(
+        "SELECT pg_try_advisory_xact_lock(hashtext(current_database()),hashtext('pet-pedidos'))"
+    ).fetchone()[0]

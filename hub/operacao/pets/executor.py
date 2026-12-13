@@ -2,6 +2,7 @@
 import hmac
 import json
 import os
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -63,44 +64,90 @@ def org(sess):
         raise ValueError("organização divergente")
 
 
-def conferir_fila_legada(controle, legado):
-    if legado is None:
-        return
+def conferir_fila_legada(controle, legado, geracao_progresso):
     erro = HTTPException(503, "Controle PET divergente da fila legada")
-    if not isinstance(legado, dict) or any(
-        legado.get(k) != controle.get(k) for k in ("id", "geracao", "tentativas")
+
+    def mesmo_instante(a, b):
+        try:
+            anterior = datetime.fromisoformat(a)
+            atual = datetime.fromisoformat(b)
+            return (
+                anterior.tzinfo is not None
+                and atual.tzinfo is not None
+                and anterior == atual
+            )
+        except (TypeError, ValueError, OverflowError):
+            return False
+
+    if "migracao_repasses" in controle and not isinstance(
+        controle.get("fila_embutida"), bool
     ):
         raise erro
+    if controle.get("fila_embutida", legado is not None) is not (legado is not None):
+        raise erro
+    if controle.get("geracao_no_progresso") and geracao_progresso != controle.get(
+        "geracao"
+    ):
+        raise erro
+    if legado is None:
+        return
+    if (
+        not isinstance(legado, dict)
+        or type(legado.get("tentativas")) is not int
+        or any(legado.get(k) != controle.get(k) for k in ("id", "tentativas"))
+        or not mesmo_instante(
+            legado.get("primeira_observacao"), controle.get("primeira_observacao")
+        )
+    ):
+        raise erro
+    if controle.get("geracao_embutida", True):
+        if legado.get("geracao") != controle.get("geracao"):
+            raise erro
+    elif "geracao" in legado:
+        raise erro
+    if "geracao_embutida" in controle:
+        origem = controle.get("origem_noturno")
+        consumido = controle.get("noturno_consumido")
+        repasse = controle.get("repasse", {})
+        if (
+            not isinstance(repasse, dict)
+            or legado.get("noturno") != origem
+            or legado.get("noturno_consumido") != consumido
+            or repasse.get("execucao") != (origem if origem != consumido else None)
+            or not mesmo_instante(legado.get("reler_em"), controle.get("reler_em"))
+        ):
+            raise erro
     for campo, prazo in (("repasse", "instante"), ("espera", "retomar_em")):
         anterior, atual = legado.get(campo), controle.get(campo)
+        if campo == "repasse" and controle.get("fila_instalada"):
+            # A fila instalada representa a prioridade somente pelo par de execuções.
+            if anterior is not None:
+                raise erro
+            continue
         if anterior is None and atual is None:
             continue
         if not isinstance(anterior, dict) or not isinstance(atual, dict):
             raise erro
         if any(anterior.get(k) != v for k, v in atual.items() if k != prazo):
             raise erro
-        try:
-            if datetime.fromisoformat(anterior[prazo]) != datetime.fromisoformat(
-                atual[prazo]
-            ):
-                raise erro
-        except (ValueError, KeyError, TypeError):
-            raise erro from None
+        if not mesmo_instante(anterior.get(prazo), atual.get(prazo)):
+            raise erro
 
 
 def corte_pedidos(db, hoje, noturno, recebidos=()):
     obrigatorios = [hoje - timedelta(days=1), hoje] if noturno else [hoje]
     # A prioridade de uma janela fora das duas vagas também pode mudar o corte.
     fila = {}
-    for dia, atualizado, controle, versao, fechado, legado in db.execute(
-        """SELECT dia,atualizado,controle_pet,xmin::text,fechado,progresso->'_nf_fila'
+    for dia, atualizado, controle, versao, fechado, legado, geracao in db.execute(
+        """SELECT dia,atualizado,controle_pet,xmin::text,fechado,
+                  progresso->'_nf_fila',progresso->'geracao'
            FROM janelas WHERE NOT fechado OR dia=ANY(%s) ORDER BY atualizado,dia""",
         (obrigatorios,),
     ):
         if controle is not None and not isinstance(controle, dict):
             raise HTTPException(503, "Controle PET incompatível")
         if not fechado:
-            conferir_fila_legada(controle or {}, legado)
+            conferir_fila_legada(controle or {}, legado, geracao)
         fila[dia] = (atualizado, controle or {}, versao, fechado)
 
     def prioridade(dia):
@@ -318,16 +365,17 @@ def conferir_sessao(db):
         raise HTTPException(503, "A coleta PET requer conexão direta ao PostgreSQL")
 
 
-def executar_pedidos(db, rotina, execucao):
-    # Conexão direta dedicada à requisição. O histórico usa a mesma chave.
+@contextmanager
+def trava_pedidos(db, ocupado):
+    # A conexão direta é exclusiva da rodada até a liberação da trava.
     conferir_sessao(db)
     if not db.execute(
         "SELECT pg_try_advisory_lock(hashtext(current_database()),hashtext('pet-pedidos'))"
     ).fetchone()[0]:
-        raise HTTPException(409, "Rotina em execução")
+        raise ocupado
 
     try:
-        return coletar_pedidos(db, rotina, execucao)
+        yield
     finally:
         # Aguarde a liberação antes de responder. A conexão também é fechada
         # pelo chamador, inclusive se houver perda de comunicação com o banco.
@@ -335,6 +383,11 @@ def executar_pedidos(db, rotina, execucao):
             db.execute(
                 "SELECT pg_advisory_unlock(hashtext(current_database()),hashtext('pet-pedidos'))"
             )
+
+
+def executar_pedidos(db, rotina, execucao):
+    with trava_pedidos(db, HTTPException(409, "Rotina em execução")):
+        return coletar_pedidos(db, rotina, execucao)
 
 
 def iniciar_controle(instante, rotina, execucao):
@@ -362,15 +415,30 @@ def preparar_retomada(anterior, controle):
 
 
 def atualizar_fila_legada(progresso, anterior, controle):
+    controle["fila_embutida"] = False
+    controle.pop("fila_instalada", None)
     if controle["conferido_ate_o_corte"]:
+        controle.pop("geracao_no_progresso", None)
         return None
     legado = dict((anterior or {}).get("_nf_fila", {}))
     if progresso is None:
         if not legado and not controle.get("repasse") and not controle.get("espera"):
+            controle.pop("geracao_no_progresso", None)
             return None
         # Sem âncora confirmada, forçar nova amostra mesmo na volta de versão.
         progresso = dict(total=None, primeiro=None, lidos={}, fila=[])
+    controle["fila_embutida"] = True
+    if controle.get("geracao_no_progresso"):
+        progresso["geracao"] = controle["geracao"]
+    if "geracao_embutida" in controle:
+        controle["geracao_embutida"] = True
+        if "origem_noturno" in controle:
+            legado["noturno"] = controle["origem_noturno"]
+        if "espera" in controle:
+            controle["reler_em"] = controle["espera"]["retomar_em"]
     for chave in (
+        "noturno_consumido",
+        "reler_em",
         "id",
         "geracao",
         "tentativas",
@@ -407,7 +475,26 @@ def coletar_pedidos(db, rotina, execucao):
 
     dias, fila, anteriores, versoes = corte
     controles = {}
-    for dia, (_, controle, _, fechado) in fila.items():
+    novas = set()
+    for dia, (atualizado, controle, _, fechado) in fila.items():
+        if controle.get("sem_identidade") is True:
+            if (
+                fechado
+                or set(controle)
+                != {
+                    "sem_identidade",
+                    "migracao_repasses",
+                    "fila_embutida",
+                    "atualizado_legado",
+                }
+                or controle["fila_embutida"]
+                or atualizado.astimezone(ZONE).isoformat()
+                != controle["atualizado_legado"]
+            ):
+                raise HTTPException(503, "Cadastro de janela PET divergente")
+            novas.add(dia)
+            controles[dia] = controle
+            continue
         if not fechado and (
             not controle.get("id")
             or not controle.get("geracao")
@@ -424,13 +511,20 @@ def coletar_pedidos(db, rotina, execucao):
     # precisa aguardar. O agendador fornece um novo ID, sem espera local.
     prazo = max(
         (
-            datetime.fromisoformat(c["espera"]["retomar_em"])
+            datetime.fromisoformat(limite)
             for c in controles.values()
-            if c.get("espera")
+            for limite in (c.get("reler_em"), c.get("espera", {}).get("retomar_em"))
+            if limite
         ),
         default=agora,
     )
     bloqueado = prazo > agora
+    motivo_espera = "http_429"
+    if bloqueado and not any(c.get("espera") for c in controles.values()):
+        motivo_espera = "reler_em"
+    if not bloqueado:
+        for dia in novas:
+            controles[dia] = iniciar_controle(agora, rotina, execucao)
     with sessao() as sess:
         for ordem, dia in enumerate(dias):
             if bloqueado:
@@ -471,6 +565,8 @@ def coletar_pedidos(db, rotina, execucao):
                 if repasse and not noturno:
                     # Receber consome a prioridade uma vez, mesmo em caso de falha.
                     recebidas.append(controle["id"])
+                    if "geracao_embutida" in controle:
+                        controle["noturno_consumido"] = repasse["execucao"]
             progressos[dia] = atualizar_fila_legada(
                 progresso, anteriores.get(dia), controle
             )
@@ -489,7 +585,7 @@ def coletar_pedidos(db, rotina, execucao):
             progressos[dia] = None
     adiadas = {
         str(dia): dict(
-            id=c.get("id"), motivo="http_429" if dia in dias else "limite_janelas"
+            id=c.get("id"), motivo=motivo_espera if dia in dias else "limite_janelas"
         )
         for dia, c in controles.items()
         if str(dia) not in resumos
@@ -509,6 +605,14 @@ def coletar_pedidos(db, rotina, execucao):
                    WHERE pedidos.registro IS DISTINCT FROM excluded.registro""",
                 (oid, dia, Jsonb(registro)),
             )
+        # Inscrição de datas sem identidade anterior. A inscrição não é tentativa
+        # e não altera o horário usado para ordenar a fila.
+        if resumos:
+            for dia in sorted(novas.difference(progressos)):
+                db.execute(
+                    "UPDATE janelas SET controle_pet=%s WHERE dia=%s",
+                    (Jsonb(controles[dia]), dia),
+                )
         for dia in sorted(progressos):
             progresso = progressos[dia]
             db.execute(

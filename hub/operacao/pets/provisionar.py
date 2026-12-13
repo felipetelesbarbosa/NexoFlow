@@ -12,7 +12,12 @@ SQL_PRONTIDAO_JANELAS = """DO $$ BEGIN
       AND attname='controle_pet' AND atttypid='jsonb'::regtype AND NOT attisdropped AND NOT attnotnull)
     OR EXISTS (SELECT FROM janelas WHERE NOT fechado AND (
         COALESCE(controle_pet->>'id','')='' OR COALESCE(controle_pet->>'geracao','')=''
-        OR jsonb_typeof(controle_pet->'tentativas') IS DISTINCT FROM 'number')) THEN
+        OR jsonb_typeof(controle_pet->'tentativas') IS DISTINCT FROM 'number')
+        AND NOT COALESCE((progresso IS NULL OR
+            (NOT progresso ? '_nf_fila' AND progresso->'fila' = '[]'::jsonb))
+            AND controle_pet @> '{"sem_identidade":true,"fila_embutida":false}'
+            AND controle_pet->>'migracao_repasses' ~ '^[a-f0-9]{64}$'
+            AND (controle_pet->>'atualizado_legado')::timestamptz = atualizado, false)) THEN
     RAISE EXCEPTION 'Migração dos repasses PET pendente';
  END IF;
 END $$;"""

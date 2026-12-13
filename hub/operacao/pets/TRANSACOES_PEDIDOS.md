@@ -6,7 +6,7 @@ Esta candidata do [PR 53](https://github.com/felipetelesbarbosa/NexoFlow/pull/53
 
 ## Contrato de execução
 
-O executor abre uma conexão PostgreSQL direta e exclusiva por requisição. A trava de sessão `pet-pedidos` usa a mesma chave do histórico. O Incremental e o Noturno continuam mutuamente exclusivos. O gravador de páginas históricas pode esperar pela trava durante a leitura. O executor libera a trava antes de responder e fecha a conexão mesmo em caso de erro.
+O executor abre uma conexão PostgreSQL direta e exclusiva por requisição. A trava de sessão `pet-pedidos` usa a mesma chave do histórico. O Incremental, o Noturno e o Histórico desta revisão tentam obter a mesma trava antes de consultar a origem. Uma tentativa concorrente termina sem GET. A trava de sessão permanece durante a leitura, com a conexão ociosa entre transações curtas. A rotina libera a trava antes de responder e fecha a conexão mesmo em caso de erro. Ainda é preciso comprovar essa disciplina nos escritores instalados, inclusive no cadastro.
 
 1. Uma transação curta consulta o recibo pela rotina e pelo ID da execução. Se o recibo já existir, a rotina devolve o mesmo resultado sem repetir a leitura. Caso contrário, registra em memória as datas, o progresso das janelas e as versões dos pedidos no recorte.
 2. A consulta à API ocorre com a conexão em estado `IDLE`. Os registros normalizados aguardam em memória. Se o total ou o primeiro pedido mudar na conferência final, a rotina descarta os registros coletados naquela janela e sinaliza resultado parcial.
@@ -40,7 +40,7 @@ O HTTP 200 identifica o transporte quando houve resposta. A decodificação ou a
 Apenas criar a coluna deixa as prioridades antigas sem representação. O provisionamento verifica a prontidão antes de iniciar serviços. O executor também devolve HTTP 503 antes dos GETs de uma nova coleta se faltar a coluna ou uma janela aberta estiver sem controle. O recibo de execução anterior continua disponível pela rotina e pelo ID originais. A rota de saúde verifica apenas o processo.
 
 1. Suspender os acionamentos e os escritores da cópia. Registrar o par imagem e fonte montada, a versão do esquema, os recibos e a fotografia das janelas antes da alteração. O administrador prepara a coluna abaixo na cópia. O provisionador completo configura os dois ambientes e as redes.
-2. Confrontar os IDs e as datas com os recibos privados do Noturno. Para cada janela aberta sem controle, identificar o repasse ainda pendente ou declarar explicitamente a ausência de repasse. Comparar a geração, a tentativa acumulada, a primeira observação e a fila ordenada com a evidência da mesma janela. Um recibo de recebimento anterior, sozinho, não comprova a baixa. Não deduzir o ID de repasse da data ou da idade.
+2. Confrontar os IDs e as datas com os recibos privados do Noturno e do Incremental. Para cada janela aberta sem controle, identificar o repasse ainda pendente ou declarar explicitamente a ausência de repasse. Comparar a geração, a tentativa acumulada, a primeira observação e a fila ordenada com a evidência da mesma janela. Um recibo de recebimento anterior, sozinho, não comprova a baixa. Não deduzir o ID de repasse da data ou da idade.
 3. Usar o arquivo de conexão privado da cópia com banco `nexoflow_datastudio_homologacao` e esquema `pet_coleta` em primeiro lugar no caminho de busca. A suíte usa o banco descartável `nexoflow_hub_hml` e esquemas temporários `pet_test_*`. O utilitário recusa o banco de produção.
 4. Conferir o mapa e os totais antes de aplicar. A mesma revisão deve ser aprovada na aplicação. Repetir a conferência e exigir `aplicada=true` com os mesmos totais e SHA-256. Reconciliar as filas e recibos antes de habilitar o serviço.
 
@@ -48,7 +48,7 @@ Apenas criar a coluna deixa as prioridades antigas sem representação. O provis
 ALTER TABLE pet_coleta.janelas ADD COLUMN IF NOT EXISTS controle_pet jsonb;
 ```
 
-Exemplo com dados fictícios para dois repasses e três posições. O par de cada entrada em `fila` contém limite e página. Conservar o mapa e o arquivo de conexão fora do Git.
+Exemplo com dados fictícios para dois repasses e três posições **antes do primeiro recebimento**. O par de cada entrada em `fila` contém limite e página. Conservar o mapa e o arquivo de conexão fora do Git.
 
 ```json
 {
@@ -70,12 +70,17 @@ Exemplo com dados fictícios para dois repasses e três posições. O par de cad
 }
 ```
 
-O Work encontrou oito janelas abertas, sete com `progresso._nf_fila`. O anexo identifica a chave. Os tipos e nomes internos da VPS ainda precisam ser confrontados com o executor instalado. A migração aceita dois caminhos de prova na cópia de teste.
+A análise de 13/12 encontrou oito janelas abertas e sete com `progresso._nf_fila`. Nenhuma das sete continha `geracao`. A coluna `controle_pet` também estava ausente. **A aplicação na cópia observada permanece bloqueada.** A geração do mapa, uma data, o ID da janela e o horário de atualização não constituem prova da geração. Exigir o valor já registrado na fila, no próprio progresso ou em recibo vinculado ao ID. O teste positivo usa uma prova adicional sintética em `progresso.geracao`. A inspeção da instalação não demonstrou que essa prova esteja disponível.
 
-- **Fila embutida.** Na representação sintética testada, `_nf_fila` é objeto com `id`, `geracao`, `tentativas` e `primeira_observacao`. Quando há prioridade, exige `repasse` com `execucao`, `ordem` e `instante`. Se houver `espera`, exige `segmento`, `dia`, `geracao`, `limite`, `pagina` e `retomar_em`. O mapa precisa concordar com o controle e as posições pendentes. O ID e o prazo da fila são preservados mesmo sem um recibo de origem no formato da candidata. Uma janela declarada sem repasse conserva a chave já existente. Somente uma janela sem repasse e sem controle legado recebe chave local.
-- **Recibo da candidata.** O campo `noturno` do mapa aponta para a execução de origem. Conferir `segmento`, `ambiente`, `rotina`, `execucao`, `leitura`, `dias[data].id`, `dias[data].fechado` e a lista ordenada `encaminhadas_ao_incremental`. O mapa fornece os dados de tentativa, geração e primeira observação quando ausentes do recibo. A conferência desses campos exige a evidência histórica do Work.
+### Provas por janela
 
-Se o formato real divergir, manter a ativação bloqueada e validar um adaptador de leitura com os fontes do alvo. Preservar os recibos originais. Comparar os IDs privados, a prioridade e a espera, incluindo as filas sem repasse, antes da liberação. O exemplo acima ilustra quatro dias e pode ser ampliado para cobrir todas as janelas abertas sem controle.
+- A aplicação grava somente `controle_pet`. A assinatura inclui o mapa, destino, progresso e atualização originais, controles previstos e recibos do Noturno e do Incremental. A conferência exige segmento PET, homologação, rotina, execução, horário com fuso e `dias`. A ordem temporal é a de `leitura`. Empate na mesma janela, geração conflitante, identidade ambígua, recebimento órfão, consumo repetido ou baixa incompatível bloqueiam a operação.
+- Na candidata, o ID diário vincula a janela às listas `encaminhadas_ao_incremental` e `recebidas_do_noturno`. Em uma fila embutida, conferir também primeira observação, tentativas e, se presentes, `repasse` e `espera`. A ordem relativa das prioridades da mesma execução precisa coincidir com o envio. O índice na lista filtrada pode diferir da posição absoluta entre os dias. Sem controle embutido, uma prioridade exige também evidência de tentativas e primeira observação.
+- Para a estrutura observada, o tradutor lê os elementos de `fila.encaminhadas` e `fila.recebidas_do_noturno` por `dia`, `id`, `noturno`, `origem` e `primeira_observacao`. Não exige um ID diário nesse formato. Só aceita `noturno_consumido` quando coincide com o Noturno cujo recebimento está comprovado no Incremental. Uma nova prioridade exige outro envio posterior comprovado. Validar essa semântica no código montado antes de usar o adaptador. Omitir os IDs já consumidos de `repasses` e listar os respectivos dias ainda abertos em `sem_repasse`. Recebimento parcial não autoriza baixa.
+- Exigir `reler_em` com fuso no formato instalado. Por precaução, a candidata aguarda até o maior prazo das janelas antes de consultar a fonte diária. O recibo identifica o adiamento legado como `reler_em` quando não há indicação de 429. Nenhuma página interrompida é deduzida do prazo. Confirmar o alcance do prazo no serviço instalado.
+- Validar em cada progresso a âncora, o total e a cobertura pelas posições lidas e pelos pares de limite e página. Sobreposição, lacuna ou outro formato impedem a migração. Uma janela sem identidade ou repasse anterior só admite o marcador `sem_identidade` se não tiver progresso ou se todas as posições estiverem lidas sem metadados de controle. A primeira rodada elegível inscreve a janela no executor e gera identificadores novos. A inscrição em si não consome tentativa ou prioridade e preserva o horário das datas adiadas.
+
+A conferência deve parar se os recibos ou o código instalado não permitirem comprovar a sequência inteira. Não preencher provas ausentes por edição de recibos. O mapa ilustrado cobre quatro dias e deve ser adaptado ao inventário exato da cópia.
 
 ```bash
 python hub/operacao/pets/migrar_repasses.py --dsn-arquivo "$DSN_ARQUIVO" --mapa "$MAPA" --conferir
@@ -93,7 +98,7 @@ Antes da primeira coleta, com a cópia parada, a reversão abaixo aceita apenas 
 python hub/operacao/pets/migrar_repasses.py --dsn-arquivo "$DSN_ARQUIVO" --mapa "$MAPA" --reverter "$SHA256"
 ```
 
-Na retomada de uma janela parcial o executor atualiza também `progresso._nf_fila` na mesma transação do controle e do recibo. O repasse consumido sai das duas representações. Se a origem renovar a espera, ambas guardam o mesmo prazo e página. Campos auxiliares da fila permanecem privados. Se o leitor anterior alterar ID, geração, tentativa, repasse ou prazo em uma única representação, o executor bloqueia a leitura. A janela conferida descarta o checkpoint de páginas.
+Na retomada de uma janela parcial o executor atualiza também `progresso._nf_fila` na mesma transação do controle e do recibo. O repasse consumido sai das duas representações. Se a origem renovar a espera, ambas guardam o mesmo prazo e página. Campos auxiliares da fila permanecem privados. A conferência registra se existia fila embutida. Se ela desaparecer, ou se o leitor anterior alterar ID, geração, primeira observação, tentativa, repasse ou prazo em uma única representação, o executor bloqueia a leitura antes do GET. Instantes com fusos diferentes são aceitos quando equivalentes. A janela conferida descarta o checkpoint de páginas.
 
 Após avanço de qualquer janela do mapa, conservar a coluna e o estado mais recente. O comando rejeita o mapa antigo para evitar rearmar um repasse consumido. Interromper acionamentos e reconciliar IDs, prazos, gerações e saldos antes de restaurar um par de código e imagem comprovadamente compatível com o mesmo serviço. Manter a agenda suspensa se a versão anterior ignorar uma espera ou um repasse. Conferir saúde e reapresentar um ID já processado para demonstrar a reutilização do recibo.
 
@@ -110,6 +115,16 @@ O script de referência conserva os recibos antigos. Para o mesmo intervalo, tot
 
 Uma página subdividida mantém o registro de divisão e as posições já conferidas. Uma falha na âncora final mantém os recibos da leitura. Falha de transporte e resposta ilegível têm motivos distintos e não recebem um código HTTP fictício. O limite 429 preserva a hora de retomada no banco deste leitor histórico. Uma regra compartilhada entre serviços depende do escopo real do limite da origem.
 
-O controle de versões compara os pedidos do intervalo antes da página e na gravação. O bloqueio transacional de escrita só ocorre sem chamada externa em curso. Conflito de titular ou alteração concorrente desfaz a página inteira. O histórico protege a identidade e confere a presença das chaves no recorte antes de declarar cobertura. Essa prova não garante que uma API sem versão tenha fornecido uma fotografia atômica, nem substitui o recibo do publicador.
+O controle de versões compara os pedidos do intervalo antes da página e na gravação. A trava de sessão é compartilhada com o executor diário. A transação de escrita só começa após a chamada externa. Conflito de titular ou alteração concorrente desfaz a página inteira. O histórico protege a identidade e confere a presença das chaves no recorte antes de declarar cobertura. Essa prova não garante que uma API sem versão tenha fornecido uma fotografia atômica, nem substitui o recibo do publicador.
 
 Em HML, reproduzir 18 registros, página 1 com 16, página 2 repetindo a última posição e omitindo a seguinte. Manter âncora e total. Corrigir a origem e exigir 18 distintos na nova geração. Conferir também divisão em três posições com falha na segunda, retomada só da segunda, titular em conflito, espera após reinício e mudança durante a consulta. O roteiro Docker inclui os casos em `test_pets_historico.py`. Para reverter, conservar as novas linhas em `recibos` e impedir a retomada por leitores antigos que ignorem uma geração invalidada ou uma espera em vigor.
+
+### Critério de retorno do Histórico
+
+A base do PR 50 reutilizou página da geração invalidada e fez chamadas durante um prazo vigente no ensaio independente. Ela está descartada para esse retorno. Com os acionamentos suspensos, testar os fontes montados e a imagem anterior do mesmo ambiente, em cópia, com os recibos da versão atual. Antes de liberar o par, exigir estes resultados.
+
+1. Após invalidar uma geração e recuperar 18 de 18 pedidos, o leitor de retorno deve usar apenas a geração válida. Com ambas as páginas já confirmadas nessa geração, deve fazer apenas os controles inicial e final. Conferir a preservação dos recibos inválidos sem reutilização.
+2. Durante uma espera vigente em `historico-espera`, reiniciar o processo e exigir zero GET. Verificar que uma execução concorrente do executor ou do cadastro também impede nova coleta pela trava `pet-pedidos`.
+3. Exigir sessão ociosa durante HTTP, liberação da trava no encerramento e ausência de escrita sobre pedido alterado durante a consulta. Os testes em `hub/tests/test_pets_historico.py` verificam essas propriedades para a candidata. O serviço contínuo montado, o cadastro e o par anterior precisam repetir o ensaio isoladamente.
+
+O script antigo pode ser chamado diretamente sem conhecer as novas regras. O repositório não contém o acionador contínuo instalado. Manter esse acionador suspenso até haver evidência do teste do par de retorno.

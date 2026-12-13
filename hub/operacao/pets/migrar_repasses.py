@@ -4,8 +4,8 @@ import argparse
 import json
 from datetime import datetime
 from hashlib import sha256
+from itertools import pairwise
 from pathlib import Path
-from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -32,44 +32,364 @@ def instante(valor):
     return dt.astimezone(ZONE).isoformat()
 
 
-def fila_embutida(progresso, dia):
-    if not progresso or "_nf_fila" not in progresso:
-        return None
-    fila = progresso["_nf_fila"]
+def texto(valor):
+    return isinstance(valor, str) and bool(valor.strip())
+
+
+def validar_posicoes(progresso):
+    if progresso is None:
+        return
+    fila, lidos, total = progresso["fila"], progresso["lidos"], progresso["total"]
+    exigir(isinstance(fila, list) and isinstance(lidos, dict), "Progresso inválido")
+    if total is None:
+        exigir(not fila and not lidos and progresso["primeiro"] is None, "Sem âncora")
+        return
     exigir(
-        isinstance(fila, dict)
-        and all(
-            isinstance(fila.get(k), str) and fila[k].strip() for k in ("id", "geracao")
+        type(total) is int
+        and total >= 0
+        and (texto(progresso["primeiro"]) if total else progresso["primeiro"] == "")
+        and all(texto(oid) for oid in lidos.values())
+        and len(set(lidos.values())) == len(lidos),
+        "Âncora ou posições lidas incompatíveis",
+    )
+    # O leitor indexa lidos a partir de zero e páginas a partir de um.
+    intervalos = []
+    for chave in lidos:
+        pos = int(chave)
+        exigir(str(pos) == chave and pos >= 0, "Posição lida inválida")
+        intervalos.append((pos, pos + 1))
+    for par in fila:
+        exigir(
+            isinstance(par, list)
+            and len(par) == 2
+            and all(type(n) is int and n > 0 for n in par),
+            "Par de limite e página não comprovado",
         )
-        and type(fila.get("tentativas")) is int
-        and fila["tentativas"] >= 0
-        and fila.get("segmento", "PET") == "PET"
-        and fila.get("dia", dia) == dia
-        and fila.get("ambiente", "homologacao") == "homologacao",
+        limite, pagina = par
+        intervalos.append(((pagina - 1) * limite, min(total, pagina * limite)))
+    cursor = 0
+    for inicio, fim in sorted(intervalos):
+        exigir(cursor == inicio < fim, "Lacuna ou sobreposição na fila")
+        cursor = fim
+    exigir(cursor == total, "Fila incompleta")
+
+
+def repasse_embutido(r):
+    exigir(
+        isinstance(r, dict)
+        and texto(r.get("execucao"))
+        and type(r.get("ordem")) is int
+        and r["ordem"] >= 0,
+        "Origem do repasse incompatível",
+    )
+    return dict(
+        execucao=r["execucao"], ordem=r["ordem"], instante=instante(r["instante"])
+    )
+
+
+def eventos_do_recibo(rotina, execucao, recibo):
+    """Normaliza só as provas de fila, sem copiar campos auxiliares para o controle."""
+    dias = recibo["dias"]
+    exigir(
+        isinstance(dias, dict)
+        and texto(execucao)
+        and recibo["segmento"] == "PET"
+        and recibo["ambiente"] == "homologacao"
+        and recibo["rotina"] == rotina
+        and recibo["execucao"] == execucao,
+        "Identidade do recibo divergente",
+    )
+    leitura = instante(recibo["leitura"])
+    noturno = rotina == "noturno"
+    instalado = "fila" in recibo
+    fonte = recibo["fila"] if instalado else recibo
+    envio = "encaminhadas" if instalado else "encaminhadas_ao_incremental"
+    retorno = "recebidas_do_noturno"
+    exigir(
+        isinstance(fonte, dict)
+        and (
+            not instalado
+            or not {"encaminhadas_ao_incremental", retorno}.intersection(recibo)
+        )
+        and not fonte.get(retorno if noturno else envio),
+        "Formatos de recibo conflitantes",
+    )
+    lista = fonte.get(envio if noturno else retorno)
+    exigir(isinstance(lista, list), "Recibo sem identificação dos repasses")
+    marcadas = {}
+    ids = set()
+    for ordem, item in enumerate(lista):
+        if instalado:
+            exigir(
+                isinstance(item, dict)
+                and texto(item.get("noturno"))
+                and texto(item.get("id"))
+                and "origem" in item
+                and texto(item.get("primeira_observacao")),
+                "Elemento da fila incompatível",
+            )
+            dia, oid = item["dia"], item["id"]
+            exigir(dia in dias, "Repasse sem janela diária")
+        else:
+            oid = item
+            candidatas = [d for d, j in dias.items() if j.get("id") == oid]
+            exigir(texto(oid) and len(candidatas) == 1, "ID sem janela inequívoca")
+            dia, item = candidatas[0], {}
+        exigir(oid not in ids and dia not in marcadas, "Repasse ambíguo")
+        ids.add(oid)
+        marcadas[dia] = (ordem, item)
+
+    for dia, janela in dias.items():
+        ordem, item = marcadas.get(dia, (None, {}))
+        for chave in (
+            "id",
+            "geracao",
+            "tentativas",
+            "origem",
+            "noturno",
+            "fechado",
+            "conferido_ate_o_corte",
+        ):
+            if chave in item and chave in janela:
+                exigir(item[chave] == janela[chave], "Divergência entre fila e dia")
+        if "primeira_observacao" in item and "primeira_observacao" in janela:
+            exigir(
+                instante(item["primeira_observacao"])
+                == instante(janela["primeira_observacao"]),
+                "Primeira observação divergente",
+            )
+        dados = {**janela, **item}
+        origem = dados.get("noturno", dados.get("origem_noturno"))
+        if "repasse" in dados:
+            repasse = repasse_embutido(dados["repasse"])
+            exigir(
+                noturno and ordem is not None and origem in (None, repasse["execucao"]),
+                "Repasse diário divergente",
+            )
+            origem = repasse["execucao"]
+        yield (
+            dia,
+            dict(
+                leitura=leitura,
+                rotina=rotina,
+                execucao=execucao,
+                ordem=ordem,
+                origem=origem,
+                dados=dados,
+            ),
+        )
+
+
+def ler_recibos(db, dias):
+    historico = {dia: [] for dia in dias}
+    # A revisão inclui também os adiamentos e as tentativas sem repasse.
+    fontes = db.execute("""SELECT rotina,execucao,resultado FROM recibos
+        WHERE rotina IN ('noturno','incremental') ORDER BY rotina,execucao""").fetchall()
+    por_id = {}
+    for rotina, execucao, recibo in fontes:
+        exigir(isinstance(recibo.get("dias"), dict), "Recibo sem dias")
+        for dia, evento in eventos_do_recibo(rotina, execucao, recibo):
+            oid = evento["dados"].get("id")
+            if oid is not None:
+                exigir(
+                    texto(oid) and por_id.setdefault(oid, dia) == dia,
+                    "ID em outra data",
+                )
+            if dia in historico:
+                historico[dia].append(evento)
+    return fontes, historico
+
+
+def reconstruir(eventos, controle, fila):
+    """Uma tentativa Incremental consome a prioridade mesmo sem baixa."""
+    pendente = consumido = anterior = None
+    tentativas = -1
+    for evento in sorted(eventos, key=lambda e: e["leitura"]):
+        dados = evento["dados"]
+        leitura = evento["leitura"]
+        if leitura < controle["primeira_observacao"]:
+            exigir(dados.get("id") != controle["id"], "Histórico anterior à janela")
+            continue
+        exigir(leitura != anterior, "Execuções simultâneas sem ordem comprovada")
+        anterior = leitura
+        exigir(
+            dados.get("id", controle["id"]) == controle["id"]
+            and dados.get("geracao", controle["geracao"]) == controle["geracao"]
+            and dados.get("fechado") is False
+            and not dados.get("conferido_ate_o_corte"),
+            "Janela, baixa ou geração divergente",
+        )
+        if "primeira_observacao" in dados:
+            exigir(
+                instante(dados["primeira_observacao"])
+                == controle["primeira_observacao"],
+                "Primeira observação divergente",
+            )
+        if "tentativas" in dados:
+            n = dados["tentativas"]
+            exigir(
+                type(n) is int and tentativas < n <= controle["tentativas"],
+                "Tentativas divergentes",
+            )
+            tentativas = n
+        if "noturno" in dados:
+            exigir(
+                dados.get("origem") == fila.get("origem"), "Origem da fila divergente"
+            )
+        ordem, origem = evento["ordem"], evento["origem"]
+        if evento["rotina"] == "incremental":
+            exigir(
+                (ordem is not None) == (pendente is not None),
+                "Recebimento sem envio ou consumo sem recibo",
+            )
+            if pendente:
+                exigir(
+                    origem in (None, pendente["execucao"]),
+                    "Recebimento de outra origem",
+                )
+                consumido = pendente["execucao"]
+                pendente = None
+        elif ordem is not None:
+            if pendente:
+                exigir(origem == pendente["execucao"], "Novo envio antes do consumo")
+                continue
+            exigir(origem in (None, evento["execucao"]), "Envio de outra origem")
+            pendente = dict(execucao=evento["execucao"], instante=leitura, ordem=ordem)
+            if "repasse" in dados:
+                pendente["detalhe"] = repasse_embutido(dados["repasse"])
+    return pendente, consumido
+
+
+def traduzir(dia, progresso, atualizado, entrada, eventos):
+    validar_posicoes(progresso)
+    progresso = progresso or {}
+    fila = progresso.get("_nf_fila", {})
+    embutida = "_nf_fila" in progresso
+    exigir(
+        isinstance(fila, dict) and (not embutida or fila), "Controle legado inválido"
+    )
+    controle = dict(atualizado_legado=atualizado, fila_embutida=embutida)
+    if entrada is not None:
+        exigir(
+            set(entrada)
+            == {"id", "geracao", "noturno", "primeira_observacao", "tentativas", "fila"}
+            and texto(entrada["noturno"])
+            and entrada["fila"]
+            and entrada["fila"] == progresso["fila"]
+            and all(type(n) is int for par in entrada["fila"] for n in par),
+            "Mapa ou posições divergentes",
+        )
+    if not embutida and entrada is None:
+        # A identidade nasce somente no executor, ao inscrever uma janela nova.
+        exigir(
+            (
+                not progresso
+                or (
+                    set(progresso) == {"total", "primeiro", "lidos", "fila"}
+                    and not progresso["fila"]
+                )
+            )
+            and not any(
+                e["ordem"] is not None or not e["dados"].get("conferido_ate_o_corte")
+                for e in eventos
+            ),
+            "Janela sem controle nem identidade comprovada",
+        )
+        return dict(controle, sem_identidade=True), None
+
+    base = fila if embutida else entrada
+    exigir(
+        texto(base.get("id"))
+        and type(base.get("tentativas")) is int
+        and base["tentativas"] >= int(entrada is not None)
+        and base.get("segmento", "PET") == "PET"
+        and base.get("dia", dia) == dia
+        and base.get("ambiente", "homologacao") == "homologacao",
         "Controle legado incompatível",
     )
-    # Campos auxiliares permanecem em progresso. Nunca copiar o objeto
-    # privado inteiro para o controle que participa do recibo.
-    controle = {
-        "id": fila["id"],
-        "geracao": fila["geracao"],
-        "tentativas": fila["tentativas"],
-        "primeira_observacao": instante(fila["primeira_observacao"]),
-        "origem": "legado",
-    }
-    if "repasse" in fila:
-        r = fila["repasse"]
+    primeira = instante(base["primeira_observacao"])
+    exigir(primeira <= atualizado, "Cronologia divergente")
+    # Uma geração declarada apenas no mapa não constitui prova.
+    provas = [fila, progresso] + [
+        e["dados"] for e in eventos if e["dados"].get("id") == base["id"]
+    ]
+    geracoes = [p["geracao"] for p in provas if "geracao" in p]
+    exigir(
+        geracoes and all(texto(g) and g == geracoes[0] for g in geracoes),
+        "Geração ausente ou divergente",
+    )
+    if not embutida:
         exigir(
-            isinstance(r, dict)
-            and isinstance(r.get("execucao"), str)
-            and r["execucao"].strip()
-            and type(r.get("ordem")) is int
-            and r["ordem"] >= 0
-            and fila.get("origem_noturno", r["execucao"]) == r["execucao"],
-            "Origem do repasse incompatível",
+            any(
+                p.get("id") == base["id"]
+                and p.get("tentativas") == base["tentativas"]
+                and "primeira_observacao" in p
+                and instante(p["primeira_observacao"]) == primeira
+                for p in provas
+            ),
+            "Tentativas e primeira observação sem prova",
         )
-        controle["repasse"] = dict(
-            execucao=r["execucao"], ordem=r["ordem"], instante=instante(r["instante"])
+    if "geracao" in progresso:
+        controle["geracao_no_progresso"] = True
+    controle.update(
+        id=base["id"],
+        geracao=geracoes[0],
+        tentativas=base["tentativas"],
+        primeira_observacao=primeira,
+        origem="legado",
+    )
+    pendente, consumido = reconstruir(eventos, controle, fila)
+    exigir((pendente is not None) == (entrada is not None), "Prioridade divergente")
+
+    instalado = bool({"noturno", "noturno_consumido", "reler_em"}.intersection(fila))
+    if instalado:
+        exigir(
+            not {"repasse", "espera"}.intersection(fila) and "reler_em" in fila,
+            "Formatos de controle conflitantes",
+        )
+        controle["reler_em"] = instante(fila["reler_em"])
+        controle["fila_instalada"] = True
+        controle["geracao_embutida"] = "geracao" in fila
+        exigir(
+            fila.get("noturno") == (pendente["execucao"] if pendente else consumido)
+            and fila.get("noturno_consumido") == consumido,
+            "Origem ou consumo instalado divergente",
+        )
+        if consumido:
+            controle["noturno_consumido"] = consumido
+    elif embutida:
+        exigir(
+            "geracao" in fila and ("repasse" in fila) == (pendente is not None),
+            "Fila embutida divergente",
+        )
+    if consumido:
+        controle["origem_noturno"] = consumido
+    ordem = None
+    if pendente:
+        origem = pendente["execucao"]
+        exigir(
+            all(controle[k] == entrada[k] for k in ("id", "geracao", "tentativas"))
+            and type(entrada["tentativas"]) is int
+            and primeira == instante(entrada["primeira_observacao"])
+            and entrada["noturno"] == origem
+            and fila.get("origem_noturno", origem) == origem,
+            "Mapa divergente da fila",
+        )
+        ordem = pendente["ordem"]
+        detalhe = pendente.pop("detalhe", None)
+        prioridade = (
+            repasse_embutido(fila["repasse"])
+            if "repasse" in fila
+            else detalhe or pendente
+        )
+        exigir(
+            prioridade["execucao"] == origem
+            and primeira <= prioridade["instante"] <= pendente["instante"]
+            and (detalhe is None or detalhe == prioridade),
+            "Cronologia ou repasse divergente",
+        )
+        controle.update(
+            origem=f"noturno:{origem}", origem_noturno=origem, repasse=prioridade
         )
     if "espera" in fila:
         e = fila["espera"]
@@ -77,7 +397,7 @@ def fila_embutida(progresso, dia):
             isinstance(e, dict)
             and e.get("segmento") == "PET"
             and e.get("dia") == dia
-            and e.get("geracao") == fila["geracao"]
+            and e.get("geracao") == controle["geracao"]
             and all(type(e.get(k)) is int and e[k] > 0 for k in ("limite", "pagina"))
             and (
                 [e["limite"], e["pagina"]] == [1, 1]
@@ -88,12 +408,12 @@ def fila_embutida(progresso, dia):
         controle["espera"] = dict(
             segmento="PET",
             dia=dia,
-            geracao=fila["geracao"],
+            geracao=controle["geracao"],
             limite=e["limite"],
             pagina=e["pagina"],
             retomar_em=instante(e["retomar_em"]),
         )
-    return controle
+    return controle, ordem
 
 
 def controles_legados(db, mapa):
@@ -118,167 +438,34 @@ def controles_legados(db, mapa):
     }
     legadas = {dia for dia, (_, _, c) in abertas.items() if c is None}
     exigir(legadas <= dias <= abertas.keys(), "Mapa incompleto ou janela encerrada")
-    usados = {c["id"] for d, (_, _, c) in abertas.items() if d not in dias}
-    embutidas = {dia: fila_embutida(abertas[dia][0], dia) for dia in dias}
-    fontes = {}
-    for execucao, resultado in db.execute(
-        """SELECT execucao,resultado FROM recibos WHERE rotina='noturno'
-           AND (resultado->'dias' ?| %s OR jsonb_typeof(resultado->'dias') IS DISTINCT FROM 'object')""",
-        (sorted(dias),),
-    ):
-        exigir(
-            isinstance(resultado.get("dias"), dict), "Recibo do Noturno incompatível"
-        )
-        relacionados = dias.intersection(resultado["dias"])
-        if "encaminhadas_ao_incremental" not in resultado:
-            exigir(
-                all(
-                    resultado["dias"][d].get("conferido_ate_o_corte") is True
-                    or embutidas[d] is not None
-                    for d in relacionados
-                ),
-                "Recibo parcial sem identificação dos repasses",
-            )
-            continue
-        enviados = resultado["encaminhadas_ao_incremental"]
-        exigir(
-            isinstance(enviados, list) and len(set(enviados)) == len(enviados),
-            "Repasse ambíguo",
-        )
-        ids = [j.get("id") for j in resultado["dias"].values()]
-        exigir(
-            all(isinstance(i, str) and i and ids.count(i) == 1 for i in enviados),
-            "ID sem janela inequívoca",
-        )
-        for dia in relacionados:
-            janela = resultado["dias"][dia]
-            if janela.get("id") in enviados:
-                exigir(
-                    dia in repasses and repasses[dia]["id"] == janela["id"],
-                    "Repasse sem mapeamento",
-                )
-        fontes[execucao] = resultado
-
-    previstos = {}
+    usados = {
+        c["id"] for d, (_, _, c) in abertas.items() if d not in dias and "id" in c
+    }
+    fontes, historico = ler_recibos(db, dias)
+    previstos, ordens = {}, {}
     posicoes = 0
     for dia in sorted(dias):
         progresso, atualizado, _ = abertas[dia]
-        legado = embutidas[dia]
-        controle: dict[str, object] = {"atualizado_legado": atualizado}
-        if legado is not None:
-            exigir(("repasse" in legado) == (dia in repasses), "Prioridade divergente")
-            controle.update(legado)
-        elif dia not in repasses:
-            # Só a janela declarada sem repasse e sem ID legado recebe uma chave local.
-            chave = f"PET/homologacao/{dia}/{atualizado}"
-            controle.update(
-                id=uuid5(NAMESPACE_URL, chave).hex,
-                geracao=uuid5(NAMESPACE_URL, chave + "/geracao").hex,
-                origem="legado",
-                primeira_observacao=None,
-                tentativas=0,
+        controle, ordem = traduzir(
+            dia, progresso, atualizado, repasses.get(dia), historico[dia]
+        )
+        if "id" in controle:
+            exigir(controle["id"] not in usados, "ID de janela em conflito")
+            usados.add(controle["id"])
+        if ordem is not None:
+            repasse = controle["repasse"]
+            ordens.setdefault(repasse["execucao"], []).append(
+                (ordem, repasse["ordem"], repasse["instante"])
             )
-        if dia in repasses:
-            entrada = repasses[dia]
-            exigir(
-                set(entrada)
-                == {
-                    "id",
-                    "geracao",
-                    "noturno",
-                    "primeira_observacao",
-                    "tentativas",
-                    "fila",
-                },
-                "Campos de repasse incompatíveis",
-            )
-            exigir(
-                all(
-                    isinstance(entrada[k], str) and entrada[k].strip()
-                    for k in ("id", "geracao", "noturno")
-                )
-                and type(entrada["tentativas"]) is int
-                and entrada["tentativas"] > 0,
-                "Identidade ou tentativas inválidas",
-            )
-            oid, origem = entrada["id"], entrada["noturno"]
-            prioridade = None
-            if legado is not None:
-                prioridade = legado["repasse"]
-                exigir(
-                    prioridade["execucao"] == origem
-                    and all(
-                        legado[k] == entrada[k] for k in ("id", "geracao", "tentativas")
-                    )
-                    and legado["primeira_observacao"]
-                    == instante(entrada["primeira_observacao"]),
-                    "Mapa divergente da fila embutida",
-                )
-            recibo = fontes.get(origem)
-            janela = {}
-            if recibo is not None:
-                janela = recibo["dias"][dia]
-                exigir(
-                    recibo["segmento"] == "PET"
-                    and recibo["ambiente"] == "homologacao"
-                    and recibo["rotina"] == "noturno"
-                    and recibo["execucao"] == origem
-                    and janela["id"] == oid
-                    and janela["fechado"] is False
-                    and not janela.get("conferido_ate_o_corte")
-                    and oid in recibo["encaminhadas_ao_incremental"],
-                    "Origem não comprovada",
-                )
-                if prioridade is None:
-                    prioridade = dict(
-                        execucao=origem,
-                        instante=instante(recibo["leitura"]),
-                        ordem=recibo["encaminhadas_ao_incremental"].index(oid),
-                    )
-            if prioridade is None:
-                raise ValueError("Faltam metadados de repasse na janela ou recibo")
-            fila = entrada["fila"]
-            exigir(
-                isinstance(fila, list)
-                and fila
-                and fila == progresso["fila"]
-                and all(
-                    isinstance(p, list)
-                    and len(p) == 2
-                    and all(type(n) is int and n > 0 for n in p)
-                    for p in fila
-                )
-                and len(set(map(tuple, fila))) == len(fila),
-                "Posições pendentes divergentes",
-            )
-            posicoes += len(fila)
-            primeira = instante(entrada["primeira_observacao"])
-            leitura = prioridade["instante"]
-            exigir(
-                primeira <= leitura and primeira <= atualizado, "Cronologia divergente"
-            )
-            exigir(
-                (
-                    "primeira_observacao" not in janela
-                    or instante(janela["primeira_observacao"]) == primeira
-                )
-                and janela.get("tentativas", 0) <= entrada["tentativas"]
-                and janela.get("geracao", entrada["geracao"]) == entrada["geracao"]
-                and progresso.get("geracao", entrada["geracao"]) == entrada["geracao"],
-                "Histórico da janela divergente",
-            )
-            controle.update(
-                id=oid,
-                geracao=entrada["geracao"],
-                tentativas=entrada["tentativas"],
-                origem=f"noturno:{origem}",
-                origem_noturno=origem,
-                primeira_observacao=primeira,
-                repasse=prioridade,
-            )
-        exigir(controle["id"] not in usados, "ID de janela em conflito")
-        usados.add(controle["id"])
+            posicoes += len(progresso["fila"])
         previstos[dia] = controle
+    for grupo in ordens.values():
+        # A data ocupa posição absoluta na rodada e relativa na lista filtrada.
+        grupo.sort()
+        exigir(
+            all(a[1] < b[1] and a[2] == b[2] for a, b in pairwise(grupo)),
+            "Ordem relativa do repasse divergente",
+        )
     return abertas, previstos, fontes, posicoes
 
 
@@ -373,7 +560,15 @@ def main(argv=None):
             resultado = migrar(db, mapa, aplicar=args.aplicar, reverter=args.reverter)
         print(json.dumps(resultado))
         return 0
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, psycopg.Error):
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        OverflowError,
+        psycopg.Error,
+    ):
         print(
             "Migração PET bloqueada. Confira destino, esquema, trava, mapa, recibos e revisão."
         )

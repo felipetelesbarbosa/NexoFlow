@@ -11,7 +11,16 @@ from math import ceil
 from uuid import uuid4
 
 import psycopg
-from executor import AMBIENTE, API, ZONE, fonte, prazo_429, segredo, sessao
+from executor import (
+    AMBIENTE,
+    API,
+    ZONE,
+    fonte,
+    prazo_429,
+    segredo,
+    sessao,
+    trava_pedidos,
+)
 from psycopg.types.json import Jsonb
 from requests import RequestException
 
@@ -173,15 +182,11 @@ def conferir(inicio, fim, limite_segundos):
     ) > date.fromisoformat(fim):
         raise ValueError("usar_intervalo_fechado")
     prazo = time.monotonic() + limite_segundos
-    with sessao() as sess, psycopg.connect(segredo("dsn"), autocommit=True) as db:
-        bloqueio = "historico-pet-" + inicio + "-" + fim
-        if not escalar(
-            db.execute(
-                "SELECT pg_try_advisory_lock(hashtext(current_database()),hashtext(%s))",
-                (bloqueio,),
-            )
-        ):
-            raise RuntimeError("historico_em_execucao")
+    with (
+        sessao() as sess,
+        psycopg.connect(segredo("dsn"), autocommit=True) as db,
+        trava_pedidos(db, RuntimeError("historico_em_execucao")),
+    ):
         recibo: dict[str, object] = dict(
             execucao=str(uuid4()),
             ambiente=AMBIENTE,
@@ -296,9 +301,6 @@ def conferir(inicio, fim, limite_segundos):
                 break
             try:
                 with db.transaction():
-                    db.execute(
-                        "SELECT pg_advisory_xact_lock(hashtext(current_database()),hashtext('pet-pedidos'))"
-                    )
                     novos = guardar(db, linhas, consulta, ids, versoes)
                     if numero == 1 and novos and novos[0] != primeiro:
                         raise ConflitoDePagina("ANCORA_ALTERADA")
@@ -334,9 +336,6 @@ def conferir(inicio, fim, limite_segundos):
         # Contagem, IDs e estados da mesma fotografia. Uma base com o mesmo número
         # de pedidos pode conter IDs diferentes ou titulares ainda não comprovados.
         with db.transaction():
-            db.execute(
-                "SELECT pg_advisory_xact_lock(hashtext(current_database()),hashtext('pet-pedidos'))"
-            )
             linhas = db.execute(
                 """SELECT registro->>'state',count(*),count(*) FILTER
                 (WHERE pedido=ANY(%s) AND registro->>'owner' ~ '^[0-9]{1,30}$' AND registro->>'owner' !~ '^0+$')
