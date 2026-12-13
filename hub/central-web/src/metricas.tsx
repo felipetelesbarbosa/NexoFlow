@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Banknote, CalendarDays, Package, Printer, ShoppingBag, Truck } from "lucide-react";
 import { dataLocal } from "./resumo";
 import { paginasMetricas, previas } from "./metricas-paginas";
 import type { PaginaMetricas } from "./metricas-paginas";
-import { Anuncios, PedidosAnuncios, PreviaMetricas, Produtos, conferirPublicacao, lerAnuncios, lerProdutos } from "./metricas-relatorios";
-import type { RelatorioAnuncios, RelatorioProdutos } from "./metricas-relatorios";
+import {
+  Anuncios, PedidosAnuncios, PreviaMetricas, Produtos, conferirPublicacao, dataValida,
+  fixarPublicacao, lerAnuncios, lerProdutos, periodoValido, reiniciarLeitura,
+} from "./metricas-relatorios";
+import type { Periodo, Publicacao, Referencia, RelatorioAnuncios, RelatorioProdutos } from "./metricas-relatorios";
 import "./metricas.css";
 
 type Totais = {
@@ -14,12 +17,7 @@ type Totais = {
   faturamento_centavos: number;
 };
 type Dia = Totais & { data: string };
-type Periodo = { inicio: string; fim: string };
-type Vendas = Periodo & {
-  segmento: "FARMA";
-  fonte: "data_studio_producao";
-  revisao: string;
-  versao: number;
+type Vendas = Publicacao & {
   totais: Totais;
   dias: Dia[];
   cobertura?: { dias: { data: string; situacao: string; pedidos_pendentes?: number;
@@ -34,8 +32,10 @@ const percentual = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFra
 const dinheiro = (centavos: number) => reais.format(centavos / 100);
 const dataBr = (data: string) => data.split("-").reverse().join("/");
 const umDia = 86400000;
+const emissaoFutura = "Há pedidos com data de emissão futura em Belém. Confira a origem antes de consolidar as vendas.";
 
 function lerVendas(data: Vendas, periodo: Periodo) {
+  conferirPublicacao(data, periodo);
   const valido = (row: Totais) =>
     Number.isSafeInteger(row?.pedidos) && row.pedidos >= 0 &&
     Number.isSafeInteger(row.produtos_centavos) && row.produtos_centavos >= 0 &&
@@ -43,12 +43,8 @@ function lerVendas(data: Vendas, periodo: Periodo) {
     (row.pedidos > 0 || row.faturamento_centavos === 0) &&
     Number.isSafeInteger(row.faturamento_centavos) &&
     row.produtos_centavos + row.frete_centavos === row.faturamento_centavos;
-  if (data?.segmento !== "FARMA" || data.fonte !== "data_studio_producao" ||
-      data.inicio !== periodo.inicio || data.fim !== periodo.fim ||
-      typeof data.revisao !== "string" || !/^[\da-f-]{36}$/i.test(data.revisao) ||
-      !Number.isSafeInteger(data.versao) || data.versao < 1 ||
-      !valido(data.totais) || !Array.isArray(data.dias) || data.dias.length > 366 ||
-      data.dias.some((dia, i) => !valido(dia) || !/^\d{4}-\d{2}-\d{2}$/.test(dia.data) ||
+  if (!valido(data.totais) || !Array.isArray(data.dias) || data.dias.length > 366 ||
+      data.dias.some((dia, i) => !valido(dia) || !dataValida(dia.data) ||
         dia.data < data.inicio || dia.data > data.fim || (i > 0 && data.dias[i - 1].data >= dia.data))) {
     throw new Error("A fonte devolveu uma resposta incompatível.");
   }
@@ -58,18 +54,20 @@ function lerVendas(data: Vendas, periodo: Periodo) {
   }
   const leituras = data.cobertura?.dias ?? [];
   if (!Array.isArray(leituras) || leituras.length > 366 ||
-      new Set(leituras.map(d => d.data)).size !== leituras.length ||
-      leituras.some(d => d.data < data.inicio || d.data > data.fim ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(d.data) || !Number.isFinite(Date.parse(d.data)) ||
-        !new Date(d.data).toISOString().startsWith(d.data))) {
+      leituras.some(d => !d || !dataValida(d.data) || d.data < data.inicio || d.data > data.fim ||
+        typeof d.situacao !== "string" ||
+        [d.pedidos_pendentes, d.vinculos_pendentes].some(n => n != null && (!Number.isSafeInteger(n) || n < 0))) ||
+      new Set(leituras.map(d => d.data)).size !== leituras.length) {
     throw new Error("Não foi possível conferir a cobertura dos dias.");
   }
   const hoje = dataLocal(new Date());
+  if (data.dias.some(d => d.pedidos > 0 && d.data > hoje)) throw new Error(emissaoFutura);
   const completos = new Set(leituras.filter(d => d.situacao === "completo" && d.data < hoje &&
     !d.pedidos_pendentes && !d.vinculos_pendentes && !d.quantidade_desconhecida).map(d => d.data));
   // Zeros antigos sem uma conferência diária não se tornam pontos no gráfico.
   const dias = data.dias.filter(d => d.pedidos > 0 || completos.has(d.data));
-  return { ...data, dias, integral: completos.size === 1 + (Date.parse(data.fim) - Date.parse(data.inicio)) / umDia };
+  return { ...data, dias, futuro: data.fim > hoje,
+    integral: completos.size === 1 + (Date.parse(data.fim) - Date.parse(data.inicio)) / umDia };
 }
 
 function serie(report: Vendas, indicador: Indicador) {
@@ -204,31 +202,41 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
   const atual = carregado?.destino === destino &&
     carregado.dados.inicio === consulta.inicio && carregado.dados.fim === consulta.fim ? carregado : undefined;
   const vendas = atual?.destino === "vendas" ? atual.dados : undefined;
-  const referencia = carregado?.destino === "anuncios" && carregado.dados.inicio === consulta.inicio &&
-    carregado.dados.fim === consulta.fim ? carregado.dados.revisao : undefined;
+  // Esta montagem atende somente FARMA em homologação. A primeira resposta
+  // válida fixa a publicação para todas as abas do período, inclusive buscas.
+  const referencia = useMemo<Referencia>(() => ({ current: null }), [consulta.inicio, consulta.fim]);
   const [indicador, setIndicador] = useState<Indicador>("faturamento_centavos");
   const [busy, setBusy] = useState(true);
   const [falha, setFalha] = useState<{ destino: string; periodo: Periodo; texto: string }>();
   const [filtroErro, setFiltroErro] = useState("");
   useEffect(() => {
+    setCarregado(undefined);
+    setFalha(undefined);
     if (destino === null) return;
     const controller = new AbortController();
     let active = true;
     const timer = setTimeout(() => controller.abort(), 58000);
     setBusy(true);
-    setFalha(undefined);
-    setCarregado(undefined);
-    fetch("/api/central/v1/metricas/" + destino + "?" + new URLSearchParams(consulta), {
+    const query = new URLSearchParams(consulta);
+    if (referencia.current) query.set("revisao", referencia.current.revisao);
+    fetch("/api/central/v1/metricas/" + destino + "?" + query, {
       credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
     }).then(async (response) => {
+      if (!active) return;
       if (response.status === 403) throw new Error("Sua conta não tem acesso a este relatório FARMA.");
+      if (response.status === 409) reiniciarLeitura(referencia);
+      if (response.status === 503 && (await response.json().catch(() => null))?.detail === "VENDAS_COM_EMISSAO_FUTURA") {
+        throw new Error(emissaoFutura);
+      }
       if (!response.ok) throw new Error("Não foi possível consultar a fonte na VPS. Tente novamente.");
       const report = await response.json();
-      conferirPublicacao(report, consulta);
       if (!active) return;
-      if (destino === "produtos") setCarregado({ destino, dados: lerProdutos(report) });
-      else if (destino === "anuncios") setCarregado({ destino, dados: lerAnuncios(report) });
-      else setCarregado({ destino, dados: lerVendas(report, consulta) });
+      if (destino !== "vendas") conferirPublicacao(report, consulta);
+      const relatorio = destino === "produtos" ? { destino, dados: lerProdutos(report) } as const
+        : destino === "anuncios" ? { destino, dados: lerAnuncios(report) } as const
+        : { destino, dados: lerVendas(report, consulta) } as const;
+      fixarPublicacao(referencia, relatorio.dados);
+      setCarregado(relatorio);
     }).catch((reason) => {
       if (active) setFalha({ destino, periodo: consulta,
         texto: controller.signal.aborted ? "A consulta à VPS excedeu o prazo." :
@@ -243,7 +251,7 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [consulta, destino]);
+  }, [consulta, destino, referencia]);
   const erro = falha?.destino === destino && falha.periodo === consulta ? falha.texto : "";
   const previa = Object.hasOwn(previas, pagina) ? pagina as keyof typeof previas : null;
   const carregando = destino !== null && (busy || (!atual && !erro));
@@ -278,12 +286,12 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
       </header>
       {pagina !== "base" && <form className="metricas-filter" onSubmit={(event) => {
         event.preventDefault();
-        const intervalo = Date.parse(filtros.fim) - Date.parse(filtros.inicio);
-        if (!Number.isFinite(intervalo) || intervalo < 0 || intervalo >= 366 * umDia) {
+        if (!periodoValido(filtros)) {
           setFiltroErro("Escolha um período de até 366 dias, com início anterior ou igual ao fim.");
           return;
         }
         setFiltroErro("");
+        setCarregado(undefined);
         setConsulta({ ...filtros });
       }}>
         <CalendarDays size={18} aria-hidden="true" />
@@ -302,7 +310,7 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
       </div>}
       {previa && <PreviaMetricas key={previa} pagina={previa} periodo={pagina === "base" ? undefined :
         dataBr(consulta.inicio) + " a " + dataBr(consulta.fim)} />}
-      {pagina === "pedidos-dos-anuncios" && <PedidosAnuncios periodo={consulta} revisao={referencia} />}
+      {pagina === "pedidos-dos-anuncios" && <PedidosAnuncios periodo={consulta} referencia={referencia} />}
       {atual?.destino === "produtos" && <Produtos relatorio={atual.dados} />}
       {atual?.destino === "anuncios" && <Anuncios relatorio={atual.dados} />}
       {vendas && totals && kpis && (
@@ -319,7 +327,8 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
           {!vendas.integral ? (
             <p className="metricas-empty" role="status">{emAnalise
               ? "Sem cobertura de vendas confirmada no período."
-              : "Dados parciais. Estes valores incluem as vendas já identificadas no período."}</p>
+              : "Dados parciais. Estes valores incluem as vendas já identificadas no período."}
+              {vendas.futuro && " Datas futuras estão sem cobertura."}</p>
           ) : totals.pedidos === 0 && (
             <p className="metricas-empty" role="status">Sem vendas registradas na revisão para este período.</p>
           )}

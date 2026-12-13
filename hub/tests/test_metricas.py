@@ -1,7 +1,7 @@
 """Vendas FARMA depende de uma revisão READY e de valores exatos."""
 
 from contextlib import contextmanager
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import UUID
 
@@ -17,6 +17,7 @@ def source(monkeypatch):
     data = {
         "ready": {"revisao": REVISION, "versao": 14},
         "rows": [],
+        "now": datetime(2026, 12, 14, 2, 59, 59, tzinfo=UTC),
         "v2": True,
         "statements": [],
         "papel": metricas.ROLE,
@@ -51,8 +52,51 @@ def source(monkeypatch):
     def connect(*_args, **_kwargs):
         yield DB()
 
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return data["now"].astimezone(tz)
+
+    monkeypatch.setattr(metricas, "datetime", Clock)
     monkeypatch.setattr(metricas.psycopg, "connect", connect)
     return data
+
+
+def test_sales_cutoff_uses_belem_midnight_and_preserves_uncovered_days(source):
+    start, end = date(2026, 12, 13), date(2026, 12, 14)
+    source["rows"] = [
+        {
+            "data": start,
+            "pedidos": Decimal(1),
+            "faturamento_produtos": Decimal(100),
+            "faturamento_frete": Decimal(5),
+            "faturamento_total": Decimal(105),
+        },
+        {
+            "data": end,
+            "pedidos": Decimal(0),
+            "faturamento_produtos": Decimal(0),
+            "faturamento_frete": Decimal(0),
+            "faturamento_total": Decimal(0),
+        },
+    ]
+    report = metricas.read_sales("", start, end)
+    assert report.totais.faturamento_centavos == 10500
+    assert report.cobertura.dias[-1].situacao == "sem_cobertura"
+
+    tomorrow = source["rows"][1]
+    tomorrow["pedidos"] = Decimal(1)
+    # Um pedido gratuito também conta como movimento.
+    with pytest.raises(metricas.FutureSales):
+        metricas.read_sales("", start, end)
+    tomorrow["faturamento_produtos"] = tomorrow["faturamento_total"] = Decimal("123.15")
+    with pytest.raises(metricas.FutureSales):
+        metricas.read_sales("", start, end)
+    source["now"] = datetime(2026, 12, 14, 3, tzinfo=UTC)
+    assert metricas.read_sales("", start, end).totais.faturamento_centavos == 22815
+    tomorrow["data"] = "2026-02-30"
+    with pytest.raises(metricas.SourceUnavailable):
+        metricas.read_sales("", start, end)
 
 
 def test_ready_sales_and_empty_period(source):

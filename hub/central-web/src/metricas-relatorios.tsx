@@ -4,6 +4,7 @@ import { previas } from "./metricas-paginas";
 
 export type Periodo = { inicio: string; fim: string };
 export type Publicacao = Periodo & { segmento: "FARMA"; fonte: "data_studio_producao"; revisao: string; versao: number };
+export type Referencia = { current: Pick<Publicacao, "revisao" | "versao"> | null };
 export type Produto = { codigo: string | null; nome: string; unidades: string; receita_centavos: number };
 export type RelatorioProdutos = Publicacao & {
   produtos_com_codigo: number; itens_sem_codigo: number; itens_incompletos: number;
@@ -23,13 +24,33 @@ const numeros = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 3 });
 const decimal = (value: unknown): value is string =>
   typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value) && Number.isFinite(Number(value));
 
+export function dataValida(dia: string) {
+  return typeof dia === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dia) && !dia.startsWith("0000-") &&
+    Number.isFinite(Date.parse(dia)) && new Date(dia).toISOString().startsWith(dia);
+}
+
+export function periodoValido({ inicio, fim }: Periodo) {
+  return dataValida(inicio) && dataValida(fim) && inicio <= fim && Date.parse(fim) - Date.parse(inicio) < 366 * 86400000;
+}
+
 export function conferirPublicacao(data: Publicacao, periodo: Periodo) {
   if (data?.segmento !== "FARMA" || data.fonte !== "data_studio_producao" ||
-      data.inicio !== periodo.inicio || data.fim !== periodo.fim ||
+      data.inicio !== periodo.inicio || data.fim !== periodo.fim || !periodoValido(periodo) ||
       !Number.isSafeInteger(data.versao) || data.versao < 1 ||
-      typeof data.revisao !== "string" || !/^[\da-f-]{36}$/i.test(data.revisao)) {
+      typeof data.revisao !== "string" || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(data.revisao)) {
     throw new Error("A fonte devolveu uma resposta incompatível.");
   }
+}
+
+export function reiniciarLeitura(referencia: Referencia, orientacao = "Aplique o período novamente e confira os relatórios."): never {
+  referencia.current = null;
+  throw new Error("A revisão publicada mudou. " + orientacao);
+}
+
+export function fixarPublicacao(referencia: Referencia, { revisao, versao }: Publicacao) {
+  const anterior = referencia.current;
+  if (anterior && (anterior.revisao !== revisao || anterior.versao !== versao)) reiniciarLeitura(referencia);
+  referencia.current = { revisao, versao };
 }
 
 export function lerProdutos(data: RelatorioProdutos) {
@@ -226,7 +247,7 @@ const vinculos = {
 const dataBr = (data: string) => data.split("-").reverse().join("/");
 const colunasPedidos = ["Campanha", "Identificação do anúncio", "Data do clique", "Data da conversa", "Emissão do pedido", "Vínculo", "Receita"];
 
-export function PedidosAnuncios({ periodo, revisao }: { periodo: Periodo; revisao?: string }) {
+export function PedidosAnuncios({ periodo, referencia }: { periodo: Periodo; referencia: Referencia }) {
   const [tipo, setTipo] = useState("campanha");
   const [codigo, setCodigo] = useState("");
   const [selecionado, setSelecionado] = useState<{ tipo: string; identificador: string }>();
@@ -237,29 +258,31 @@ export function PedidosAnuncios({ periodo, revisao }: { periodo: Periodo; revisa
     const timer = window.setTimeout(() => stop.abort(), 58000);
     let active = true;
     const query = new URLSearchParams({ ...periodo, ...selecionado });
-    if (revisao) query.set("revisao", revisao);
+    if (referencia.current) query.set("revisao", referencia.current.revisao);
     fetch("/api/central/v1/metricas/pedidos-anuncios?" + query, {
       cache: "no-store", credentials: "same-origin", redirect: "error", signal: stop.signal,
     }).then(async (response) => {
-      if (response.status === 409) throw new Error("Os dados foram atualizados. Volte a Anúncios e confira os novos totais.");
+      if (!active) return;
+      if (response.status === 409) reiniciarLeitura(referencia, "Volte a Anúncios e confira os novos totais.");
       if (!response.ok) throw new Error("Não foi possível consultar os pedidos vinculados na VPS.");
       const report: RelatorioPedidos = await response.json();
       conferirPublicacao(report, periodo);
-      if (revisao && revisao !== report.revisao) throw new Error("Volte a Anúncios para atualizar os totais antes de comparar.");
       if (typeof report.fonte_disponivel !== "boolean" || !Array.isArray(report.pedidos) || report.pedidos.length > 100 ||
           report.pedidos.some((row) => !Object.hasOwn(vinculos, row.vinculo) ||
-            !/^\d{4}-\d{2}-\d{2}$/.test(row.clique) || row.clique < periodo.inicio || row.clique > periodo.fim ||
+            !dataValida(row.clique) || row.clique < periodo.inicio || row.clique > periodo.fim ||
             !Number.isSafeInteger(row.receita_centavos) || typeof row.anuncio !== "string" ||
-            !/^\d{4}-\d{2}-\d{2}$/.test(row.conversa) || !/^\d{4}-\d{2}-\d{2}$/.test(row.emissao))) {
+            !dataValida(row.conversa) || !dataValida(row.emissao))) {
         throw new Error("A fonte devolveu pedidos em um formato incompatível.");
       }
-      if (active) setResultado({ periodo, relatorio: report });
+      if (!active) return;
+      fixarPublicacao(referencia, report);
+      setResultado({ periodo, relatorio: report });
     }).catch((error) => {
       if (active) setResultado({ periodo, erro: stop.signal.aborted ? "A consulta excedeu o prazo." :
         error instanceof Error && !(error instanceof TypeError) ? error.message : "Falha ao acessar a VPS." });
     }).finally(() => window.clearTimeout(timer));
     return () => { active = false; window.clearTimeout(timer); stop.abort(); };
-  }, [periodo, selecionado, revisao]);
+  }, [periodo, selecionado, referencia]);
   const atual = resultado?.periodo === periodo ? resultado : undefined;
   const relatorio = atual?.relatorio;
   const vazio = !relatorio?.fonte_disponivel ? "Atribuição por clique ainda indisponível." :
@@ -296,6 +319,7 @@ export function PedidosAnuncios({ periodo, revisao }: { periodo: Periodo; revisa
           dataBr(row.emissao), vinculos[row.vinculo], dinheiro(row.receita_centavos)])}>
         {relatorio.limitado && <p className="metricas-unit">Até 100 resultados, começando pelas emissões mais recentes.</p>}
       </Tabela>
+      <p className="metricas-foot">Fonte PostgreSQL da VPS · FARMA · Revisão {relatorio.revisao}</p>
     </>}
   </>;
 }
