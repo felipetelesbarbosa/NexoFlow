@@ -137,7 +137,7 @@ class ConversationAuditTests(unittest.TestCase):
                 investimento_atribuivel="25",
                 moeda="BRL",
             )
-            for ad, count in zip("abcd", "2111", strict=True)
+            for ad, count in zip("1234", "2111", strict=True)
         ]
         self.coverage = [
             dict(
@@ -168,7 +168,7 @@ class ConversationAuditTests(unittest.TestCase):
             )
         return conversation
 
-    def run_audit(self, history=(), orders=(), raw=(), *, start=1, end=4, **kwargs):
+    def run_audit(self, history=(), orders=(), raw=(), *, start=1, end=4, clock=None, **kwargs):
         return audit_conversations(
             {"BI_Meta_Resultados": self.media},
             self.events,
@@ -181,15 +181,15 @@ class ConversationAuditTests(unittest.TestCase):
             None,
             date(2026, 11, start),
             date(2026, 11, end),
-            moment(15),
+            clock or moment(15),
             **kwargs,
         )
 
     def test_checks_each_conversation_and_deduplicates_purchases_across_channels(self):
-        self.add_conversation("a", "1", "77", moment(1))
-        self.add_conversation("b", "1", "77", moment(1, 14))
-        self.add_conversation("c", "2", "88", moment(2))
-        self.add_conversation("d", "3", None, moment(3))
+        self.add_conversation("1", "1", "77", moment(1))
+        self.add_conversation("2", "1", "77", moment(1, 14))
+        self.add_conversation("3", "2", "88", moment(2))
+        self.add_conversation("4", "3", None, moment(3))
         self.add_conversation("pet", "7", "22", moment(2))
         self.events[-1]["segment"] = "PET"
         self.events.append(self.events[0])
@@ -248,8 +248,8 @@ class ConversationAuditTests(unittest.TestCase):
         self.assertEqual(result["cac_sobre_clientes_comprovados"], "100")
 
     def test_does_not_report_no_purchase_when_coverage_or_time_is_missing(self):
-        self.add_conversation("a", "1", "77", moment(1))
-        self.add_conversation("b", "2", "88", moment(9))
+        self.add_conversation("1", "1", "77", moment(1))
+        self.add_conversation("2", "2", "88", moment(9))
         history = [historical("sem-hora", "77", "1", moment(2).date())]
         result = self.run_audit(history, end=10)
         self.assertEqual(result["situacoes"]["em_acompanhamento"], 1)
@@ -268,8 +268,8 @@ class ConversationAuditTests(unittest.TestCase):
         )
 
     def test_overlapping_conversations_share_order_but_each_is_checked(self):
-        self.add_conversation("a", "1", "77", moment(1))
-        self.add_conversation("b", "1", "77", moment(2))
+        self.add_conversation("1", "1", "77", moment(1))
+        self.add_conversation("2", "1", "77", moment(2))
         sale = historical("sale", "77", "1", moment(3).date(), "50")
         orders = [order("sale", "77", "1", moment(3))]
         result = self.run_audit([sale], orders)
@@ -278,7 +278,7 @@ class ConversationAuditTests(unittest.TestCase):
         self.assertEqual(result["receita_atribuida_comprovada"], "50")
 
     def test_period_cac_is_independent_of_first_purchase_in_the_period(self):
-        self.add_conversation("a", "1", "77", moment(2))
+        self.add_conversation("1", "1", "77", moment(2))
         history = [
             historical("previous", "77", "1", moment(1).date()),
             historical("attributed", "77", "1", moment(2).date()),
@@ -291,13 +291,13 @@ class ConversationAuditTests(unittest.TestCase):
         self.assertEqual(wide["clientes_com_primeira_compra_atribuida_comprovada"], 0)
         self.assertEqual(wide["clientes_atribuidos_no_periodo"], 1)
         self.assertEqual(wide["cac_sobre_clientes_comprovados"], "100")
-        evidence = {"a": []}
+        evidence = {"1": []}
         narrow = self.run_audit(history, orders, start=2, period_evidence=evidence)
-        self.assertEqual(len(evidence["a"]), 1)
-        self.assertEqual(evidence["a"][0]["emissao"], "2026-11-02")
-        self.assertEqual(evidence["a"][0]["compra_anterior"], "2026-11-01")
-        self.assertNotIn("cliente_id", evidence["a"][0])
-        self.assertNotIn("pedido_id", evidence["a"][0])
+        self.assertEqual(len(evidence["1"]), 1)
+        self.assertEqual(evidence["1"][0]["emissao"], "2026-11-02")
+        self.assertEqual(evidence["1"][0]["compra_anterior"], "2026-11-01")
+        self.assertNotIn("cliente_id", evidence["1"][0])
+        self.assertNotIn("pedido_id", evidence["1"][0])
         self.assertEqual(narrow["clientes_com_primeira_compra_atribuida_comprovada"], 1)
         self.assertEqual(narrow["cac_sobre_clientes_comprovados"], "100")
 
@@ -311,7 +311,7 @@ class ConversationAuditTests(unittest.TestCase):
                 with self.subTest(buyers=buyers, recurring=recurring):
                     self.events, self.contacts, self.conversations = [], [], {}
                     history, orders = [], []
-                    for i, ad in enumerate("ab"):
+                    for i, ad in enumerate("12"):
                         uid = str(i % buyers + 1)
                         owner = f"owner-{uid}"
                         self.add_conversation(ad, uid, owner, moment(2, 10 + i * 3))
@@ -324,7 +324,7 @@ class ConversationAuditTests(unittest.TestCase):
                                 historical(oid, owner, uid, moment(1).date())
                             )
                             orders.append(order(oid, owner, uid, moment(1)))
-                    evidence = {"a": [], "b": []}
+                    evidence = {"1": [], "2": []}
                     result = self.run_audit(
                         history * 2, orders * 2, period_evidence=evidence
                     )
@@ -342,7 +342,7 @@ class ConversationAuditTests(unittest.TestCase):
                         Decimal(result["roas_sobre_receita_comprovada"]),
                         Decimal("312.20") / Decimal("433.86"),
                     )
-                    packets = evidence["a"] + evidence["b"]
+                    packets = evidence["1"] + evidence["2"]
                     self.assertEqual(len(packets), 2)
                     self.assertEqual(len({p["comprador"] for p in packets}), buyers)
                     self.assertEqual({p["pedido"] for p in packets}, {"p1", "p2"})
@@ -350,11 +350,11 @@ class ConversationAuditTests(unittest.TestCase):
 
     def test_generation_is_reused_or_replaced_for_all_ads_together(self):
         original = facts()
-        for row in original["Meta_Ads_Diario"]:
-            row.update(chave=row["anuncio_id"], moeda="BRL", politica_atribuicao="A")
+        for i, row in enumerate(original["Meta_Ads_Diario"], start=1):
+            row.update(chave=str(i), anuncio_id=str(i), moeda="BRL", politica_atribuicao="A")
         evidence = {
             ad: [dict(pedido=f"p{i}", comprador="b1", receita="156.10")]
-            for i, ad in enumerate("ab", start=1)
+            for i, ad in enumerate("12", start=1)
         }
         report = dict(inicio="2026-11-01", fim="2026-11-04", status="conferida")
 
@@ -370,9 +370,11 @@ class ConversationAuditTests(unittest.TestCase):
             self.assertEqual([p["quantidade_pedidos"] for p in packets], [1, 1, 0])
             return current, packets[0]["geracao"]
 
-        snapshot, generation = publish({}, moment(15))
+        early, pending = publish({}, moment(12, 2, 59, 59))
+        snapshot, generation = publish(early, moment(12, 3))
+        self.assertNotEqual(generation, pending)
         self.assertEqual(publish(snapshot, moment(16)), (snapshot, generation))
-        evidence["b"][0]["receita"] = "120.00"
+        evidence["2"][0]["receita"] = "120.00"
         _, changed = publish(snapshot, moment(17))
         self.assertNotEqual(changed, generation)
 
@@ -380,12 +382,12 @@ class ConversationAuditTests(unittest.TestCase):
         # 23h59min58 no fuso Meta, já no dia seguinte em Belém.
         click = moment(1, 4, 59, 58)
         self.media = [dict(self.media[0], data="2026-10-31", fuso="America/Bogota")]
-        self.add_conversation("a", "1", "77", click + timedelta(seconds=4))
+        self.add_conversation("1", "1", "77", click + timedelta(seconds=4))
         self.events[0]["date"] = click.isoformat()
         at = moment(1, 5, 15)
-        history = [historical("a", "77", "1", at.date())]
-        orders = [order("a", "77", "1", at)]
-        evidence = {"a": []}
+        history = [historical("1", "77", "1", at.date())]
+        orders = [order("1", "77", "1", at)]
+        evidence = {"1": []}
         result = audit_conversations(
             {"BI_Meta_Resultados": self.media},
             self.events,
@@ -404,22 +406,37 @@ class ConversationAuditTests(unittest.TestCase):
         self.assertEqual(result["clientes_atribuidos_no_periodo"], 1)
         self.assertEqual(result["pedidos_atribuidos_fora_do_periodo"], 1)
         self.assertEqual(result["cac_sobre_clientes_comprovados"], "25")
-        self.assertEqual(evidence["a"][0]["clique"], "2026-10-31")
-        self.assertEqual(evidence["a"][0]["abertura"], "2026-11-01")
-        self.assertEqual(evidence["a"][0]["emissao"], "2026-11-01")
+        self.assertEqual(evidence["1"][0]["clique"], "2026-10-31")
+        self.assertEqual(evidence["1"][0]["abertura"], "2026-11-01")
+        self.assertEqual(evidence["1"][0]["emissao"], "2026-11-01")
         self.assertEqual(
             self.run_audit(history, orders)["conversas_weni_identificadas"], 0
         )
 
+    def test_unidentified_ad_preserves_spend_but_does_not_confirm_a_sale(self):
+        for invalid in ("", "000", "1x", "1" * 26):
+            with self.subTest(invalid=invalid):
+                self.events, self.contacts, self.conversations = [], [], {}
+                self.media = [dict(self.media[0], anuncio_id=invalid, conversas_iniciadas_meta="1")]
+                self.add_conversation(invalid, "1", "77", moment(2))
+                result = self.run_audit(
+                    [historical("p", "77", "1", moment(2).date())],
+                    [order("p", "77", "1", moment(2, 10, 30))],
+                )
+                self.assertEqual(result["status"], "dados_parciais")
+                self.assertEqual(result["investimento_brl"], "25")
+                self.assertIsNone(result["pedidos_atribuidos_no_periodo"])
+                self.assertIsNone(result["cac_sobre_clientes_comprovados"])
+
     def test_audit_includes_exact_deadline_but_not_the_opening_delay(self):
         click = moment(2)
-        self.add_conversation("a", "1", "77", click + timedelta(seconds=4))
+        self.add_conversation("1", "1", "77", click + timedelta(seconds=4))
         self.events[0]["date"] = click.isoformat()
         self.media = [dict(self.media[0], conversas_iniciadas_meta="1")]
         for seconds, count in ((0, 1), (1, 0)):
             at = click + timedelta(hours=168, seconds=seconds)
             result = self.run_audit(
-                [historical("a", "77", "1", at.date())], [order("a", "77", "1", at)]
+                [historical("1", "77", "1", at.date())], [order("1", "77", "1", at)]
             )
             self.assertEqual(result["clientes_atribuidos_no_periodo"], count)
             self.assertEqual(result["pedidos_atribuidos_no_periodo"], count)
@@ -431,11 +448,70 @@ class ConversationAuditTests(unittest.TestCase):
         self.assertIsNone(result["receita_atribuida_anuncios_com_investimento"])
         self.assertIsNone(result["cac_sobre_clientes_comprovados"])
 
+    def test_collection_uses_exact_click_even_when_last_conversation_has_no_order(self):
+        self.media = [
+            dict(self.media[0], anuncio_id="101", conversas_iniciadas_meta="2")
+        ]
+        first, last = moment(2, 10), moment(2, 13)
+        self.add_conversation("101", "1", "77", first + timedelta(seconds=4))
+        self.events[0]["date"] = first.isoformat()
+        self.add_conversation("101", "2", "88", last)
+        sale = first + timedelta(seconds=5)
+        history = [historical("p", "77", "1", sale.date())]
+        orders = [order("p", "77", "1", sale)]
+        for delta, count, status in [
+            (sale - last - timedelta(seconds=1), None, "dados_parciais"),
+            (sale - last, 1, "dados_parciais"),
+            (timedelta(hours=168, seconds=-1), 1, "dados_parciais"),
+            (timedelta(hours=168), 1, "conferida"),
+        ]:
+            with self.subTest(delta=delta):
+                cutoff = last + delta
+                self.coverage[0]["atualizado"] = cutoff.isoformat()
+                evidence = {"101": []}
+                report = self.run_audit(history, orders, clock=cutoff, period_evidence=evidence)
+                self.assertEqual(report["status"], status)
+                self.assertEqual(report["pedidos_atribuidos_no_periodo"], count)
+                if count:
+                    item = evidence["101"][0]
+                    self.assertEqual(item["clique_em"], first.isoformat())
+                    self.assertEqual(item["abertura_em"], (first + timedelta(seconds=4)).isoformat())
+                    self.assertEqual(item["emissao_em"], sale.isoformat())
+        self.assertEqual(report["ultimo_clique_em"], last.isoformat())
+
+    def test_generation_does_not_reuse_a_collection_before_the_deadline_or_in_the_future(self):
+        original = facts()
+        original["Meta_Ads_Diario"] = [
+            dict(row, anuncio_id=str(i), chave=str(i), moeda="BRL", politica_atribuicao="A")
+            for i, row in enumerate(original["Meta_Ads_Diario"], start=1)
+        ]
+        report = dict(inicio="2026-11-01", fim="2026-11-04", status="conferida",
+                      ultimo_clique_em=moment(2).isoformat())
+        old = deepcopy(original)
+        attach_period_evidence(old, {}, report, {}, moment(15))
+        for observed in (moment(9, 9, 59, 59).isoformat(), moment(17).isoformat(), "inválida"):
+            with self.subTest(observed=observed):
+                for row in old["Meta_Ads_Diario"]:
+                    payload = json.loads(row["payload_api_json"])
+                    previous = payload[PERIOD_KEY]["geracao"]
+                    payload[PERIOD_KEY]["coletado_em"] = observed
+                    row["payload_api_json"] = json.dumps(payload)
+                current = deepcopy(original)
+                attach_period_evidence(current, old, report, {}, moment(16))
+                packets = [
+                    json.loads(row["payload_api_json"])[PERIOD_KEY]
+                    for row in current["Meta_Ads_Diario"]
+                ]
+                self.assertEqual({p["coletado_em"] for p in packets}, {moment(16).isoformat()})
+                self.assertEqual(len({p["geracao"] for p in packets}), 1)
+                self.assertNotEqual(packets[0]["geracao"], previous)
+                self.assertEqual({p["ultimo_clique_em"] for p in packets}, {moment(2).isoformat()})
+
     def test_missing_history_keeps_proven_cac_partial_and_missing_zone_blocks_it(self):
-        self.add_conversation("a", "1", "77", moment(2))
+        self.add_conversation("1", "1", "77", moment(2))
         self.coverage.clear()
-        history = [historical("a", "77", "1", moment(2).date())]
-        orders = [order("a", "77", "1", moment(2, 10, 15))]
+        history = [historical("1", "77", "1", moment(2).date())]
+        orders = [order("1", "77", "1", moment(2, 10, 15))]
         partial = self.run_audit(history, orders)
         self.assertEqual(partial["status"], "dados_parciais")
         self.assertEqual(partial["cac_sobre_clientes_comprovados"], "100")
@@ -448,7 +524,7 @@ class ConversationAuditTests(unittest.TestCase):
     def test_official_directory_can_confirm_identity_without_a_prior_purchase(self):
         from farmalider_customers import CustomerDirectory
 
-        self.add_conversation("a", "1", None, moment(1))
+        self.add_conversation("1", "1", None, moment(1))
         cpf = "52998224725"
         directory = CustomerDirectory(
             [{"id": "77", "cpf": cpf, "nome": "Pessoa de teste"}]

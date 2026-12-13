@@ -261,6 +261,14 @@ def _ad_accounts(rows):
     return accounts
 
 
+def _valid_ad(value):
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"[0-9]{1,25}", value) is not None
+        and bool(value.strip("0"))
+    )
+
+
 def _click_grain(event, at, accounts):
     """O dia do clique é o mesmo na conferência, no fato diário e no leitor."""
     targets = accounts[event["ad_id"]]
@@ -542,7 +550,7 @@ def audit_conversations(
         if at > clock:
             continue
         grain = _click_grain(event, at, accounts)
-        if grain is None:
+        if grain is None or not _valid_ad(grain[1]):
             unresolved_events.add(event["event_id"])
             if event.get("contact_urn") in failed_urns:
                 lookup_failures.add(event["event_id"])
@@ -561,7 +569,7 @@ def audit_conversations(
             grain,
         )
         conversation = _conversation_at_click(touch, conversations.get(touch.urn, ()))
-        if conversation is None:
+        if conversation is None or conversation.opened < touch.at:
             if in_period:
                 unresolved_events.add(touch.event_id)
                 if touch.urn in failed_urns:
@@ -583,6 +591,7 @@ def audit_conversations(
     matched = defaultdict(list)
     customers = set()
     complete = 0
+    last_click = None
     if rooms is None:
         rooms = {
             urn: tuple(
@@ -613,6 +622,8 @@ def audit_conversations(
             reasons["ANUNCIO_OU_CONVERSA_AMBIGUOS"] += 1
             continue
         grain, uid, urn, conversation = finalists.pop()
+        # A janela mais recente pode pertencer a uma conversa sem venda.
+        last_click = max(last_click, click) if last_click is not None else click
         owner = owners.get(uid)
         if owner is None:
             states["pendente_de_conferencia"] += 1
@@ -740,6 +751,9 @@ def audit_conversations(
                 period_evidence[ad].append(
                     dict(
                         clique=click_day,
+                        clique_em=priority[1].isoformat(),
+                        abertura_em=opening.isoformat(),
+                        emissao_em=purchase.at.isoformat(),
                         pedido=order_keys[purchase.order_id],
                         comprador=buyer_keys[purchase.owner],
                         abertura=opening.astimezone(BELEM).date().isoformat(),
@@ -808,6 +822,7 @@ def audit_conversations(
     )
     audited_completely = (
         bool(media)
+        and all(_valid_ad(row["anuncio_id"]) for row in media)
         and not unresolved_events
         and not ambiguous
         and complete == sum(states.values())
@@ -817,6 +832,7 @@ def audit_conversations(
     metric_order_count = len(metric_purchases)
     return dict(
         status="conferida" if audited_completely else "dados_parciais",
+        ultimo_clique_em=last_click.isoformat() if last_click else None,
         inicio=start.isoformat(),
         fim=end.isoformat(),
         conversas_weni_identificadas=sum(states.values()),
@@ -870,6 +886,38 @@ def audit_conversations(
     )
 
 
+def _collection_matches(observed, conference, packets, latest, clock):
+    """A reentrega usa o corte antigo só se ele já cobria os mesmos fatos."""
+    if not isinstance(observed, str):
+        return False
+    try:
+        collected = datetime.fromisoformat(observed)
+    except ValueError:
+        return False
+    if collected.tzinfo is None or collected > clock or collected.isoformat() != observed:
+        return False
+    if conference.get("ultimo_clique_em"):
+        required = datetime.fromisoformat(conference["ultimo_clique_em"])
+        if conference["status"] == "conferida":
+            required += WINDOW
+        if collected < required:
+            return False
+    elif conference["status"] == "conferida":
+        # Sem clique registrado, a leitura usa o fim do dia da conta. Uma
+        # geração anterior ao fechamento não pode congelar a cobertura parcial.
+        following = date.fromisoformat(conference["fim"]) + timedelta(days=1)
+        for zone in {row["fuso"] for row in latest.values()}:
+            end = datetime.combine(following, time.min, ZoneInfo(zone)).astimezone(UTC)
+            if collected < end + WINDOW <= clock:
+                return False
+    return all(
+        collected >= datetime.fromisoformat(item["emissao_em"])
+        for packet in packets.values()
+        for item in packet["pedidos"]
+        if "emissao_em" in item
+    )
+
+
 def attach_period_evidence(tables, previous, conference, period_evidence, clock):
     """Reutiliza uma geração só quando todos os anúncios e seus vínculos coincidem."""
     latest = {}
@@ -888,18 +936,21 @@ def attach_period_evidence(tables, previous, conference, period_evidence, clock)
 
     packets = {}
     for row in latest.values():
+        identified = _valid_ad(row["anuncio_id"])
         orders = sorted(
-            period_evidence.get(row["anuncio_id"], ()),
+            period_evidence.get(row["anuncio_id"], ()) if identified else (),
             key=lambda item: item["pedido"],
         )
         packets[row["chave"]] = dict(
             criterio="clique_168h",
             inicio=conference["inicio"],
             fim=conference["fim"],
-            cobertura=conference["status"],
+            cobertura=conference["status"] if identified else "dados_parciais",
             quantidade_pedidos=len({item["pedido"] for item in orders}),
             pedidos=orders,
         )
+        if conference.get("ultimo_clique_em"):
+            packets[row["chave"]]["ultimo_clique_em"] = conference["ultimo_clique_em"]
     old = {}
     for row in previous.get("Meta_Ads_Diario", ()):
         if row["segmento"] != "FARMA" or row["classificacao"] != "FARMA":
@@ -916,8 +967,9 @@ def attach_period_evidence(tables, previous, conference, period_evidence, clock)
         prior = first.get("geracao")
         observed = first.get("coletado_em")
         if (
-            _uuid(prior)
-            and observed
+            prior
+            and _uuid(prior) == prior
+            and _collection_matches(observed, conference, packets, latest, clock)
             and all(
                 old[key] == dict(packet, geracao=prior, coletado_em=observed)
                 for key, packet in packets.items()

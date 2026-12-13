@@ -670,3 +670,100 @@ def test_period_validates_links_and_generation_before_filtering_ads(store):  # n
             "SELECT has_function_privilege(current_user,"
             "'farma.ds_atribuicao_linhas_v2(date,date)','EXECUTE') AS permitido"
         ).fetchone()["permitido"]
+
+
+def test_cac_requires_identifiable_ad_and_collection_after_facts(store):  # noqa: F811
+    """Duas vendas da mesma geração. A mídia sobrevive a falhas da atribuição."""
+    with store.connect() as conn:
+        grants(conn, "FARMA")
+    revision = begin(store)
+    facts, daily = [], []
+    day = "2026-11-02"
+    collected = "2026-11-10T00:00:00-05:00"
+    click = "2026-11-02T15:00:00+00:00"
+    # conta, segundo ID, coleta, prova dos instantes, vendas comprovadas, integral
+    cases = [
+        ("empty", "", collected, False, 1, False),
+        ("invalid", "12x", collected, False, 1, False),
+        ("zeros", "000", collected, False, 1, False),
+        ("long", "1" * 26, collected, False, 1, False),
+        ("future", "2", "2026-10-01T00:00:00Z", False, None, False),
+        ("before-click-day", "2", "2026-11-02T04:59:59Z", False, None, False),
+        ("early", "2", "2026-11-03T00:00:00Z", False, 2, False),
+        ("zone", "2", "2026-11-10T04:59:59Z", False, 2, False),
+        ("closed", "2", collected, False, 2, True),
+        ("before-sale", "2", "2026-11-02T15:00:04Z", True, None, False),
+        ("before-limit", "2", "2026-11-09T14:59:59Z", True, 2, False),
+        ("at-limit", "2", "2026-11-09T10:00:00-05:00", True, 2, True),
+        ("before-opening", "2", collected, True, None, False),
+        ("on-time", "2", collected, True, 2, True),
+        ("late", "2", collected, True, None, False),
+        ("invalid-time", "2", collected, True, None, False),
+        ("invalid-end", "2", collected, True, 2, False),
+    ]
+    for account, second, cutoff, precise, _, _ in cases:
+        for index, ad in enumerate(("001", second)):
+            base = dict(
+                chave=f"{account}-{index}", conta_id=account, anuncio_id=ad,
+                segmento="FARMA", classificacao="FARMA", data=day, moeda="BRL",
+                fuso="America/Bogota", politica_atribuicao="A",
+            )
+            facts.append(
+                row(
+                    "BI_Meta_Resultados", **base, impressoes=1, eventos_ctwa=0,
+                    investimento_original="216.93", investimento_atribuivel="216.93",
+                )
+            )
+            purchase = dict(
+                pedido=f"{account}-{index}", comprador="b1", clique=day, abertura=day,
+                emissao=day, receita="156.10", vinculo="direto",
+            )
+            packet = dict(
+                criterio="clique_168h", geracao="7aa50f90-9b7b-4b38-89fe-bc07346ec756",
+                coletado_em=cutoff, inicio=day, fim=day, cobertura="conferida",
+                quantidade_pedidos=1, pedidos=[purchase],
+            )
+            if precise:
+                packet["ultimo_clique_em"] = click
+                purchase.update(
+                    clique_em=click, abertura_em="2026-11-02T15:00:04+00:00",
+                    emissao_em="2026-11-02T15:00:05+00:00",
+                )
+                if account == "before-opening":
+                    purchase["emissao_em"] = "2026-11-02T15:00:03Z"
+                elif account in {"on-time", "late"}:
+                    purchase["emissao"] = "2026-11-09"
+                    purchase["emissao_em"] = (
+                        "2026-11-09T15:00:00Z" if account == "on-time" else "2026-11-09T15:00:01Z"
+                    )
+                elif account == "invalid-time":
+                    purchase["emissao_em"] = "2026-11-31T15:00:05Z"
+                elif account == "invalid-end":
+                    packet["fim"] = "2026-11-11"
+            payload = {
+                "nf_pedidos_periodo_v1": packet,
+                "nf_destino_v1": {"configurado": "FARMA", "eventos": {}},
+            }
+            daily.append(row("Meta_Ads_Diario", **base, payload_api_json=json.dumps(payload)))
+    batch(store, revision, "BI_Meta_Resultados", facts)
+    batch(store, revision, "Meta_Ads_Diario", daily)
+    finish(store, revision)
+    update_farma_report(store, revision, destinations=True)
+    with store.connect() as conn:
+        rows = conn.execute(
+            """SELECT conta_id, investimento_comprovado, pedidos, receita, compradores,
+                      parciais, n, completa
+               FROM farma.ds_veiculacao_meta_v4(%s,%s,true)
+               JOIN farma.ds_atribuicao_periodo_v2(%s,%s,true) USING(conta_id)
+               JOIN (SELECT conta_id, count(pedido) n, bool_and(completa) completa
+                     FROM farma.ds_atribuicao_linhas_v2(%s,%s) GROUP BY 1) d USING(conta_id)""",
+            (day, day) * 3,
+        ).fetchall()
+    totals = {r["conta_id"]: r for r in rows}
+    for account, _, _, _, count, complete in cases:
+        r = totals[account]
+        assert r["investimento_comprovado"] == Decimal("433.86"), account
+        assert r["pedidos"] == count and r["n"] == (count or 0), account
+        assert r["receita"] == (Decimal("156.10") * count if count else None), account
+        assert r["compradores"] == (1 if count else None), account
+        assert r["completa"] is complete and (r["parciais"] == 0) is complete, account
