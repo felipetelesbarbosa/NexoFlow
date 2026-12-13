@@ -835,3 +835,21 @@ def test_central_distinguishes_publication_review_reasons(store, settings, reaso
     entry = next(x for x in summary["tarefas"] if x["id"] == created["id"])
     assert reason in entry["motivos"]
     assert read_summary(settings.dsn, "PET")["tarefas"] == []
+
+
+def test_publicacao_do_hub_sem_conectores_de_planilhas():
+    from synthetic_settings import ARMAZENAMENTO_BACKEND
+
+    assert ARMAZENAMENTO_BACKEND == "postgres"
+    assert not {"GoogleSheets", "DataStudio"}.intersection(CONNECTORS)
+    root = Path(__file__).resolve().parents[1]
+    for directory in ("operacao", "nexoflow_hub", "central-web/src"):
+        for file in (root / directory).rglob("*"):
+            if file.suffix not in {".py", ".ts", ".tsx", ".sh"}:
+                continue
+            source = file.read_text(encoding="utf-8").lower()
+            for retired in (
+                "sheets.googleapis.com", "docs.google.com/spreadsheets", "script.google.com",
+                "datastudio.google.com", "lookerstudio.google.com", "gspread.service_account",
+            ):
+                assert retired not in source, file.relative_to(root)
