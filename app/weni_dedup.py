@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections import Counter, defaultdict
+from collections import defaultdict
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
@@ -382,22 +382,16 @@ def write_review(path, result, *, full, quarter, campaign_id):
         f"Pendências preservadas: {len(result['pending'])}",
         f"Nomes a numerar por pedidos diferentes: {len(result.get('renames', []))}",
         "Os pedidos reais serão vinculados ao contato correto; os valores serão preservados.",
-        "Exclusões e retomadas de exclusão adiadas pelo operador." if reservas.sha256 else "A aplicação interromperá fluxos e excluirá da Weni os contatos listados abaixo.",
+        "Exclusões e retomadas de exclusão adiadas pelo operador."
+        if reservas.sha256
+        else "Confira cada par no JSON privado de duplicados antes de autorizar interrupções de fluxos e exclusões.",
         f"Plano de duplicados SHA-256: {payload['sha256']}",
     ]
-    for pair in result["pairs"]:
-        lines += [
-            f"Excluir: {pair['duplicate_name']} | UUID {pair['duplicate_uuid']}",
-            f"Manter: {pair['canonical_name']} | UUID {pair['canonical_uuid']}",
-            f"Cliente oficial {pair['customer_id']}; pedidos comprovados: {', '.join(sorted(pair['orders'], key=int)) or 'sem pedido'}.",
-            f"Proteções a preservar: {', '.join(pair['refusals']['reasons']) or 'nenhuma recusa identificada'}.",
-        ]
-    for change in result.get("renames", []):
-        lines.append(f"Renomear: {change['contact_uuid']} → {change['name']}")
-    for reason, count in sorted(
-        Counter(p["reason"] for p in result["pending"]).items()
-    ):
-        lines.append(f"Pendente: {reason} — {count} caso(s).")
+    for index, pair in enumerate(result["pairs"], start=1):
+        lines.append(
+            f"Par {index} no JSON privado. Pedidos comprovados: {len(pair['orders'])}. "
+            f"Proteções a preservar: {len(pair['refusals']['reasons'])}."
+        )
     report = Path(path).with_suffix(".txt")
     with report.open("a", encoding="utf-8") as stream:
         stream.write("\n".join(lines) + "\n")

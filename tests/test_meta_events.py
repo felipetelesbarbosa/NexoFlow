@@ -175,7 +175,11 @@ class MetaEventsTests(unittest.TestCase):
     ):
         client = WeniClient("synthetic-token")
         self.addCleanup(client.close)
-        with patch.object(client, "_post_json", return_value={}) as post:
+        receipt = {
+            "uuid": "contact-meta",
+            "fields": {"ultimo_anuncio_url": "", "ultimo_anuncio_origem": "Meta Ads"},
+        }
+        with patch.object(client, "_post_json", return_value=receipt) as post:
             client.update_contact_fields(
                 "contact-meta",
                 {

@@ -162,6 +162,35 @@ class Fixtures(unittest.TestCase):
         self.farm.get_pedido.assert_called_once_with("123")
         self.assertEqual(result["pairs"][0]["canonical_uuid"], CAN)
 
+    def test_review_text_hides_identifiers_but_companion_supports_resume(self):
+        result = {
+            "pairs": [
+                {
+                    "duplicate_name": "private-duplicate",
+                    "duplicate_uuid": DUP,
+                    "canonical_name": "private-canonical",
+                    "canonical_uuid": CAN,
+                    "customer_id": "private-customer",
+                    "orders": {"123456789": {}},
+                    "refusals": {"reasons": ["private-reason"]},
+                }
+            ],
+            "pending": [{"reason": "private-error", "contacts": [OTHER]}],
+            "renames": [{"contact_uuid": OTHER, "name": "private-new-name"}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "review.json"
+            save_private(path, {})
+            dedup.write_review(path, result, full=True, quarter=None, campaign_id="")
+            text = path.with_suffix(".txt").read_text(encoding="utf-8")
+            payload = dedup.load_review(path, full=True, quarter=None)
+        for value in ("private-", CAN, DUP, OTHER, "123456789"):
+            self.assertNotIn(value, text)
+        self.assertIn("Exclusões propostas: 1", text)
+        self.assertIn(payload["sha256"], text)
+        for key, value in result.items():
+            self.assertEqual(payload[key], value)
+
     def test_without_orders_still_requires_cpf_and_unique_native_phone(self):
         self.duplicate["fields"].pop("pedido_id")
         self.canonical["fields"].pop("pedido_id")

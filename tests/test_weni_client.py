@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 import requests
 
 from config import WENI_CONTACTS_API_URL
-from weni_client import WeniClient
+from weni_client import WeniClient, WeniError
 
 
 class WeniClientTests(unittest.TestCase):
@@ -239,22 +239,153 @@ class WeniClientTests(unittest.TestCase):
             },
         )
 
-    def test_list_contacts_preserves_complete_list_and_filters_records(self) -> None:
-        client = WeniClient("token")
+    def test_mixed_page_never_yields_partial_data(self):
+        client = WeniClient("synthetic")
         self.addCleanup(client.close)
-        with patch.object(
-            client,
-            "_get_json",
-            side_effect=[
-                {"results": [{"uuid": "1"}, None, "invalid"], "next": "?page=2"},
-                [{"uuid": "2"}],
+        mixed = [{"uuid": "private-marker"}, None, "invalid"]
+        for page in (mixed, {"results": mixed, "next": "?page=2"}):
+            with (
+                self.subTest(wrapped=isinstance(page, dict)),
+                patch.object(client, "_get_json", return_value=page) as get,
+                self.assertRaisesRegex(
+                    WeniError, "Recebidos=3, válidos=1, descartados=2"
+                ) as caught,
+            ):
+                next(client.iter_contacts())
+            self.assertNotIn("private-marker", str(caught.exception))
+            get.assert_called_once()
+        metrics = client.metrics_snapshot()
+        self.assertEqual(metrics["page_items_received"], 6)
+        self.assertEqual(metrics["page_items_valid"], 2)
+        self.assertEqual(metrics["page_items_invalid"], 4)
+        self.assertNotIn("private-marker", str(metrics))
+
+    def test_invalid_pages_and_non_text_cursors_are_not_end_of_data(self):
+        for page in (None, {}, [None], [{}], {"results": {}}, {"results": False}):
+            with self.subTest(page=page), self.assertRaises(WeniError):
+                WeniClient.extract_results(page)
+        for cursor in (False, True, 0, 1, [], {}, "", " "):
+            with (
+                self.subTest(cursor=cursor),
+                self.assertRaisesRegex(WeniError, "cursor"),
+            ):
+                WeniClient.extract_results({"results": [{"uuid": "a"}], "next": cursor})
+        for page in ([], {"results": []}, {"results": [], "next": None}):
+            self.assertEqual(WeniClient.extract_results(page), ([], None))
+
+    def test_invalid_destination_blocks_page_even_at_requested_limit(self):
+        client = WeniClient("synthetic")
+        self.addCleanup(client.close)
+        for cursor in (
+            "//other.example.invalid/api/v2/contacts.json?private-marker",
+            "http://flows.weni.ai/api/v2/contacts.json?page=2",
+            "https://flows.weni.ai:8443/api/v2/contacts.json?page=2",
+            "https://flows.weni.ai:bad/api/v2/contacts.json",
+            "https://[private-marker",
+            "https://@flows.weni.ai/api/v2/contacts.json?page=2",
+            "/api/v2/messages.json?page=2",
+            "?page=2#private-marker",
+            "?page=2\nprivate-marker",
+            "?cursor=%xx",
+            "not-a-page",
+        ):
+            with (
+                self.subTest(cursor=cursor),
+                patch.object(
+                    client,
+                    "_get_json",
+                    return_value={
+                        "results": [{"uuid": "private-marker"}],
+                        "next": cursor,
+                    },
+                ) as get,
+                self.assertRaises(WeniError) as caught,
+            ):
+                client._list_paginated(
+                    WENI_CONTACTS_API_URL, item_label="contatos", max_results=1
+                )
+            get.assert_called_once()
+            self.assertNotIn("private-marker", str(caught.exception))
+
+    def test_repeated_query_including_initial_filters_is_rejected_before_yield(self):
+        client = WeniClient("synthetic")
+        self.addCleanup(client.close)
+        for repeated in (
+            "?limit=50&order_by=modified_on&deleted=false",
+            "?cursor=private-marker&limit=50",
+        ):
+            with (
+                self.subTest(cursor=repeated),
+                patch.object(
+                    client,
+                    "_get_json",
+                    side_effect=[
+                        {
+                            "results": [{"uuid": "a"}],
+                            "next": "?limit=50&cursor=private%2Dmarker",
+                        },
+                        {"results": [{"uuid": "b"}], "next": repeated},
+                    ],
+                ) as get,
+            ):
+                contacts = client.iter_contacts(limit=50)
+                self.assertEqual(next(contacts), {"uuid": "a"})
+                with self.assertRaisesRegex(WeniError, "repetiu") as caught:
+                    next(contacts)
+                self.assertNotIn("private-marker", str(caught.exception))
+                self.assertEqual(get.call_count, 2)
+
+    def test_relative_and_absolute_cursors_preserve_query_and_lazy_loading(self):
+        client = WeniClient("synthetic")
+        self.addCleanup(client.close)
+        pages = [
+            {"results": [{"uuid": "a"}], "next": "?cursor=YX%2B%2F%3D"},
+            {"results": [], "next": "/api/v2/contacts.json?cursor=b"},
+            {
+                "results": [{"uuid": "c"}],
+                "next": "https://FLOWS.WENI.AI:443/api/v2/contacts.json?cursor=d",
+            },
+            {"results": [{"uuid": "d"}], "next": None},
+        ]
+        with patch.object(client, "_get_json", side_effect=pages) as get:
+            contacts = client.iter_contacts()
+            self.assertEqual(next(contacts), {"uuid": "a"})
+            get.assert_called_once()
+            self.assertEqual(list(contacts), [{"uuid": "c"}, {"uuid": "d"}])
+        calls = get.call_args_list[1:]
+        self.assertEqual(
+            [call.args[0] for call in calls],
+            [
+                WENI_CONTACTS_API_URL + "?cursor=" + suffix
+                for suffix in ("YX%2B%2F%3D", "b", "d")
             ],
-        ) as get:
-            self.assertEqual(
-                client.list_contacts(),
-                [{"uuid": "1"}, {"uuid": "2"}],
-            )
-            self.assertEqual(get.call_count, 2)
+        )
+        self.assertTrue(all(call.kwargs["params"] is None for call in calls))
+
+    def test_redirect_after_first_page_is_not_followed_or_logged(self):
+        client = WeniClient("synthetic")
+        self.addCleanup(client.close)
+        client._profile_verified = True
+        with patch.object(
+            client.session,
+            "request",
+            side_effect=[
+                self.response(
+                    {"results": [{"uuid": "a"}], "next": "?cursor=private-marker"}
+                ),
+                Mock(
+                    status_code=307,
+                    headers={"Location": "https://other.example.invalid"},
+                ),
+            ],
+        ) as request:
+            with self.assertRaisesRegex(WeniError, "redirecionamento") as caught:
+                client.list_contacts()
+        self.assertNotIn("private-marker", str(caught.exception))
+        self.assertEqual(request.call_count, 2)
+        self.assertTrue(
+            all(not call.kwargs["allow_redirects"] for call in request.call_args_list)
+        )
 
     def test_paginated_limit_does_not_request_page_after_exact_boundary(self) -> None:
         client = WeniClient("token")
@@ -292,7 +423,8 @@ class WeniClientTests(unittest.TestCase):
     def test_update_contact_fields_posts_only_fields(self) -> None:
         client = WeniClient("token")
         try:
-            with patch.object(client, "_post_json", return_value={"ok": True}) as post:
+            receipt = {"uuid": "contact-1", "fields": {"idade": "30", "maior_de_18_anos": "sim"}}
+            with patch.object(client, "_post_json", return_value=receipt) as post:
                 client.update_contact_fields(
                     "contact-1",
                     {"idade": 30, "maior_de_18_anos": "sim"},
@@ -309,7 +441,8 @@ class WeniClientTests(unittest.TestCase):
     def test_contact_group_action_uses_contact_actions_api(self) -> None:
         client = WeniClient("token")
         try:
-            with patch.object(client, "_post_json", return_value={"ok": True}) as post:
+            receipt = {"uuid": "contact-1", "groups": [{"uuid": "group-1"}]}
+            with patch.object(client, "_post_json", return_value=receipt) as post:
                 client.contact_group_action(
                     "contact-1",
                     action="add",

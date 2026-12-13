@@ -81,7 +81,7 @@ from recompra_review_audit import (
 from runtime_profile import scoped_path as profile_path
 from runtime_profile import segment as active_segment
 from versioning import CURRENT_VERSION
-from weni_client import WeniError
+from weni_client import WeniError, WeniGroupNotVisible
 
 
 def _day_expression(days):
@@ -2148,9 +2148,14 @@ def apply_review(
                     check_day()
                     writes_started = True
                     stage = "adicionar_grupo"
-                    weni.contact_group_action(
-                        uid, action="add", group=structure["group_uuid"]
-                    )
+                    try:
+                        weni.contact_group_action(
+                            uid, action="add", group=structure["group_uuid"]
+                        )
+                    except WeniGroupNotVisible:
+                        # Associação ainda não visível. A conferência abaixo
+                        # só faz GET e mantém a intenção em caso de falha.
+                        pass
                     # Resposta HTTP/POST não comprova adesão. Somente a
                     # releitura da Weni confirma a inclusão; nunca repetir POST.
                     stage = "confirmar_inclusao_no_grupo"

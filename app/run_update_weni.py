@@ -219,6 +219,14 @@ def main() -> int:
             )
         if args.apply:
             print("\n--- CONFIRMADO NESTA CARGA ---")
+            writes = getattr(stats, "write_metrics", {})
+            if writes:
+                print(
+                    "Operações de campos e grupos nos planos de contato "
+                    f"| solicitadas={writes['writes_requested']} "
+                    f"| confirmadas={writes['writes_confirmed']} "
+                    f"| pendentes={writes['writes_pending']}"
+                )
             print(
                 f"Contatos com plano de gravação concluído, total: {stats.contacts_updated}"
             )

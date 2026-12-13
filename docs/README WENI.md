@@ -78,7 +78,7 @@ Na carga de 100% ou em partes de 25%, o Bloco de Notas abre o relatório e o CMD
 
 O bloqueio `logs/duplicados/execucao.lock` impede cargas Weni simultâneas. Na rotina atualizada, a presença desse arquivo não impede uma nova execução: o sistema operacional libera o bloqueio quando a anterior termina, inclusive após encerramento forçado. Bloqueios do formato antigo são recuperados quando o processo anterior está comprovadamente encerrado. Não apague o arquivo durante uma carga; se não for possível verificar seu proprietário, preserve-o para diagnóstico.
 
-O andamento da preparação, auditoria e aplicação é consolidado em lotes de 1.000 contatos ou registros, com percentual, lotes concluídos, velocidade e tempo restante. Durante esperas, há uma atualização a cada 15 segundos. Bloqueios repetidos de identidade aparecem como contagens no progresso e no resumo; o relatório privado de revisão contém UUID e motivo de cada pendência, inclusive dos contatos sem alteração proposta. A conclusão de um lote indica contatos processados, incluindo os ignorados ou pendentes; a quantidade efetivamente aplicada aparece separadamente.
+O andamento da preparação, auditoria e aplicação é consolidado em lotes de 1.000 contatos ou registros, com percentual, lotes concluídos, velocidade e tempo restante. Durante esperas, há uma atualização a cada 15 segundos. Bloqueios repetidos de identidade aparecem como contagens no progresso e no resumo; o JSON privado da revisão contém UUID e motivo de cada pendência, inclusive dos contatos sem alteração proposta. A conclusão de um lote indica contatos processados, incluindo os ignorados ou pendentes; a quantidade efetivamente aplicada aparece separadamente.
 
 Na deduplicação, as leituras e conferências do BI mostram progresso por aba, em blocos de até 4.000 linhas verificadas, incluindo posições vazias. Durante essas etapas, a barra geral dos lotes fica pausada. Os backups informam linhas preservadas em blocos de até 40; a conferência inicial e a conferência após o reparo têm rótulos diferentes. O percentual pertence à etapa identificada na linha, sem indicar novas exclusões de contatos.
 
@@ -93,7 +93,21 @@ logs\weni_update_review_full.txt   relatório legível para o operador
 logs\weni_update_review_full.json  snapshot verificável do plano revisado
 ```
 
-O TXT é aberto automaticamente no Bloco de Notas. Ele mostra, por contato, valores anteriores e propostos, evidência técnica, ações de grupo e confirmação FarmaLíder. No NexoFlow 1.5.15, o plano revisado fica **congelado**. Depois da confirmação, o NexoFlow não recalcula mensagens nem inclui novos contatos no mesmo apply. Em vez disso, relê cada contato imediatamente antes de gravá-lo. Se os campos/URNs/fontes relevantes daquele contato mudaram, somente aquele contato é marcado como conflito e ignorado. Os demais continuam normalmente. O checkpoint usa o corte temporal do dry-run, permitindo que mensagens, contatos e conflitos posteriores sejam reprocessados na próxima incremental.
+O Bloco de Notas abre o TXT automaticamente. O relatório identifica as alterações pela posição no plano, indica campos vazios ou preenchidos, mostra a decisão de consentimento quando padronizada e informa ações de grupo. O número entre colchetes identifica a posição em `plans` no JSON, a partir de 1. Confira os valores e as evidências no JSON privado. Na deduplicação, compare os pares, as renomeações e as pendências com o arquivo `*_duplicados.json` antes de autorizar uma exclusão. Confira o SHA-256 de cada plano no TXT e no JSON correspondente. O plano revisado fica **congelado**. Depois da confirmação, o NexoFlow não recalcula mensagens nem inclui novos contatos no mesmo apply. Em vez disso, relê cada contato imediatamente antes de gravá-lo. Se os campos/URNs/fontes relevantes daquele contato mudaram, somente aquele contato é marcado como conflito e ignorado. Os demais continuam normalmente. O checkpoint usa o corte temporal do dry-run, permitindo que mensagens, contatos e conflitos posteriores sejam reprocessados na próxima incremental.
+
+### Confirmação de campos e grupos
+
+Na atualização Weni, o resumo distingue operações solicitadas, confirmadas e pendentes nos planos de contato. Uma operação pode incluir vários campos. Cada ação de grupo conta como uma operação separada. Um reenvio conta como outra tentativa HTTP da mesma operação.
+
+Quando o POST não comprova o estado solicitado, o cliente relê o contato pelo UUID. Se a alteração já consta na Weni, a aplicação prossegue. Quando a releitura mostra que a alteração ainda é necessária e as condições da revisão continuam válidas, o Update Weni permite um único reenvio, limitado aos campos ou à ação de grupo pendente. Uma leitura incompleta ou ambígua deixa o contato pendente. A Recompra mantém a tentativa única de inclusão e preserva a intenção de admissão para conciliação se a resposta se perder.
+
+### Paginação e guarda das revisões
+
+O cliente Flows valida cada página inteira antes de entregar seus registros. Uma lista mista ou um cursor inválido interrompe a leitura. As métricas `page_items_received`, `page_items_valid` e `page_items_invalid` contam, respectivamente, itens recebidos, objetos de formato válido e itens descartados nas listas paginadas. O erro de estrutura também informa essas contagens para a página afetada quando há uma lista. Mesmo os itens de formato válido da página rejeitada ficam fora do processamento. As próximas páginas precisam permanecer na origem HTTPS e na rota da consulta. Redirecionamentos e páginas repetidas interrompem a coleta. Na falha de paginação da base de contatos, confira o último checkpoint concluído e refaça a leitura a partir dele. O cursor de eventos Meta tem sua própria regra de pendências.
+
+Mantenha a pasta de logs de cada perfil com permissões do Windows restritas à conta responsável e aos administradores autorizados. O JSON contém dados identificáveis e a auditoria local permite reconciliar pendências. O relatório em texto omite nomes, UUIDs, documentos, telefones e conteúdo de mensagens. Trate todos esses arquivos como privados. A substituição do JSON usa arquivo temporário no mesmo diretório e preserva o caminho usado na retomada. No Windows, as permissões herdadas da pasta precisam de conferência na instalação.
+
+Preserve cada revisão enquanto houver aplicação, retomada, reconciliação, reversão ou obrigação de guarda pendente. Depois da confirmação dos recibos e do encerramento dessas necessidades, encaminhe as cópias identificáveis ao descarte controlado conforme a política de retenção da organização. A rotina não remove automaticamente os comprovantes. Para levar essas alterações ao Windows, é preciso validar e distribuir uma nova release pelo Setup.
 
 ### Carga completa fragmentada em quatro partes
 
@@ -205,7 +219,7 @@ Regras:
 - um campo específico não é apagado por ausência temporária da URN numa resposta da API;
 - clique/anúncio não é URN. `primeiro_anuncio_*` e `ultimo_anuncio_*` continuam registrando atribuição de mídia separadamente.
 
-A revisão humana mostra a URN e o canal principal, contabiliza alterações de identificação de canal e também informa quantos contatos receberam atribuição Google Ads. O snapshot de revisão do NexoFlow 1.5.15 usa schema 6, inclui guardas de concorrência e o corte temporal do dry-run. Snapshots incompatíveis são rejeitados para evitar apply com semântica incorreta.
+O JSON privado guarda a URN e o canal principal. O TXT contabiliza alterações de canal e informa quantos contatos receberam atribuição Google Ads. O snapshot de revisão do NexoFlow 1.5.15 usa schema 6, inclui guardas de concorrência e o corte temporal do dry-run. Snapshots incompatíveis são rejeitados para evitar apply com semântica incorreta.
 
 
 
@@ -443,7 +457,7 @@ Para uma parte, use `--quarter N` e o arquivo `logs/weni_update_review_full_25_p
 
 ## Deduplicação integrada
 
-O relatório do dry-run também apresenta os contatos duplicados propostos para exclusão. A aplicação revalida a propriedade nas APIs, preserva os pedidos reais e as recusas e limpa as fontes do Sheets e do Data Studio. Falhas isoladas não cancelam a carga: os comprovantes permanecem para retomada na próxima incremental. Consulte [Deduplicação na rotina Weni](deduplicacao_weni.md).
+O TXT da simulação apresenta o total e a posição dos pares propostos para exclusão. A revisão privada de duplicados identifica os contatos. A aplicação revalida a propriedade nas APIs e preserva os pedidos reais e as recusas. Falhas isoladas deixam comprovantes para retomada na próxima incremental. Consulte [Deduplicação na rotina Weni](deduplicacao_weni.md).
 
 ## Clientes encontrados na API
 

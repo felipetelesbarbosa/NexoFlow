@@ -97,7 +97,12 @@ from urn_utils import (
     resolve_contact_urns,
     urn_channel,
 )
-from weni_client import WeniClient, WeniError
+from weni_client import (
+    WeniClient,
+    WeniConfirmationPending,
+    WeniError,
+    pending_contact_changes,
+)
 
 LAST_PURCHASE_FIELD = last_purchase_field()
 
@@ -253,6 +258,7 @@ class UpdateStats:
     pending_retry_uuids: list[str] = field(default_factory=list)
     meta_events_report: dict[str, Any] = field(default_factory=dict)
     quarter_scope: tuple[set[str], str] | None = field(default=None, repr=False)
+    write_metrics: dict[str, float] = field(default_factory=dict)
 
 
 def _record_invalid_cpf_result(stats: UpdateStats, plan: ContactUpdatePlan) -> None:
@@ -1746,6 +1752,51 @@ def _apply_creation(session, plan, stats):
 
 
 def _execute_contact_plan(weni, plan):
+    def apply_group(action):
+        result = weni.contact_group_action(
+            plan.contact_uuid,
+            action=action.action,
+            group=action.group,
+            **retry_options(action),
+        )
+        if not result or isinstance(result, dict):
+            if not result or "groups" not in result:
+                result = weni.get_contact(uuid=plan.contact_uuid)
+            if pending_contact_changes(
+                result, plan.contact_uuid, action=action.action, group=action.group
+            ):
+                raise WeniConfirmationPending("Grupo pendente de confirmação na Weni.")
+
+    def retry_options(action=None):
+        if getattr(weni, "retry_mutations", False) is not True:
+            return {}
+
+        def still_approved(current, remaining):
+            # Uma resposta perdida não libera alterações concorrentes. Reusar
+            # as guardas da revisão e repetir somente a operação ainda pendente.
+            if (plan.fields or plan.guards) and not isinstance(
+                current.get("fields"), dict
+            ):
+                return False
+            checked, _ = _prepare_frozen_plan_for_apply(
+                plan,
+                current,
+                opt_in_group_name=WENI_UPDATE_OPT_IN_GROUP,
+                opt_in_group_uuid="",
+                opt_out_group_name=WENI_UPDATE_OPT_OUT_GROUP,
+                opt_out_group_uuid="",
+            )
+            if checked is None:
+                return False
+            if action is not None:
+                return action in checked.group_actions
+            return remaining == checked.fields and not any(
+                item.action == "remove" and item.group_name == recompra_group()
+                for item in checked.group_actions
+            )
+
+        return {"retry_guard": still_approved}
+
     # Uma referência nova não pode deixar o evento antigo ativo enquanto os
     # campos são atualizados. A remoção já faz parte do plano revisado.
     removals = [
@@ -1754,11 +1805,19 @@ def _execute_contact_plan(weni, plan):
         if a.action == "remove" and a.group_name == recompra_group()
     ]
     for action in removals:
-        weni.contact_group_action(
-            plan.contact_uuid, action="remove", group=action.group
-        )
+        apply_group(action)
     if plan.fields:
-        response = weni.update_contact_fields(plan.contact_uuid, plan.fields)
+        response = weni.update_contact_fields(
+            plan.contact_uuid, plan.fields, **retry_options()
+        )
+        if not response or (
+            isinstance(response, dict) and not isinstance(response.get("fields"), dict)
+        ):
+            response = weni.get_contact(uuid=plan.contact_uuid)
+            if pending_contact_changes(response, plan.contact_uuid, fields=plan.fields):
+                raise WeniConfirmationPending(
+                    "Campos pendentes de confirmação na Weni."
+                )
         if isinstance(response, dict) and isinstance(response.get("fields"), dict):
             persisted = get_fields(response)
             mismatched = sorted(
@@ -1774,9 +1833,7 @@ def _execute_contact_plan(weni, plan):
                 )
     for action in plan.group_actions:
         if action not in removals:
-            weni.contact_group_action(
-                plan.contact_uuid, action=action.action, group=action.group
-            )
+            apply_group(action)
 
 
 def audit_plans(
@@ -1788,12 +1845,13 @@ def audit_plans(
     errors: list[str] = []
     seen: set[str] = set()
 
-    for plan in plans:
+    for position, plan in enumerate(plans, start=1):
+        reference = f"Plano {position}"
         if not plan.contact_uuid:
             errors.append("plano sem contact_uuid")
             continue
         if plan.contact_uuid in seen:
-            errors.append(f"contact_uuid duplicado no plano: {plan.contact_uuid}")
+            errors.append(f"contact_uuid duplicado no plano: {reference}")
         seen.add(plan.contact_uuid)
 
         if (
@@ -1810,14 +1868,14 @@ def audit_plans(
         unknown = sorted(set(plan.fields) - ALLOWED_WRITE_FIELDS)
         if unknown:
             errors.append(
-                f"{plan.contact_uuid}: campos não autorizados: {', '.join(unknown)}"
+                f"{reference}: campos não autorizados: {', '.join(unknown)}"
             )
 
         customer_changes = _validated_customer_changes(plan)
         for key in {"genero", "cep"} & set(plan.fields):
             if customer_changes.get(key) != plan.fields[key]:
                 errors.append(
-                    f"{plan.contact_uuid}: cadastro FARMA sem fonte válida para {key}"
+                    f"{reference}: cadastro FARMA sem fonte válida para {key}"
                 )
         for key, evidence in plan.evidence.items():
             if (
@@ -1826,7 +1884,7 @@ def audit_plans(
                 and customer_changes.get(key) != plan.fields[key]
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: preenchimento cadastral sem fonte válida para {key}"
+                    f"{reference}: preenchimento cadastral sem fonte válida para {key}"
                 )
         if GEOGRAPHY_FIELDS & set(plan.fields):
             required = GEOGRAPHY_FIELDS | {"cep"}
@@ -1837,7 +1895,7 @@ def audit_plans(
                 if key in GEOGRAPHY_FIELDS and customer_changes.get(key) != value
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: padronização de endereço sem fonte válida"
+                    f"{reference}: padronização de endereço sem fonte válida"
                 )
 
         for field_name, value in plan.fields.items():
@@ -1847,22 +1905,22 @@ def audit_plans(
                 and _has_ad_event_evidence(plan, field_name)
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: tentativa de gravar vazio em {field_name}"
+                    f"{reference}: tentativa de gravar vazio em {field_name}"
                 )
 
         if "cpf" in plan.fields:
             cpf = normalize_cpf(plan.fields["cpf"])
             if not is_valid_cpf(cpf):
-                errors.append(f"{plan.contact_uuid}: CPF inválido")
+                errors.append(f"{reference}: CPF inválido")
             elif str(plan.fields["cpf"]).strip() != cpf:
                 errors.append(
-                    f"{plan.contact_uuid}: CPF deve ser gravado com 11 dígitos sem pontuação"
+                    f"{reference}: CPF deve ser gravado com 11 dígitos sem pontuação"
                 )
 
         if "idade" in plan.fields:
             age = _safe_number(plan.fields["idade"])
             if not isinstance(age, int) or not 1 <= age <= 120:
-                errors.append(f"{plan.contact_uuid}: idade fora da faixa segura")
+                errors.append(f"{reference}: idade fora da faixa segura")
             if segment() != "PET":
                 expected = "sim" if isinstance(age, int) and age >= 18 else "não"
                 majority = (
@@ -1872,18 +1930,18 @@ def audit_plans(
                 )
                 if age is not None and majority != expected:
                     errors.append(
-                        f"{plan.contact_uuid}: idade e maioridade inconsistentes"
+                        f"{reference}: idade e maioridade inconsistentes"
                     )
 
         if "maior_de_18_anos" in plan.fields:
             if segment() == "PET":
-                errors.append(f"{plan.contact_uuid}: maioridade não se aplica ao PET")
+                errors.append(f"{reference}: maioridade não se aplica ao PET")
             if str(plan.fields["maior_de_18_anos"]).strip().casefold() not in {
                 "sim",
                 "não",
             }:
                 errors.append(
-                    f"{plan.contact_uuid}: valor inválido em maior_de_18_anos"
+                    f"{reference}: valor inválido em maior_de_18_anos"
                 )
 
         if "opt_in_lgpd" in plan.fields:
@@ -1892,7 +1950,7 @@ def audit_plans(
                 "recusado",
                 *({"sim", "não"} if segment() == "PET" else set()),
             }:
-                errors.append(f"{plan.contact_uuid}: valor inválido em opt_in_lgpd")
+                errors.append(f"{reference}: valor inválido em opt_in_lgpd")
 
         if PENDING_PURCHASE_FIELD in plan.fields:
             marker = normalize_value(plan.fields[PENDING_PURCHASE_FIELD]).strip()
@@ -1905,12 +1963,12 @@ def audit_plans(
                 marker != "resolvido" and business_order_datetime(marker) is None
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: revisão de pedido sem evidência válida"
+                    f"{reference}: revisão de pedido sem evidência válida"
                 )
 
         if "pedido_status" in plan.fields:
             if not farmalider_order_status_name(plan.fields["pedido_status"]):
-                errors.append(f"{plan.contact_uuid}: código inválido em pedido_status")
+                errors.append(f"{reference}: código inválido em pedido_status")
 
         if "pedido_forma_pagamento" in plan.fields:
             payment = str(plan.fields["pedido_forma_pagamento"]).strip()
@@ -1921,7 +1979,7 @@ def audit_plans(
                 or normalized_payment == "0"
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: código inválido em pedido_forma_pagamento"
+                    f"{reference}: código inválido em pedido_forma_pagamento"
                 )
 
         if plan.order_validated and set(plan.fields) & PURCHASE_FIELDS:
@@ -1932,7 +1990,7 @@ def audit_plans(
                 and not plan.guards.get("__invalid_cpf_identity")
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: CPF inválido exige nova validação por primeiro nome ou telefone local; gere outro dry-run"
+                    f"{reference}: CPF inválido exige nova validação por primeiro nome ou telefone local; gere outro dry-run"
                 )
             payment = normalize_value(
                 plan.fields.get(
@@ -1953,24 +2011,24 @@ def audit_plans(
             ).strip()
             if normalize_farmalider_payment_code(payment) == "0":
                 errors.append(
-                    f"{plan.contact_uuid}: pagamento 0 exige novo plano com Cancelado e pedido_status=3"
+                    f"{reference}: pagamento 0 exige novo plano com Cancelado e pedido_status=3"
                 )
             if payment.casefold() == "cancelado" and status != "3":
                 errors.append(
-                    f"{plan.contact_uuid}: pagamento Cancelado exige pedido_status=3"
+                    f"{reference}: pagamento Cancelado exige pedido_status=3"
                 )
             if LAST_PURCHASE_FIELD in plan.fields and (
                 status not in {"-2", "-1", "0", "4", "1", "2"}
                 or payment.casefold() == "cancelado"
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: ultima_compra exige status documentado não cancelado"
+                    f"{reference}: ultima_compra exige status documentado não cancelado"
                 )
 
         if "contact_canal_principal" in plan.fields:
             channel = str(plan.fields["contact_canal_principal"]).strip().casefold()
             if channel not in {"whatsapp", "instagram", "facebook", "outro"}:
-                errors.append(f"{plan.contact_uuid}: canal principal inválido")
+                errors.append(f"{reference}: canal principal inválido")
 
         expected_channel_fields = {
             "contact_urn_whatsapp": "whatsapp",
@@ -1983,7 +2041,7 @@ def audit_plans(
             detected = urn_channel(plan.fields[field_name])
             if detected != expected_channel:
                 errors.append(
-                    f"{plan.contact_uuid}: {field_name} não contém URN de {expected_channel}"
+                    f"{reference}: {field_name} não contém URN de {expected_channel}"
                 )
 
         for field_name in (
@@ -1994,7 +2052,7 @@ def audit_plans(
                 channel = str(plan.fields[field_name]).strip().casefold()
                 if channel not in {"whatsapp", "instagram", "facebook", "outro"}:
                     errors.append(
-                        f"{plan.contact_uuid}: canal de destino de anúncio inválido em {field_name}"
+                        f"{reference}: canal de destino de anúncio inválido em {field_name}"
                     )
 
         for field_name in ("primeiro_anuncio_origem", "ultimo_anuncio_origem"):
@@ -2002,33 +2060,33 @@ def audit_plans(
                 plan.fields[field_name]
             ).strip() not in {GOOGLE_ADS_ORIGIN, META_ADS_ORIGIN}:
                 errors.append(
-                    f"{plan.contact_uuid}: origem de anúncio não autorizada pelo detector"
+                    f"{reference}: origem de anúncio não autorizada pelo detector"
                 )
 
             if plan.fields.get(field_name) == META_ADS_ORIGIN:
                 if not _has_ad_event_evidence(plan, field_name):
                     errors.append(
-                        f"{plan.contact_uuid}: atribuição Meta sem evidência estruturada"
+                        f"{reference}: atribuição Meta sem evidência estruturada"
                     )
 
         if set(plan.fields) & (PURCHASE_FIELDS - {LAST_PURCHASE_FIELD}) and not (
             plan.order_validated or plan.purchase_confirmed
         ):
-            errors.append(f"{plan.contact_uuid}: campos de pedido sem validação")
+            errors.append(f"{reference}: campos de pedido sem validação")
         if LAST_PURCHASE_FIELD in plan.fields and not plan.purchase_confirmed:
             errors.append(
-                f"{plan.contact_uuid}: ultima_compra sem compra não cancelada confirmada"
+                f"{reference}: ultima_compra sem compra não cancelada confirmada"
             )
         for date_field in ("pedido_data", LAST_PURCHASE_FIELD):
             if (
                 date_field in plan.fields
                 and business_order_datetime(plan.fields[date_field]) is None
             ):
-                errors.append(f"{plan.contact_uuid}: data inválida em {date_field}")
+                errors.append(f"{reference}: data inválida em {date_field}")
         if "pedido_valor" in plan.fields:
             number = _safe_number(plan.fields["pedido_valor"])
             if number is None or number < 0:
-                errors.append(f"{plan.contact_uuid}: número inválido em pedido_valor")
+                errors.append(f"{reference}: número inválido em pedido_valor")
 
         aligned_fields = (
             "pedido_produtos",
@@ -2049,19 +2107,19 @@ def audit_plans(
                         normalize_value(effective_fields[list_field])
                     )
                 except ValueError:
-                    errors.append(f"{plan.contact_uuid}: CSV inválido em {list_field}")
+                    errors.append(f"{reference}: CSV inválido em {list_field}")
 
         if "pedido_produtos" in plan.fields:
             products = parsed_lists.get("pedido_produtos", [])
             if not products or not all(products):
-                errors.append(f"{plan.contact_uuid}: lista vazia em pedido_produtos")
+                errors.append(f"{reference}: lista vazia em pedido_produtos")
 
         for list_field in ("pedido_quantidade_itens", "pedido_valor_produtos"):
             if list_field not in plan.fields:
                 continue
             values = parsed_lists.get(list_field, [])
             if not values:
-                errors.append(f"{plan.contact_uuid}: lista vazia em {list_field}")
+                errors.append(f"{reference}: lista vazia em {list_field}")
                 continue
             for value in values:
                 number = _safe_number(value)
@@ -2071,7 +2129,7 @@ def audit_plans(
                     or (list_field == "pedido_quantidade_itens" and number <= 0)
                 ):
                     errors.append(
-                        f"{plan.contact_uuid}: valor inválido em {list_field}"
+                        f"{reference}: valor inválido em {list_field}"
                     )
                     break
 
@@ -2081,15 +2139,15 @@ def audit_plans(
             value_count = len(parsed_lists["pedido_valor_produtos"])
             if len({product_count, quantity_count, value_count}) != 1:
                 errors.append(
-                    f"{plan.contact_uuid}: listas de produto/quantidade/valor desalinhadas "
+                    f"{reference}: listas de produto/quantidade/valor desalinhadas "
                     f"(produtos={product_count}; quantidades={quantity_count}; valores={value_count})"
                 )
 
         for action in plan.group_actions:
             if action.action not in {"add", "remove"}:
-                errors.append(f"{plan.contact_uuid}: ação de grupo inválida")
+                errors.append(f"{reference}: ação de grupo inválida")
             if not action.group:
-                errors.append(f"{plan.contact_uuid}: grupo vazio")
+                errors.append(f"{reference}: grupo vazio")
                 continue
 
             group_name = (action.group_name or action.group).strip()
@@ -2098,14 +2156,14 @@ def audit_plans(
                 and not opt_in_group_available
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: grupo '{WENI_UPDATE_OPT_IN_GROUP}' não foi localizado"
+                    f"{reference}: grupo '{WENI_UPDATE_OPT_IN_GROUP}' não foi localizado"
                 )
             if (
                 group_name.casefold() == WENI_UPDATE_OPT_OUT_GROUP.casefold()
                 and not opt_out_group_available
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: grupo '{WENI_UPDATE_OPT_OUT_GROUP}' não foi localizado"
+                    f"{reference}: grupo '{WENI_UPDATE_OPT_OUT_GROUP}' não foi localizado"
                 )
 
     if errors:
@@ -2180,12 +2238,12 @@ def _plan_digest(plans: list[ContactUpdatePlan]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _display_value(value: Any) -> str:
+def _review_value(field_name: str, value: Any) -> str:
     if value is None or str(value).strip() == "":
         return "<vazio>"
-    if isinstance(value, (dict, list)):
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
-    return str(value)
+    if field_name == "opt_in_lgpd" and value in ("ativo", "recusado", "Sim", "Não"):
+        return str(value)
+    return "<preenchido>"
 
 
 def _review_summary(
@@ -2293,8 +2351,10 @@ def write_review_snapshot(
 ) -> tuple[Path, Path, str]:
     """Grava snapshot verificável e relatório TXT para revisão humana antes do apply."""
     json_path = Path(json_path)
-    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     txt_path = json_path.with_suffix(".txt")
+    if txt_path == json_path:
+        raise PlanAuditError("O snapshot precisa de um caminho distinto do relatório TXT.")
     digest = _plan_digest(plans)
     summary = _review_summary(plans, stats)
 
@@ -2337,10 +2397,17 @@ def write_review_snapshot(
         }
         if quarter_proposal is not None:
             payload["partition"]["proposal"] = quarter_proposal
-    json_path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2, default=str),
-        encoding="utf-8",
-    )
+    # O JSON preserva o plano integral para conferência e retomada. Publicar
+    # por substituição só depois de gravá-lo por inteiro em arquivo privado.
+    fd, temporary = tempfile.mkstemp(dir=json_path.parent, prefix=".weni-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2, default=str)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, json_path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
     lines = [
         "==========================================================",
@@ -2384,7 +2451,7 @@ def write_review_snapshot(
         f"Contatos com CPF detectado/alterado: {summary['cpf_contacts']}",
         f"Contatos com identificação de canal alterada: {summary['channel_contacts']}",
         f"Contatos com atribuição Google Ads detectada/atualizada: {summary['google_ads_contacts']}",
-        f"Canais principais no plano: {summary['principal_channels']}",
+        f"Contatos com canal principal: {sum(summary['principal_channels'].values())}",
         f"Contatos com idade/maioridade: {summary['age_or_majority_contacts']}",
         f"Inclusões em Opt-In LGPD: {summary['opt_in_additions']}",
         f"Remoções de Opt-In LGPD: {summary['opt_in_removals']}",
@@ -2393,7 +2460,7 @@ def write_review_snapshot(
         f"Contatos com campos de pedido: {summary['purchase_contacts']}",
         f"Pedidos confirmados pela FarmaLíder: {summary['purchase_confirmed']}",
         f"Contatos com pedido validado (inclusive sem alteração): {summary['orders_validated']}",
-        f"Pagamento não identificado por código: {summary['payment_unmapped_codes']}",
+        f"Pagamentos não identificados: {sum(summary['payment_unmapped_codes'].values())}",
         f"Contatos com pedido cancelado por pagamento 0: {summary['orders_cancelled_payment_zero']}",
         f"Contatos com pedido pendente de pagamento: {summary['orders_pending_payment']}",
         "CPFs inválidos (contagens por contato; não são pedidos únicos nem gravações):",
@@ -2409,76 +2476,34 @@ def write_review_snapshot(
     else:
         lines.append("Nenhuma alteração de campo proposta.")
 
-    if stats.order_diagnostics:
-        lines.extend(
-            [
-                "",
-                "PENDÊNCIAS DE PEDIDOS POR CONTATO (somente diagnóstico)",
-                "----------------------------------------------------------",
-            ]
-        )
-        lines.extend(
-            f"UUID: {item['contact_uuid']} | motivo: {item['reason']}"
-            for item in stats.order_diagnostics
-        )
-
     lines.extend(
         [
             "",
-            "DETALHES POR CONTATO",
+            f"Pendências de pedidos registradas: {len(stats.order_diagnostics)}",
+            "ALTERAÇÕES POR POSIÇÃO NO PLANO PRIVADO",
+            "Confira os valores e as evidências no JSON privado antes de autorizar.",
+            "A numeração segue a ordem dos planos nesse arquivo.",
             "==========================================================",
         ]
     )
     if not plans:
         lines.append("Nenhuma alteração proposta.")
 
+    known_groups = {WENI_UPDATE_OPT_IN_GROUP, WENI_UPDATE_OPT_OUT_GROUP, recompra_group()}
     for index, plan in enumerate(
         sorted(plans, key=lambda item: item.contact_uuid), start=1
     ):
-        label = plan.contact_name or "Contato sem nome"
-        lines.extend(
-            [
-                "",
-                f"[{index}] {label}",
-                f"UUID: {plan.contact_uuid}",
-                f"URN principal: {plan.contact_urn or '<não disponível>'}",
-                f"Canal principal: {plan.contact_channel or '<não identificado>'}",
-            ]
-        )
-        if plan.fields:
-            lines.append("Campos:")
-            for field_name in sorted(plan.fields):
-                previous = _display_value(plan.previous.get(field_name))
-                proposed = _display_value(plan.fields.get(field_name))
-                lines.append(f"  - {field_name}: {previous}  ->  {proposed}")
-                evidence = plan.evidence.get(field_name) or {}
-                evidence_parts = []
-                if evidence.get("message_id"):
-                    evidence_parts.append(f"mensagem={evidence['message_id']}")
-                if evidence.get("created_on"):
-                    evidence_parts.append(f"data={evidence['created_on']}")
-                if evidence.get("reason"):
-                    evidence_parts.append(f"motivo={evidence['reason']}")
-                if evidence_parts:
-                    lines.append("    Evidência: " + " | ".join(evidence_parts))
-        if plan.group_actions:
-            lines.append("Grupos:")
-            for action in plan.group_actions:
-                verb = "ADICIONAR" if action.action == "add" else "REMOVER"
-                group_label = action.group_name or action.group
-                lines.append(
-                    f"  - {verb} em {group_label} "
-                    f"(alvo={action.group}) | motivo={action.reason}"
-                )
+        lines.extend(["", f"[{index}] Contato"])
+        for field_name, value in sorted(plan.fields.items()):
+            previous = _review_value(field_name, plan.previous.get(field_name))
+            proposed = _review_value(field_name, value)
+            lines.append(f"  - {field_name}: {previous}  ->  {proposed}")
+        for action in plan.group_actions:
+            verb = "ADICIONAR" if action.action == "add" else "REMOVER"
+            group = action.group_name if action.group_name in known_groups else "grupo privado"
+            lines.append(f"  - {verb} em {group}")
         if plan.purchase_confirmed:
-            lines.append(
-                "Pedido FarmaLíder: CONFIRMADO"
-                + (
-                    f" | {plan.purchase_confirmation}"
-                    if plan.purchase_confirmation
-                    else ""
-                )
-            )
+            lines.append("Pedido FarmaLíder confirmado.")
 
     txt_path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
     return json_path, txt_path, digest
@@ -2731,7 +2756,7 @@ def _prepare_frozen_plan_for_apply(
             pending_fields[field_name] = proposed
             continue
         conflicts.append(
-            f"{field_name} mudou de {_display_value(previous)} para {_display_value(current)}"
+            f"{field_name} mudou após a revisão"
         )
 
     for guard_name, expected in plan.guards.items():
@@ -2770,7 +2795,7 @@ def _prepare_frozen_plan_for_apply(
         )
         if not same:
             conflicts.append(
-                f"fonte {guard_name} mudou de {_display_value(expected)} para {_display_value(current)}"
+                f"fonte {guard_name} mudou após a revisão"
             )
 
     if conflicts:
@@ -3268,10 +3293,9 @@ def run_update(
                             )
                         )
                         logging.warning(
-                            "Conflito %s/%s em %s: %s",
+                            "Conflito no plano %s/%s: %s",
                             index,
                             len(plans),
-                            plan.contact_uuid,
                             reason,
                         )
                         continue
@@ -3296,10 +3320,9 @@ def run_update(
                             )
                         )
                         logging.warning(
-                            "Conflito %s/%s em %s: %s",
+                            "Conflito no plano %s/%s: %s",
                             index,
                             len(plans),
-                            plan.contact_uuid,
                             conflict,
                         )
                         continue
@@ -4058,6 +4081,14 @@ def run_update(
         return stats
     finally:
         _close_audit_handles()
+        if apply:
+            metrics = weni.metrics_snapshot()
+            if isinstance(metrics, dict):
+                stats.write_metrics = {
+                    key: metrics.get(key, 0)
+                    for key in ("writes_requested", "writes_confirmed", "writes_pending")
+                }
+                logging.info("Weni: operações de campos e grupos e tentativas HTTP %s.", metrics)
         weni.close()
         if farm is not None:
             farm.close()
