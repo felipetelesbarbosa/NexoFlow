@@ -57,6 +57,8 @@ test("manual disponibiliza o guia de falhas de API a partir do índice", async (
   await page.goto("/#documentacao");
   await page.getByRole("button", { name: "Manual do NexoFlow", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Manual do NexoFlow", exact: true })).toBeVisible();
+  await page.getByRole("searchbox", { name: "Buscar capítulo" }).fill("falhas de API");
+  await expect(page.getByRole("navigation", { name: "Índice do manual" }).getByRole("link")).toHaveCount(1);
   await page.getByRole("link", { name: "Monitoramento de erros e falhas de API" }).click();
   await expect(page.getByRole("heading", { name: "Monitoramento de erros e falhas de API" })).toBeFocused();
   await expect(page.getByRole("table", { name: "Códigos HTTP e falhas de transporte" })).toContainText("502 / 503 / 504");
@@ -64,6 +66,18 @@ test("manual disponibiliza o guia de falhas de API a partir do índice", async (
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   await page.getByRole("button", { name: "API do Hub" }).click();
   await expect(page.getByRole("textbox", { name: "Buscar rotas da API" })).toBeVisible();
+});
+
+test("o cartão de pendências mantém o período e filtra Execuções", async ({ page }) => {
+  const parcial = { ...summary.tarefas[0], id: "70bdab33-7392-43ad-a669-bfe68ef99a3f", estado: "parcial" };
+  await page.route("**/api/central/v1/resumo", (route) => route.fulfill({ json: { ...summary, tarefas: [...summary.tarefas, parcial] } }));
+  await page.goto("/");
+  await page.getByLabel("Período").selectOption("1");
+  await page.getByRole("link", { name: "Concluídas com pendências 1" }).click();
+  await expect(page).toHaveURL(/#execucoes\/pendencias$/);
+  await expect(page.getByLabel("Período")).toHaveValue("1");
+  await expect(page.getByLabel("Estado da execução")).toHaveValue("parcial");
+  await expect(page.getByRole("button", { name: /Detalhes da execução/ })).toHaveCount(1);
 });
 
 test("Central mostra as etapas do Noturno e onde a execução parou", async ({ page }) => {
@@ -426,7 +440,8 @@ test("consumo de APIs abre histórico, detalhes e log textual no celular", async
     return r.fulfill({
       json: {
         segmento: "FARMA",
-        resumo: [{ api: "hub", total: 4, sucesso: 3, erros: 1, p95_ms: 22 }],
+        resumo: [{ api: "hub", total: 4, sucesso: 3, erros: 1, p95_ms: 22, codigos: { 200: 3, 409: 1 } }],
+        cobertura_fontes: { farmalider_http: 8, farmalider_5xx: 2, chats_http: 5, eventos: 18 },
         serie: [{ api: "hub", hora: new Date(Math.floor(Date.parse(now) / 3600000) * 3600000).toISOString(), sucesso: 3, erros: 1 }],
         requisicoes: api === "hub" ? [{
           id: 100, ocorrido_em: now, metodo: "POST", endpoint: "/tarefas",
@@ -438,6 +453,11 @@ test("consumo de APIs abre histórico, detalhes e log textual no celular", async
     });
   });
   await page.goto("/#consumo");
+  const sources = page.getByRole("region", { name: "Chamadas por fonte" });
+  await expect(sources.getByRole("article").filter({ hasText: "API FarmaLíder" })).toContainText("Respostas HTTP 5xx");
+  await expect(sources.getByRole("article").filter({ hasText: "API Weni Chats" })).not.toContainText("Respostas HTTP 5xx");
+  await sources.getByText("Códigos HTTP", { exact: true }).click();
+  await expect(sources.getByText("HTTP 409", { exact: true })).toBeVisible();
   await expect(page.getByText("75%", { exact: true })).toBeVisible();
   await expect(page.getByText("25%", { exact: true })).toBeVisible();
   const coverage = page.getByRole("region", { name: "Integrações sem telemetria na Central" });

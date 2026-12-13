@@ -59,6 +59,7 @@ import { AceitarConvite, GerenciarUsuarios } from "./usuarios";
 import { Metricas } from "./metricas";
 import { MinhaConta } from "./minha-conta";
 import { Documentation } from "./documentacao";
+import "./consumo-fontes.css";
 import "./style.css";
 
 const pages = {
@@ -76,7 +77,9 @@ const pages = {
 type Page = keyof typeof pages;
 type Slice = ReturnType<typeof janela>;
 const digits = new Intl.NumberFormat("pt-BR");
+const pendingPath = "#execucoes/pendencias";
 function pageFromHash(): Page {
+  if (window.location.hash === pendingPath) return "execucoes";
   const slug = window.location.hash.slice(1);
   if (slug.startsWith("convite/")) return "convite";
   return Object.hasOwn(pages, slug) ? (slug as Page) : "geral";
@@ -136,6 +139,7 @@ function App() {
     }
   }
   const [page, setPage] = useState(pageFromHash);
+  const [pendingHistory, setPendingHistory] = useState(() => window.location.hash === pendingPath);
   const [compact, setCompact] = useState(false);
   const [menu, setMenu] = useState(false);
   const [metricsAccess, setMetricsAccess] = useState<boolean | null>(null);
@@ -191,6 +195,7 @@ function App() {
   useEffect(() => {
     const go = () => {
       setPage(pageFromHash());
+      setPendingHistory(window.location.hash === pendingPath);
       setMenu(false);
       main.current?.focus();
     };
@@ -572,6 +577,8 @@ function App() {
                   Icon={CircleAlert}
                   tint="amber"
                 />
+                <Stat label="Concluídas com pendências" value={data.tarefas.filter((t) => t.estado === "parcial").length}
+                  Icon={Check} tint="teal" href={pendingPath} />
                 <Stat
                   label="Eventos Weni"
                   value={data.eventos.length}
@@ -591,7 +598,8 @@ function App() {
             </>
           )}
           {!busy && data && page === "execucoes" && (
-            <TaskBrowser key={dias} rows={data.tarefas} onOpen={setDetail} />
+            <TaskBrowser key={`${dias}:${pendingHistory}`} rows={data.tarefas} onOpen={setDetail}
+              initialState={pendingHistory ? "parcial" : ""} />
           )}
           {!busy && data && page === "eventos" && (
             <EventBrowser key={dias} rows={data.eventos} />
@@ -669,14 +677,15 @@ function Stat({
   value,
   Icon,
   tint,
+  href,
 }: {
   label: string;
   value: number;
   Icon: ComponentType<{ size: number }>;
   tint: string;
+  href?: string;
 }) {
-  return (
-    <div className="stat">
+  const content = <>
       <span className={"glyph " + tint}>
         <Icon size={18} />
       </span>
@@ -684,8 +693,8 @@ function Stat({
         <span className="stat-label">{label}</span>
         <strong>{digits.format(value)}</strong>
       </div>
-    </div>
-  );
+    </>;
+  return href ? <a className="stat stat-link" href={href}>{content}</a> : <div className="stat">{content}</div>;
 }
 function Heading({ title, link }: { title: string; link?: Page }) {
   return (
@@ -1026,12 +1035,14 @@ function Pager({
 function TaskBrowser({
   rows,
   onOpen,
+  initialState = "",
 }: {
   rows: Tarefa[];
   onOpen: (t: Tarefa) => void;
+  initialState?: string;
 }) {
   const [q, setQ] = useState(""),
-    [estado, setEstado] = useState(""),
+    [estado, setEstado] = useState(initialState),
     [page, setPage] = useState(0),
     [desc, setDesc] = useState(true);
   const filtered = rows.filter(

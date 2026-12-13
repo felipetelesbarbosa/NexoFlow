@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import "./manual.css";
 
 const chapters = [
@@ -41,27 +41,54 @@ function GuideTable({ label, headers, rows }: {
 }
 
 export function ManualNexoFlow() {
+  const [search, setSearch] = useState("");
+  const [selected, setSelected] = useState<string>();
+  const normalize = (value: string) => value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase("pt-BR");
+  const query = normalize(search.trim());
+  const visible = chapters.filter(([id, title]) => normalize(id + " " + title).includes(query));
+  function goToChapter(event: MouseEvent<HTMLAnchorElement>, id: string) {
+    const chapter = document.getElementById("manual-" + id);
+    if (!chapter) return;
+    event.preventDefault();
+    setSelected(id);
+    chapter.focus();
+  }
   return (
     <article className="nexo-manual" aria-labelledby="manual-title">
-      <div className="manual-toolbar" aria-label="Exportação do manual">
-        <button type="button" onClick={() => window.print()}>Imprimir</button>
-        <a href="/manual/manual-nexoflow.pdf?v=3" download="manual-nexoflow.pdf">Baixar PDF</a>
-      </div>
       <header className="manual-cover">
-        <h2 id="manual-title">Manual do NexoFlow</h2>
-        <p>Acompanhe o Hub, investigue falhas de integração e interprete os dados publicados no Delivery e no iFood.</p>
-        <p className="manual-edition">Atualizado em 12 de dezembro de 2026</p>
+        <div className="manual-cover-copy">
+          <img src="/nexoflow.ico" alt="" width="42" height="42" />
+          <h2 id="manual-title">Manual do NexoFlow</h2>
+          <p>Acompanhe o Hub, investigue falhas de integração e interprete os dados do Delivery e do iFood.</p>
+          <p className="manual-edition">Atualizado em 12 de dezembro de 2026</p>
+        </div>
+        <div className="manual-toolbar" aria-label="Exportação do manual">
+          <a href="/manual/manual-nexoflow.pdf?v=3" download="manual-nexoflow.pdf">Baixar PDF</a>
+          <button type="button" onClick={() => window.print()}>Imprimir</button>
+        </div>
+        <div className="manual-quick" aria-label="Atalhos do manual">
+          <a href="#manual-falhas-api" onClick={(e) => goToChapter(e, "falhas-api")}>Investigar uma falha <span aria-hidden="true">↗</span></a>
+          <a href="#manual-delivery" onClick={(e) => goToChapter(e, "delivery")}>Consultar o Delivery <span aria-hidden="true">↗</span></a>
+        </div>
       </header>
-      <nav className="manual-index" aria-label="Índice do manual">
-        {chapters.map(([id, title]) => (
-          <a key={id} href={"#manual-" + id} onClick={(event) => {
-            const chapter = document.getElementById("manual-" + id);
-            if (!chapter) return;
-            event.preventDefault();
-            chapter.focus();
-          }}>{title}</a>
-        ))}
-      </nav>
+      <div className="manual-layout">
+        <aside className="manual-rail" aria-label="Capítulos">
+          <details open>
+            <summary>Capítulos</summary>
+            <label className="manual-search">
+              <span>Buscar capítulo</span>
+              <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Ex. falhas de API" />
+            </label>
+            <nav className="manual-index" aria-label="Índice do manual">
+              {visible.map(([id, title]) => (
+                <a key={id} href={"#manual-" + id} aria-current={id === selected ? "location" : undefined}
+                  onClick={(event) => goToChapter(event, id)}>{title}</a>
+              ))}
+              {!visible.length && <p role="status">Nenhum capítulo encontrado.</p>}
+            </nav>
+          </details>
+        </aside>
+        <div className="manual-reading">
 
       <section className="manual-chapter" aria-labelledby="manual-primeiros-passos">
         <h3 id="manual-primeiros-passos" tabIndex={-1}>Primeiros passos</h3>
@@ -201,6 +228,8 @@ export function ManualNexoFlow() {
         <details open><summary>Onde confiro se estou na operação certa?</summary><p>Confira Ambiente e Segmento na Central e no Delivery. No iFood, confira Rede e Loja.</p></details>
         <details open><summary>Como guardo uma cópia deste manual?</summary><p>Use Baixar PDF para obter o arquivo ou Imprimir para abrir as opções de impressão.</p></details>
       </section>
+        </div>
+      </div>
     </article>
   );
 }

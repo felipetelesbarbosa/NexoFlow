@@ -550,6 +550,7 @@ def test_telemetria_registra_tentativas_e_nunca_guarda_urls_ou_corpos_privados(s
     assert [(r["total"], r["sucesso"], r["erros"]) for r in farma_log["resumo"]] == [
         (3, 2, 1)
     ]
+    assert farma_log["resumo"][0]["codigos"] == {"200": 1, "202": 1, "422": 1}
     items = farma_log["requisicoes"]
     assert items[0]["erro"] == "REQUISICAO_INVALIDA" and items[0]["corpo"] is None
     assert items[1]["endpoint"] == "/tarefas/{uid}"
@@ -558,6 +559,7 @@ def test_telemetria_registra_tentativas_e_nunca_guarda_urls_ou_corpos_privados(s
     errors = history("FARMA", only_errors=True)["requisicoes"]
     assert errors == [items[0]]
     assert history("PET")["requisicoes"][0]["erro"] == "TAREFA_NAO_ENCONTRADA"
+    assert history("PET")["resumo"][0]["codigos"] == {"404": 1}
     public = str(farma_log)
     assert all(
         s not in public

@@ -113,6 +113,15 @@ def read_consumption(db, segment, *, api=None, before=None, only_errors=False):
         + " GROUP BY api ORDER BY api",
         (segment,),
     ).fetchall()
+    counts = db.execute(
+        "SELECT api, http, count(*) AS total " + base + " GROUP BY api, http",
+        (segment,),
+    ).fetchall()
+    codes_by_api = {}
+    for row in counts:
+        codes_by_api.setdefault(row["api"], {})[str(row["http"])] = row["total"]
+    for row in summary:
+        row["codigos"] = codes_by_api.get(row["api"], {})
     trend = db.execute(
         """SELECT api, date_trunc('hour', ocorrido_em) AS hora,
                   count(*) FILTER (WHERE http BETWEEN 200 AND 299) AS sucesso,

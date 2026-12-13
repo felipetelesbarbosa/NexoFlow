@@ -1,11 +1,12 @@
 import type { Ambiente } from "./resumo";
 import { useEffect, useRef, useState } from "react";
 import {
-  Activity, Braces, ChevronRight, CircleAlert, CircleCheck,
+  Braces, ChevronRight, CircleAlert, CircleCheck,
   Radio, RefreshCw, Waypoints, X,
 } from "lucide-react";
 import { horaLocal } from "./resumo";
 import type { Segmento } from "./resumo";
+import { SourcesOverview, type Coverage } from "./consumo-fontes";
 
 const labels = { hub: "API do Hub", weni: "Webhook Weni" };
 const monitored = {
@@ -48,6 +49,7 @@ type Consumption = {
   serie: (Volume & { api: API; hora: string })[];
   requisicoes: RequestLog[];
   proximo: number | null;
+  cobertura_fontes?: Coverage;
 };
 
 const percent = new Intl.NumberFormat("pt-BR", {
@@ -115,27 +117,6 @@ function Status({ status }: { status: number }) {
       {success ? <CircleCheck size={14} aria-hidden="true" /> : <CircleAlert size={14} aria-hidden="true" />}
       HTTP {status}
     </span>
-  );
-}
-
-function Overview({ summaries }: { summaries: Consumption["resumo"] }) {
-  const totals = summaries.reduce((sum, row) => ({
-    total: sum.total + row.total, success: sum.success + row.sucesso, errors: sum.errors + row.erros,
-  }), { total: 0, success: 0, errors: 0 });
-  const stats = [
-    { label: "Requisições registradas", value: totals.total, icon: Activity, tone: "total" },
-    { label: "Respostas HTTP 2xx", value: totals.success, icon: CircleCheck, tone: "good" },
-    { label: "Respostas com erro", value: totals.errors, icon: CircleAlert, tone: "bad" },
-  ];
-  return (
-    <div className="api-overview" aria-label="Totais das últimas 24 horas">
-      {stats.map(({ label, value, icon: Icon, tone }) => (
-        <div className={`panel api-stat api-stat-${tone}`} key={label}>
-          <span className="api-stat-icon"><Icon size={18} aria-hidden="true" /></span>
-          <div><span>{label}</span><strong>{integer.format(value)}</strong></div>
-        </div>
-      ))}
-    </div>
   );
 }
 
@@ -259,7 +240,7 @@ export function ApiConsumption({ segment, ambiente }: { segment?: Segmento; ambi
       {error && <p className="error-panel" role="alert">Consulta de APIs indisponível. Confira seu acesso ou atualize o painel.</p>}
       {data && (
         <>
-        <Overview summaries={data.resumo} />
+        <SourcesOverview summaries={data.resumo} sources={data.cobertura_fontes} />
         <div className="api-section-heading">
           <h2>APIs monitoradas</h2>
           <span>Taxas calculadas sobre as chamadas registradas</span>
