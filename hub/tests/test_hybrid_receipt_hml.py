@@ -115,3 +115,40 @@ def test_interrupcao_real_do_iterador_preserva_ticket(
             ("AGUARDANDO", None)
         ]
         assert db.execute("SELECT count(*) FROM recibos").fetchone() == (1,)
+
+
+def test_503_depois_do_commit_reexporta_sem_repetir_fonte(api, monkeypatch, tmp_path):
+    import json
+
+    exportar = service.export_summary
+    consultas = []
+
+    def tarefa(path, weni, farm, now, **kw):
+        consultas.append(kw["execution_id"])
+        with closing(service.connect(path)) as db, db:
+            return service.save_receipt(
+                db, "incremental", now, {"estado": "conferido"},
+                execution_id=kw["execution_id"],
+            )
+
+    def falhar(*args):
+        raise OSError("privado")
+
+    monkeypatch.setattr(service, "reconcile_incremental", tarefa)
+    monkeypatch.setattr(service, "export_summary", falhar)
+    rota = BASE + "/incremental"
+    resposta = api.post(rota, headers=HEADERS)
+    assert resposta.status_code == 503 and "privado" not in resposta.text
+    assert not (tmp_path / "resumo.json").exists()
+    [gravado] = api.get(BASE + "/recibos/120", headers=HEADERS).json()
+    monkeypatch.setattr(service, "export_summary", exportar)
+    # Reabrir o volume com outra instância da aplicação.
+    with TestClient(service.create_app()) as nova:
+        assert nova.post(rota, headers=HEADERS).json() == gravado
+        assert nova.get(BASE + "/recibos/120", headers=HEADERS).json() == [gravado]
+        resumo = json.loads((tmp_path / "resumo.json").read_text())
+        assert resumo["rodadas"]["incremental"]["recibo"] == gravado["recibo"]
+        assert consultas == ["120"]
+        outra = nova.post(rota, headers={**HEADERS, "X-N8N-Execution-Id": "121"})
+        assert outra.status_code == 200 and outra.json()["recibo"] != gravado["recibo"]
+        assert consultas == ["120", "121"]
