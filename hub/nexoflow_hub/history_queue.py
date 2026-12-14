@@ -7,6 +7,7 @@ observações; mesmo com cardinalidade fechada não autorizam READY nem mutaçõ
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from contextlib import closing
@@ -96,14 +97,16 @@ class HistoryQueue:
                         self._new(a, b, 1, 10)
                     first = second
 
-    def due(self, now):
+    def due(self, now, *, mais_antiga=False):
         return self.db.execute(
             """SELECT j.id,j.inicio,j.fim,j.geracao,j.limite,j.total,j.paginas,
                                       p.pagina,p.tentativas
             FROM fila_janelas j JOIN fila_paginas p ON p.janela=j.id
             WHERE j.estado='pendente' AND p.estado='pendente' AND p.retomar<=?
-            ORDER BY p.tentativas, j.fim DESC,p.pagina LIMIT 1""",
-            (now,),
+            ORDER BY CASE WHEN ? THEN CASE WHEN p.tentativas>0 THEN 0 ELSE 1 END END,
+                     CASE WHEN ? AND p.tentativas>0 THEN p.retomar END,
+                     p.tentativas, j.fim DESC,p.pagina LIMIT 1""",
+            (now, mais_antiga, mais_antiga),
         ).fetchone()
 
     def _ainda_pendente(self, row):
@@ -354,12 +357,16 @@ def process(
     max_seconds=120,
     clock=time.time,
     monotonic=time.monotonic,
+    reservar_antigas=False,
 ):
     queue.superadas = 0
     deadline = monotonic() + max_seconds
     requests = 0
     while requests < max_requests and monotonic() < deadline:
-        row = queue.due(clock())
+        # A primeira vaga continua na política atual. Intercalar protege a
+        # leitura recente mesmo se o orçamento de tempo acabar antes da oitava.
+        antiga = reservar_antigas and requests in (1, 3, 5, 7)
+        row = queue.due(clock(), mais_antiga=antiga)
         if row is None:
             break
         _, a, b, _, limit, _, _, page, _ = row
@@ -410,7 +417,10 @@ def tick(path, query, cutoff, execution_id=None, *, production, cooldown=None):
         with farmalider_client_from_worker(
             production=production, cooldown=cooldown
         ) as farm:
-            summary = process(queue, lambda q, p, t: _read_page(farm, q, p, t))
+            summary = process(
+                queue, lambda q, p, t: _read_page(farm, q, p, t),
+                reservar_antigas=os.getenv("HUB_FARMA_HISTORY_OLD_QUOTA") == "4",
+            )
         summary |= {"recibo": receipt}
         with db:
             db.execute(
