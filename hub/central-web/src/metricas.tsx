@@ -147,10 +147,9 @@ function GraficoVendas({ report, indicador }: { report: Vendas; indicador: Indic
       node.height = Math.round(height * scale);
       ctx.scale(scale, scale);
       const vars = getComputedStyle(node);
-      const printing = window.matchMedia("print").matches;
-      const ink = printing ? "#344253" : vars.getPropertyValue("--muted").trim();
-      const grid = printing ? "#cbd4df" : vars.getPropertyValue("--chart-grid").trim();
-      const accent = printing ? "#0051fa" : vars.getPropertyValue("--accent").trim();
+      const ink = vars.getPropertyValue("--muted").trim();
+      const grid = vars.getPropertyValue("--chart-grid").trim();
+      const accent = vars.getPropertyValue("--accent").trim();
       const left = 50, right = width - 15, top = 16, bottom = height - 30;
       const min = Math.min(0, ...valores);
       const max = Math.max(1, ...valores);

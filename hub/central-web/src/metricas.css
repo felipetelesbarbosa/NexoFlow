@@ -197,32 +197,21 @@
 .metricas-table td.metricas-table-empty { text-align: left; color: var(--muted); white-space: normal; }
 
 @page { size: A4 portrait; margin: 12mm; }
-@page relatorio-vendas { size: A4 portrait; margin: 12mm; }
+@page relatorio-vendas { size: A4 portrait; margin: 12mm; background-color: var(--canvas); }
 @media print {
-  html:has(.metricas) { page: relatorio-vendas; color-scheme: light; background: #fff !important; }
-  :root:has(.metricas), :root[data-tema="grafite"]:has(.metricas) {
-    --canvas: #fff;
-    --panel: #fff;
-    --text: #1e2938;
-    --heading: #121c2a;
-    --soft: #344253;
-    --muted: #506074;
-    --line: #cfd7e2;
-    --thead: #eef2f7;
-    --blue: #0036d6;
-    --accent: #0051fa;
-    --active: #e6efff;
+  html:has(.metricas) {
+    page: relatorio-vendas;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
-  .metricas-page:has(.metricas) {
-    min-height: 0;
-    background: #fff;
-  }
+  :root:not([data-tema="grafite"]):has(.metricas) { --canvas: #fff; }
+  .metricas-page:has(.metricas) { min-height: 0; }
   .metricas-page:has(.metricas) > :is(.metricas-topbar, .skip),
   .metricas-export, .metricas-filter, .metricas-graph-controls, .metricas-search { display: none; }
-  html:has(.metricas) body, html:has(.metricas) #root { background: #fff; margin: 0; padding: 0; }
+  html:has(.metricas) body, html:has(.metricas) #root { margin: 0; padding: 0; }
   .metricas-page:has(.metricas) main { width: 100%; max-width: none; margin: 0; padding: 3mm 4mm; box-sizing: border-box; }
   .metricas-kicker .metricas-print-name { display: inline; padding: 0; font-size: inherit; background: none; }
-  .metricas { display: block; width: 100%; max-width: 100%; print-color-adjust: exact; }
+  .metricas { display: block; width: 100%; max-width: 100%; }
   .metricas-heading h1 { font-size: 24pt; }
   .metricas-source { overflow-wrap: anywhere; }
   .metrica-card { padding: 9px; }

@@ -87,22 +87,30 @@ test("A4 conserva a linha, o intervalo sem leitura e o ponto avulso nos dois tem
   for (const [tema,width] of [["claro",1280],["grafite",390]]) {
     await page.setViewportSize({width,height:844});
     await page.evaluate(tema=>document.documentElement.dataset.tema=tema,tema);
-    // Dois grupos de colunas azuis. A linha liga 1 e 2, o ponto representa o dia 5.
-    await expect.poll(()=>page.locator("canvas.metricas-chart").evaluate(canvas=>{
+    const cor = tema === "grafite" ? [1,203,198] : [0,81,250];
+    // A linha liga 1 e 2, o ponto representa o dia 5.
+    await expect.poll(()=>page.locator("canvas.metricas-chart").evaluate((canvas, cor)=>{
       const {width,height}=canvas;
       const pixels=canvas.getContext("2d").getImageData(0,0,width,height).data;
-      const azul=new Set();
+      const colunas=new Set();
       for(let i=0;i<pixels.length;i+=4)
-        if(pixels[i]===0 && pixels[i+1]===81 && pixels[i+2]===250 && pixels[i+3]>180)
-          azul.add(i/4%width);
+        if(pixels[i]===cor[0] && pixels[i+1]===cor[1] && pixels[i+2]===cor[2] && pixels[i+3]>180)
+          colunas.add(i/4%width);
       const grupos=[];
-      for(const x of [...azul].sort((a,b)=>a-b)) {
-        if (!azul.has(x-1)) grupos.push(0);
+      for(const x of [...colunas].sort((a,b)=>a-b)) {
+        if (!colunas.has(x-1)) grupos.push(0);
         grupos[grupos.length-1]++;
       }
       return grupos.map(n=>n>12 ? "linha" : "ponto");
-    })).toEqual(["linha","ponto"]);
+    },cor)).toEqual(["linha","ponto"]);
     const pdf=await page.pdf({preferCSSPageSize:true,printBackground:true});
+    const bbox=execFileSync("pdftotext",["-bbox","-","-"],{input:pdf,encoding:"utf8"});
+    const y=palavra=>Number(bbox.match(new RegExp('<word [^>]*yMin="([0-9.]+)"[^>]*>'+palavra+'</word>'))?.[1]);
+    const topo=Math.ceil(y("ponto")+12), altura=Math.floor(y("01/12")-topo);
+    expect(altura).toBeGreaterThan(80);
+    const imagem=execFileSync("pdftoppm",["-singlefile","-r","72","-x","72","-y",String(topo),
+      "-W","280","-H",String(altura),"-"],{input:pdf});
+    expect(imagem.includes(Buffer.from(cor))).toBe(true);
     const texto=execFileSync("pdftotext",["-layout","-","-"],{input:pdf,encoding:"utf8"});
     expect(texto).not.toContain("Delivery fechado");
     const diario=texto.split("Vendas por dia").at(-1).split("Cobertura por dia")[0];
