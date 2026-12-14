@@ -1335,6 +1335,30 @@ def test_recibo_lista_nula_nao_e_legado(pet, legado):
         diagnosticar(db)
 
 
+def repetir_em_processo_novo(esquema):
+    """Abre o executor sem a memória, a sessão ou os mocks do processo inicial."""
+    import os
+    from pathlib import Path
+    from unittest.mock import patch
+
+    import executor
+
+    assert executor.AMBIENTE == "homologacao"
+    assert esquema.startswith("pet_test_") and esquema.isidentifier()
+    dsn = Path(os.environ["HUB_TEST_DSN_FILE"]).read_text().strip()
+    with (
+        psycopg.connect(dsn, autocommit=True, options=f"-c search_path={esquema},pg_catalog") as db,
+        patch.object(executor, "sessao", side_effect=AssertionError("Acesso à fonte")),
+        patch.object(executor, "segredo", side_effect=AssertionError("Leitura externa")),
+    ):
+        assert db.info.dbname == "nexoflow_hub_hml"
+        assert db.execute("SELECT current_schema()").fetchone() == (esquema,)
+        return [
+            executor.executar_pedidos(db, "incremental", chave)
+            for chave in ("retomada", "concorrente")
+        ]
+
+
 @pytest.mark.parametrize("invertido", [False, True])
 def test_repasses_sobrevivem_a_concorrencia_reabertura_e_repeticao(
     pet, legado, clock, monkeypatch, invertido
@@ -1377,7 +1401,14 @@ def test_repasses_sobrevivem_a_concorrencia_reabertura_e_repeticao(
     clock.elapsed += 3600
     assert not pet.run("seguinte")["recebidas_do_noturno"]
     chamadas = pet.session.get.call_count
-    depois = estado(db)
+    from multiprocessing import get_context
+
+    depois, versoes = estado(db), controles(db)
+    esquema = db.execute("SELECT current_schema()").fetchone()[0]
+    with get_context("spawn").Pool(1) as pool:
+        leitura = pool.apply_async(repetir_em_processo_novo, (esquema,))
+        assert leitura.get(timeout=30) == [segundo, primeiro]
+    assert (estado(db), controles(db)) == (depois, versoes)
     assert pet.run("retomada") == segundo
     assert pet.run("concorrente") == primeiro
     assert pet.session.get.call_count == chamadas

@@ -183,3 +183,9 @@ O Incremental pode aguardar uma única vez até um segundo por rodada. Ele liber
 Em PostgreSQL descartável, execute `pytest hub/tests/test_pets_migracao.py -k reabertura` com o ambiente de testes do Hub. O ensaio confronta duas execuções de IDs distintos durante a pausa de meio segundo, abre novas sessões e repete ambas após uma terceira rodada. No lote novo, apenas a primeira execução a obter a trava recebe as duas prioridades. No lote antigo com inversão comprovada, nenhuma execução as recebe de novo. A falha simulada da origem mantém a necessidade de releitura.
 
 Na cópia, compare a prévia com o estado inicial, aplique e reverta pela mesma assinatura antes de consumir. Confira igualdade dos dados. Reaplique e teste os dois cenários com fontes simuladas. Depois de progresso novo, exija a recusa de reversão pela assinatura antiga e a preservação dos recibos. Esta prova não autoriza alternar leitores incompatíveis. Uma nova sessão de banco não substitui o ensaio de reinício da imagem.
+
+### Reentrega após reinício do processo
+
+A regressão de reabertura também inicia outro interpretador com `spawn` para cada cenário. Ele abre uma conexão no esquema descartável do teste, sem acesso à sessão HTTP nem aos arquivos do serviço. A reentrega dos dois IDs originais, depois de uma rodada posterior, deve devolver os mesmos recibos em ordem inversa de solicitação. O teste confronta pedidos, progresso, recibos, controles e versões das linhas antes e depois. Inclui o lote novo e o legado já consumido em ordem inversa.
+
+Na cópia privada, confira separadamente o reinício da imagem com o mesmo volume e banco. O ensaio em processo novo não valida a imagem instalada. Antes de qualquer consumo, compare o estado completo na ida e na volta. Depois de progresso, exija que o retorno pela assinatura antiga seja recusado e que o leitor anterior reconheça o progresso mais recente.
