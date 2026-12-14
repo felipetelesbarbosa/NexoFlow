@@ -25,3 +25,9 @@ A referência Web tem nove entradas, incluindo prévias. Em cópia da aplicaçã
 ## Precisão de Vendas no limite da API
 
 O teste no Chromium compara o detalhamento em tela com a extração de texto do A4 para o maior inteiro seguro em centavos. A divisão em ponto flutuante exibia R$ 90.071.992.547.409,90 em vez de R$ 90.071.992.547.409,91 e a tabela separava a fração na impressão. O leitor agora formata reais e centavos a partir do inteiro. A tabela diária usa colunas compactas no A4 a partir de doze algarismos na parte inteira em reais. Ao portar, confira também produtos terminados em ,87 e frete de R$ 0,04 na mesma linha do dia. O formato da API permanece intacto.
+
+## Cobertura por dia em Vendas
+
+A impressão apresenta as datas sem cobertura e os fechamentos comprovados em uma seção separada da tabela de valores. Só informe “Delivery fechado” com cobertura completa de data passada, indicação explícita de fechamento, ausência de venda e nenhuma pendência. Uma indicação de fechamento sem cobertura não vale como prova. Dias não confirmados não ganham ponto no gráfico nem linha de venda zero. Os valores já confirmados e os centavos continuam visíveis.
+
+O ensaio em Chromium inclui 06 e 13/12 como datas sintéticas sem cobertura, uma data com fechamento comprovado e outra com fechamento alegado e consulta pendente. A prova se refere à aplicação de referência. O aceite do seletor de 11 seções exige a árvore integral instalada, mesma revisão nos PDFs e celular físico.

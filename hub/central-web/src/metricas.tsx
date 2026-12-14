@@ -39,6 +39,20 @@ const dataBr = (data: string) => data.split("-").reverse().join("/");
 const umDia = 86400000;
 const emissaoFutura = "Há pedidos com data de emissão futura em Belém. Confira a origem antes de consolidar as vendas.";
 
+function intervalos(dias: string[]) {
+  const grupos: { inicio: string; fim: string }[] = [];
+  for (const dia of dias) {
+    const anterior = grupos.at(-1);
+    if (anterior && Date.parse(dia) - Date.parse(anterior.fim) === umDia) {
+      anterior.fim = dia;
+    } else {
+      grupos.push({ inicio: dia, fim: dia });
+    }
+  }
+  return grupos.map(({ inicio, fim }) => inicio === fim
+    ? dataBr(inicio) : `${dataBr(inicio)} a ${dataBr(fim)}`).join(", ");
+}
+
 function lerVendas(data: Vendas, periodo: Periodo) {
   conferirPublicacao(data, periodo);
   const valido = (row: Totais) =>
@@ -73,18 +87,27 @@ function lerVendas(data: Vendas, periodo: Periodo) {
   // Preservar as vendas parciais e não transformar um fechamento em venda zero.
   const porDia = new Map(data.dias.filter(d => d.pedidos > 0).map(d => [d.data, d]));
   let completos = 0;
+  const fechados: string[] = [];
+  const situacoes = new Map(leituras.map(d => [d.data, d.situacao]));
+  const semCobertura: string[] = [];
+  for (let cursor = Date.parse(data.inicio); cursor <= Date.parse(data.fim); cursor += umDia) {
+    const dia = new Date(cursor).toISOString().slice(0, 10);
+    const situacao = situacoes.get(dia);
+    if (dia <= hoje && (!situacao || situacao === "sem_cobertura")) semCobertura.push(dia);
+  }
   for (const d of leituras) {
     if (d.situacao !== "completo" || d.data >= hoje || d.pedidos_pendentes ||
         d.vinculos_pendentes || d.quantidade_desconhecida) continue;
     const venda = porDia.has(d.data);
     if (venda && d.funcionamento === "fechado") continue;
     completos++;
+    if (d.funcionamento === "fechado") fechados.push(d.data);
     if (!venda && d.funcionamento !== "fechado") {
       porDia.set(d.data, { data: d.data, pedidos: 0, produtos_centavos: 0, frete_centavos: 0, faturamento_centavos: 0 });
     }
   }
   const dias = Array.from(porDia.values()).sort((a, b) => a.data.localeCompare(b.data));
-  return { ...data, dias, futuro: data.fim > hoje,
+  return { ...data, dias, semCobertura, fechados: fechados.sort(), futuro: data.fim > hoje,
     integral: completos === 1 + (Date.parse(data.fim) - Date.parse(data.inicio)) / umDia };
 }
 
@@ -403,6 +426,13 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
                   ))}</tbody>
                 </table>
               </div>
+            </section>
+          )}
+          {pagina === "vendas" && (vendas.semCobertura.length > 0 || vendas.fechados.length > 0) && (
+            <section className="panel metricas-section" aria-label="Cobertura por dia">
+              <h2>Cobertura por dia</h2>
+              {vendas.semCobertura.length > 0 && <p><strong>Sem cobertura</strong> · {intervalos(vendas.semCobertura)}</p>}
+              {vendas.fechados.length > 0 && <p><strong>Delivery fechado</strong> · {intervalos(vendas.fechados)}</p>}
             </section>
           )}
 

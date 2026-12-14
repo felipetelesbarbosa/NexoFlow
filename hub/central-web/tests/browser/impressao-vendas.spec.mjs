@@ -105,8 +105,8 @@ test("A4 conserva a linha, o intervalo sem leitura e o ponto avulso nos dois tem
     const pdf=await page.pdf({preferCSSPageSize:true,printBackground:true});
     const texto=execFileSync("pdftotext",["-layout","-","-"],{input:pdf,encoding:"utf8"});
     expect(texto).not.toContain("Delivery fechado");
-    expect(texto).not.toContain("03/12/2026");
-    const diario=texto.split("Vendas por dia").at(-1);
+    const diario=texto.split("Vendas por dia").at(-1).split("Cobertura por dia")[0];
+    expect(diario).not.toContain("03/12/2026");
     for(const data of ["01","02","05"]) {
       const linha=diario.split("\n").find(l=>l.includes(data+"/12/2026"));
       expect(linha).toContain("R$ 98.765.432.100,00");
@@ -140,4 +140,41 @@ test("Vendas preserva o último centavo do maior inteiro seguro na tela e em A4"
     expect(tabela).toContain(valor);
     expect(texto.split("Vendas por dia").at(-1)).toContain("R$ " + valor);
   }
+});
+
+test("A impressão distingue datas sem cobertura e fechamento comprovado", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-12-14T15:00:00-03:00"));
+  await page.route("**/api/central/v1/sessao", route => route.fulfill({ json: {
+    ambientes: ["homologacao"], papel: "convidado_metricas", hub_disponivel: false, metricas_farma: true,
+  }}));
+  await page.route("**/api/central/v1/metricas/vendas?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const venda = { pedidos: 1, produtos_centavos: 9888, frete_centavos: 13, faturamento_centavos: 9901 };
+    return route.fulfill({ json: {
+      inicio: params.get("inicio"), fim: params.get("fim"), segmento: "FARMA", sintetico: true,
+      fonte: "data_studio_producao", revisao: "f3f4cbfd-eb3d-4c37-973c-b17190c3fe27", versao: 61,
+      totais: venda, dias: [{ data: "2026-12-05", ...venda }],
+      cobertura: { dias: Array.from({length: 12}, (_, i) => {
+        const n = i + 1;
+        const data = `2026-12-${String(n).padStart(2, "0")}`;
+        if (n === 6) return { data, situacao: "sem_cobertura", funcionamento: "fechado" };
+        if (n === 7) return { data, situacao: "completo", funcionamento: "fechado" };
+        if (n === 8) return { data, situacao: "completo", funcionamento: "fechado", pedidos_pendentes: 1 };
+        return { data, situacao: "parcial" };
+      }) },
+    }});
+  });
+  await page.goto("/#metricas");
+  const area = page.getByRole("region", { name: "Cobertura por dia" });
+  await expect(area).toContainText(/Sem cobertura.*06\/12\/2026.*13\/12\/2026/, { timeout: 2500 });
+  await expect(area).toContainText(/Delivery fechado.*07\/12\/2026/);
+  await expect(area).not.toContainText("08/12/2026");
+  await expect(page.locator(".metricas-detail tbody")).toContainText("99,01");
+  await page.emulateMedia({media: "print"});
+  await page.addStyleTag({content: "@media print {html {width:186mm !important}}"});
+  const pdf = await page.pdf({preferCSSPageSize: true});
+  const texto = execFileSync("pdftotext", ["-layout", "-", "-"], { input: pdf, encoding: "utf8" });
+  expect(texto).toMatch(/Sem cobertura.*06\/12\/2026.*13\/12\/2026/);
+  expect(texto).toMatch(/Delivery fechado.*07\/12\/2026/);
+  expect(texto).toContain("99,01");
 });
