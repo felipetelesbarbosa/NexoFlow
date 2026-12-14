@@ -59,6 +59,7 @@ def _text(dt):
 class HistoryQueue:
     def __init__(self, db):
         self.db = db
+        self.superadas = 0
         db.execute("PRAGMA foreign_keys=ON")
         db.executescript(SCHEMA)
 
@@ -84,6 +85,7 @@ class HistoryQueue:
         )
         ranges = ((start, old_end), (now - timedelta(hours=24), now))
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
             for first, last in ranges:
                 while first < last:
                     second = first + timedelta(hours=1)
@@ -104,10 +106,73 @@ class HistoryQueue:
             (now,),
         ).fetchone()
 
+    def _ainda_pendente(self, row):
+        # Reservar o escritor somente depois do HTTP. Uma segunda conexão pode
+        # ter avançado, adiado ou substituído a página durante a consulta.
+        self.db.execute("BEGIN IMMEDIATE")
+        atual = self.db.execute(
+            """SELECT j.id,j.inicio,j.fim,j.geracao,j.limite,j.total,j.paginas,
+                      p.pagina,p.tentativas
+               FROM fila_janelas j JOIN fila_paginas p ON p.janela=j.id
+               WHERE j.id=? AND p.pagina=? AND j.estado='pendente'
+                 AND p.estado='pendente' AND NOT EXISTS (
+                    SELECT 1 FROM fila_janelas nova
+                    WHERE nova.inicio=j.inicio AND nova.fim=j.fim
+                      AND nova.geracao>j.geracao)""",
+            (row[0], row[7]),
+        ).fetchone()
+        if atual != row:
+            self.superadas += 1
+            return False
+        return True
+
+    def _comprovada(self, ident, query, total, pages):
+        # Manter o formato de recibo da versão anterior. A ordem da resposta
+        # corresponde à ordem de inserção dos itens de cada página.
+        cursor = self.db.execute(
+            """SELECT pagina,recebido,recibo FROM fila_paginas
+               WHERE janela=? ORDER BY pagina""",
+            (ident,),
+        )
+        vistas = set()
+        quantidade = 0
+        for numero, recebido, recibo in cursor:
+            quantidade += 1
+            esperado = min(query.limit, total - (numero - 1) * query.limit)
+            if numero != quantidade or esperado != recebido:
+                return False
+            itens = []
+            for pedido, valor in self.db.execute(
+                """SELECT pedido,registro FROM fila_pedidos
+                   WHERE janela=? AND pagina=? ORDER BY rowid""",
+                (ident, numero),
+            ):
+                try:
+                    registro = json.loads(valor)
+                except (ValueError, TypeError, RecursionError):
+                    return False
+                if (
+                    not isinstance(registro, dict)
+                    or registro.get("id") != pedido
+                    or registro.get("segment") != "FARMA"
+                    or registro.get("state") not in ("valido", "cancelado")
+                    or not registro.get("owner")
+                    or not query.contains(registro.get("date"))
+                    or pedido in vistas
+                ):
+                    return False
+                vistas.add(pedido)
+                itens.append(registro)
+            if len(itens) != esperado or digest(itens) != recibo:
+                return False
+        return quantidade == max(1, pages) and len(vistas) == total
+
     def _fail(self, row, now, http, reason, *, split=False):
         ident, a, b, generation, limit, _, _, page, attempts = row
         delay = min(6 * 3600, 1800 * 2 ** min(attempts, 4))
         with self.db:
+            if not self._ainda_pendente(row):
+                return
             self.db.execute(
                 """UPDATE fila_paginas SET tentativas=tentativas+1,retomar=?,http=?,motivo=?,observado=?
                 WHERE janela=? AND pagina=?""",
@@ -155,6 +220,8 @@ class HistoryQueue:
         ):
             # Totais divergentes invalidam a união. Preservar a geração anterior.
             with self.db:
+                if not self._ainda_pendente(row):
+                    return
                 self.db.execute(
                     "UPDATE fila_janelas SET estado='revisao' WHERE id=?", (ident,)
                 )
@@ -164,6 +231,8 @@ class HistoryQueue:
                     (observed.timestamp() + 1800, new),
                 )
             return
+        if len(rows) != min(limit, total - (page - 1) * limit):
+            raise ProbePending("FILA_PAGINA_INCOMPLETA")
         records = []
         for raw in rows:
             header = raw["capa"]
@@ -172,8 +241,12 @@ class HistoryQueue:
             ):
                 raise ProbePending("FILA_CONTEXTO_DIVERGENTE")
             record = normalize_order(raw, "FARMA", observed.isoformat())
+            if record["state"] not in ("valido", "cancelado"):
+                raise ProbePending("FILA_PEDIDO_INCOMPLETO")
             records.append(record)
         with self.db:
+            if not self._ainda_pendente(row):
+                return
             self.db.execute(
                 "UPDATE fila_janelas SET total=?,paginas=? WHERE id=?",
                 (total, pages, ident),
@@ -211,11 +284,7 @@ class HistoryQueue:
                 (ident,),
             ).fetchone()[0]
             if not pending:
-                count, unique = self.db.execute(
-                    "SELECT count(*),count(DISTINCT pedido) FROM fila_pedidos WHERE janela=?",
-                    (ident,),
-                ).fetchone()
-                if count == unique == total:
+                if self._comprovada(ident, query, total, pages):
                     self.db.execute(
                         "UPDATE fila_janelas SET estado='observada' WHERE id=?",
                         (ident,),
@@ -244,6 +313,7 @@ class HistoryQueue:
         )
         return {
             "janelas": windows,
+            "respostas_superadas": self.superadas,
             "paginas": pages,
             "pendencias": pending_codes,
             "estado": "parcial" if windows.get("pendente", 0) else "observada",
@@ -285,6 +355,7 @@ def process(
     clock=time.time,
     monotonic=time.monotonic,
 ):
+    queue.superadas = 0
     deadline = monotonic() + max_seconds
     requests = 0
     while requests < max_requests and monotonic() < deadline:
