@@ -100,9 +100,13 @@ class HistoryQueue:
     def due(self, now, *, mais_antiga=False):
         return self.db.execute(
             """SELECT j.id,j.inicio,j.fim,j.geracao,j.limite,j.total,j.paginas,
-                                      p.pagina,p.tentativas
+                                      p.pagina,p.tentativas,p.retomar
             FROM fila_janelas j JOIN fila_paginas p ON p.janela=j.id
             WHERE j.estado='pendente' AND p.estado='pendente' AND p.retomar<=?
+              AND NOT EXISTS (
+                SELECT 1 FROM fila_janelas nova
+                WHERE nova.inicio=j.inicio AND nova.fim=j.fim
+                  AND nova.geracao>j.geracao)
             ORDER BY CASE WHEN ? THEN CASE WHEN p.tentativas>0 THEN 0 ELSE 1 END END,
                      CASE WHEN ? AND p.tentativas>0 THEN p.retomar END,
                      p.tentativas, j.fim DESC,p.pagina LIMIT 1""",
@@ -115,7 +119,7 @@ class HistoryQueue:
         self.db.execute("BEGIN IMMEDIATE")
         atual = self.db.execute(
             """SELECT j.id,j.inicio,j.fim,j.geracao,j.limite,j.total,j.paginas,
-                      p.pagina,p.tentativas
+                      p.pagina,p.tentativas,p.retomar
                FROM fila_janelas j JOIN fila_paginas p ON p.janela=j.id
                WHERE j.id=? AND p.pagina=? AND j.estado='pendente'
                  AND p.estado='pendente' AND NOT EXISTS (
@@ -171,7 +175,7 @@ class HistoryQueue:
         return quantidade == max(1, pages) and len(vistas) == total
 
     def _fail(self, row, now, http, reason, *, split=False):
-        ident, a, b, generation, limit, _, _, page, attempts = row
+        ident, a, b, generation, limit, _, _, page, attempts, _ = row
         delay = min(6 * 3600, 1800 * 2 ** min(attempts, 4))
         with self.db:
             if not self._ainda_pendente(row):
@@ -211,7 +215,8 @@ class HistoryQueue:
             expected_total,
             expected_pages,
             page,
-            attempts,
+            _,
+            _,
         ) = row
         query = HistoryQuery("FARMA", a, b, limit)
         rows, total, pages = page_envelope(payload, query, page)
@@ -369,7 +374,7 @@ def process(
         row = queue.due(clock(), mais_antiga=antiga)
         if row is None:
             break
-        _, a, b, _, limit, _, _, page, _ = row
+        _, a, b, _, limit, _, _, page, _, _ = row
         query = HistoryQuery("FARMA", a, b, limit)
         requests += 1
         try:
