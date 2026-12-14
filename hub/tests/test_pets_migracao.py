@@ -1333,3 +1333,54 @@ def test_recibo_lista_nula_nao_e_legado(pet, legado):
     )
     with pytest.raises(ValueError, match="corrompida"):
         diagnosticar(db)
+
+
+@pytest.mark.parametrize("invertido", [False, True])
+def test_repasses_sobrevivem_a_concorrencia_reabertura_e_repeticao(
+    pet, legado, clock, monkeypatch, invertido
+):
+    """Duas execuções distintas disputam o mesmo lote durante a espera curta."""
+    import executor
+
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=invertido)
+    if invertido:
+        inverter_recebimento(db)
+        legado["conferir_ordem_legada"] = True
+    inicial = estado(db)
+    plano = migrar(db, legado)
+    assert estado(db) == inicial
+    chave = plano["sha256"]
+    migrar(db, legado, aplicar=chave)
+    migrar(db, legado, reverter=chave)
+    assert estado(db) == inicial
+    migrar(db, legado, aplicar=chave)
+    clock.elapsed = 89.5
+    pet.session.get.side_effect = lambda url, **kw: response(kw["params"], status=500)
+    lote = []
+
+    def disputar(s):
+        assert s == 0.5 and not lote
+        clock.elapsed += s
+        lote.append(pet.run("concorrente"))
+
+    monkeypatch.setattr(executor, "sleep", disputar)
+    segundo = pet.run("retomada")
+    assert len(lote) == 1
+    primeiro = lote[0]
+    assert primeiro["recebidas_do_noturno"] == (
+        [] if invertido else ["legado-12", "legado-7"]
+    )
+    assert not segundo["recebidas_do_noturno"]
+    # O executor abre uma sessão nova a cada chamada. O recibo persistido
+    # deve bastar para as duas reentregas, inclusive depois de novo progresso.
+    clock.elapsed += 3600
+    assert not pet.run("seguinte")["recebidas_do_noturno"]
+    chamadas = pet.session.get.call_count
+    depois = estado(db)
+    assert pet.run("retomada") == segundo
+    assert pet.run("concorrente") == primeiro
+    assert pet.session.get.call_count == chamadas
+    with pytest.raises(ValueError):
+        migrar(db, legado, reverter=chave)
+    assert estado(db) == depois
