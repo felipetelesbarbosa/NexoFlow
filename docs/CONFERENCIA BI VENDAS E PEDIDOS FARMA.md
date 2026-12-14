@@ -9,6 +9,20 @@ O Work encontrou um resumo diário acima da receita de produtos e um pedido dupl
 - `farma.ds_bi_pedidos` projeta o cabeçalho histórico vigente uma vez por ID oficial e aplica as exclusões. Reutiliza metadados operacionais do mesmo cliente quando a associação é inequívoca. Sem histórico, chaves concorrentes que não permitem identificar a venda com segurança produzem erro de leitura. Registros de contingência sem ID conservam sua chave.
 - Os dois nomes, tipos, campos, permissões e dependências das fontes permanecem compatíveis. O modo de consulta ABC, a visão de LTV e o conector Apps Script conservam o contrato em uso.
 
+### Emissão, confirmação e pagamento
+
+No Analytics de FARMA e PET, a venda pertence ao dia da emissão do pedido em Belém. `farmalider_confirmado_em` registra quando a API foi consultada. O pedido confirmado pela API entra na série pelos estados válidos de venda, inclusive `-1` (pendente de pagamento). Os campos `faturamento_total`, `faturamento` e `faturamento_confirmado_api` de `BI_Vendas` representam o mesmo valor para manter a compatibilidade dos relatórios. Somá-los duplicaria a receita.
+
+O controle `ultima_execucao_fechamento_vendas` registra a data de emissão, o instante da observação e a base da taxa para o dia da carga. Dentro do valor emitido observado, destaca os pedidos já concluídos (estado `2`) e os pendentes de pagamento (estado `-1`). Os demais estados válidos também entram no emitido. Forma de pagamento, conclusão e consulta à API não comprovam liquidação. O campo `valor_pago` fica nulo até existir uma fonte de pagamento com vínculo ao pedido, data e valor. O controle descreve a última observação e não substitui uma série histórica de pagamentos.
+
+O agregador exige valores financeiros não negativos, legíveis e representáveis em centavos. Frete ausente continua valendo zero. Sem total de faturamento registrado, usa produtos mais frete. Se o valor registrado em `valor_total_faturamento` divergir da soma, mantém o registrado e informa a diferença no aviso da venda. Um total bruto divergente em `total_api` também gera aviso e não substitui o faturamento calculado pela integração. O aviso traz a chave de venda usada no BI, a fonte e a diferença com sinal. O histórico paginado mantém sua própria validação de cabeçalho.
+
+### Taxa de confirmação diária
+
+No Analytics de FARMA e PET, `taxa_confirmacao_pct` usa a quantidade de pedidos confirmados dividida pelo total de pedidos elegíveis distintos do dia, em percentual. Um pedido `NAO_CONFIRMADO_API` entra apenas no denominador se passar pelos mesmos critérios de identidade, chave, validação e estado de venda. Cancelamentos, pagamento zero e erros de validação ficam de fora. Uma venda de R$ 105 e uma pendência elegível resultam em 50%, uma venda, faturamento de R$ 105 e tíquete médio de R$ 105.
+
+Sem candidato elegível, o Analytics deixa a taxa indisponível. Havendo apenas candidatos pendentes, a taxa é 0%. A visão FARMA conserva a taxa de `BI_Vendas` quando as contagens de pedidos e confirmações da projeção ativa coincidem com o número de vendas conciliadas do dia. Se faltar o resumo ou houver divergência, a consulta diária mantém os valores financeiros e devolve a taxa nula. Agregar taxas sem cobertura continua bloqueado. A quantidade de candidatos não consta do resumo publicado. Por isso, a conferência das contagens não comprova a identidade de todos os candidatos nem corrige uma taxa antiga calculada com a regra anterior. A correção desses dias requer recalcular e publicar o resumo a partir dos pedidos de origem.
+
 ## Procedimento para o Work
 
 Executar na VPS pelo canal privado existente. O Work registrou os cinco desvios na READY v2. Conferir seu UUID no recibo da recuperação e na publicação ativa, e registrar SHA da imagem anterior do **leitor FARMA**, cópia do relatório e corte em America/Belem. Se a versão já mudou, obter os controles do novo corte antes de prosseguir. Usar primeiro o ambiente de homologação representativo quando disponível. Em banco compartilhado, instalar as definições altera imediatamente a leitura daqueles que já consultam essas duas visões PostgreSQL.

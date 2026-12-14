@@ -1124,6 +1124,9 @@ def check_windows_lifecycle() -> None:
 def check_weni_update_safety() -> None:
     client_text = read("app/weni_client.py")
     update_text = read("app/weni_update.py")
+    if not re.search(r"^REVIEW_SCHEMA_VERSION = 7$", update_text, re.MULTILINE):
+        fail("A revisão Weni exige o formato 7 com verificação dos arquivos do plano.")
+        return
     runner_text = read("app/run_update_weni.py")
     batch_text = read("comandos/atualizar_weni.bat")
 
@@ -1201,7 +1204,6 @@ def check_weni_update_safety() -> None:
         '"contact_urn_facebook"',
         '"contact_canal_principal"',
         "_sync_contact_channel_fields",
-        "REVIEW_SCHEMA_VERSION = 6",
     ]:
         if required not in update_text:
             fail(
@@ -1431,7 +1433,11 @@ def check_weni_update_safety() -> None:
         "load_review_snapshot",
         "_prepare_frozen_plan_for_apply",
         "_plan_digest",
-        "REVIEW_SCHEMA_VERSION = 6",
+        "_publish_locked_review",
+        "_recover_review",
+        "_protect_review_file",
+        '"report_sha256"',
+        '"review_version"',
         "frozen_apply = bool(apply and require_review is not None)",
         "conflict_skipped",
         "pending_conflict_uuids",

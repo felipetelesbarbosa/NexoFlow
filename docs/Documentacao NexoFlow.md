@@ -1,4 +1,4 @@
-# NexoFlow 1.5.30 — Guia de operação
+# NexoFlow Windows — Guia de operação
 
 O NexoFlow integra Weni e a API FarmaLíder para **FarmaLíder e Pets Líder**, mantendo dados separados por perfil. O objetivo é manter contatos e pedidos atualizados e publicar no PostgreSQL privado da VPS para o NexoFlow Métricas.
 
@@ -17,17 +17,17 @@ os limites em [Exclusões de publicação](EXCLUSOES%20PUBLICACAO%20HISTORICO.md
 | Aplicativo | Uso |
 | --- | --- |
 | **Weni** | Atualizar cadastros, pedidos e grupos; excluir duplicados confirmados após revisão. |
-| **Analytics** | Atualizar a base, o histórico de pedidos e as tabelas analíticas do Sheets. |
+| **Analytics** | Atualizar a base, o histórico de pedidos e os indicadores no PostgreSQL da VPS. |
 | **Planilha** | Revalidar exports de conversas e contatos antes de atualizar Weni ou Analytics. |
 | **Recompra** | Revisar e aplicar a elegibilidade das campanhas FarmaLíder D+25 e Pets Líder D+30. |
 | **Noturno** | Executar Weni, Analytics e Recompra na marca escolhida sem confirmações durante a carga. |
 | **Terminal** | Executar comandos, consultar dados e diagnosticar a instalação. |
 
-## Atualização 1.5.30
+## Quem pode gravar
 
-Corrige o bloqueio `PASTA_OU_PERMISSOES_ALTERADAS` no histórico: a pasta das continuações é conferida pelo usuário OAuth que aprovou sua criação. A conta de serviço continua precisando editar o arquivo; sua visão de pasta não é comparada à de outra conta. A retomada também reconfere o compartilhamento privado. Mudança real de pasta, acesso removido, falha de leitura, conteúdo inesperado ou revisão alterada continuam bloqueando.
+Confirme o responsável pela escrita antes de executar qualquer carga. Mantenha o Windows em espera quando o Hub for o responsável ou a exclusividade não estiver demonstrada. Uma conexão bem-sucedida e a ausência de revisões pendentes não bloqueiam as rotinas na nuvem. O Noturno aplica as alterações sem nova confirmação.
 
-O diagnóstico do operador confirmou as três continuações na pasta aprovada, controles íntegros e todos os lotes pendentes. A recuperação foi reproduzida com dados sintéticos, usando os validadores reais e as duas autoridades do Drive. Atualize por **Preserve**, execute `--planilhas reconciliar` na **mesma revisão**, aplique um lote com `--max-lotes 1` e confira antes de continuar. Não copiar módulos, alterar assinaturas/journals ou gerar outro plano sobre a publicação WRITING. Consulte o [diagnóstico e a retomada](DIAGNOSTICO%20ACESSOS%20HISTORICO.md).
+A conferência é feita no Métricas, pelo mesmo segmento, ambiente, período e revisão. O importador de arquivos locais XLSX da Weni continua disponível. O PostgreSQL da VPS é o único destino de publicação.
 
 ## Antes de começar
 
@@ -61,7 +61,7 @@ Sem exports, execute as etapas necessárias pelos aplicativos e dispense a etapa
 
 1. Execute **NexoFlow Weni** para atualizar contatos, pedidos e grupos.
 2. Execute **NexoFlow Recompra** quando precisar revisar a campanha Farma D+25 ou Pets D+30.
-3. Execute **NexoFlow Analytics** para refletir as alterações no Sheets.
+3. Execute **NexoFlow Analytics** para publicar no PostgreSQL da VPS.
 4. Confira os dados publicados no NexoFlow Métricas.
 
 A atualização da Recompra após a Weni pode ser habilitada na configuração; confira o resultado antes de executá-la novamente. Os [guias dos aplicativos](README.md) detalham suas opções.
@@ -122,23 +122,3 @@ O NexoFlow é distribuído sem chaves, tokens ou credenciais. Configure seus pr�
 ## Anúncios Meta e IA Manager
 
 A rotina Weni reconcilia eventos CTWA nos dois segmentos, e o Analytics mantém os campos na Base_Contatos, nos pedidos e no BI_Ads do Dashboard correto. O Noturno usa as mesmas etapas. Consulte [regras e instruções de Oscarzinho e Lili](RASTREAMENTO_META.md).
-
-
-### Publicador histórico — correção 1.5.23
-
-A release 1.5.21 existe e permanece preservada. A atualização 1.5.23 corrige a
-leitura do marcador oficial Google com locationType=SPREADSHEET, acrescenta
-diagnóstico das origens e pré-voo antes de qualquer escrita e
-mantém continuações, piloto, retomada e rollback. Após o pacote aprovado, o Work
-inicia FARMA comercial com um lote e conferência, sem nova carga anual. PET
-comercial permanece posterior. Consulte o [roteiro atualizado](PUBLICADOR%20HISTORICO%20SQLITE%20SHEETS.md).
-
-
-## Retomada do histórico na 1.5.29
-
-Consulte a [correção de grade e retomada 1.5.29](CORRECAO%20GRADE%20HISTORICO%201.5.29.md). Atualizar pelo Setup Preserve; manter a mesma revisão e snapshot. Zero lotes confirmados não valida o piloto; envios incertos continuam bloqueando reconciliação entre publicadores. Não apagar backups, editar assinaturas ou preparar nova coleta para contornar falhas.
-
-
-## Ritmo preventivo do Sheets na 1.5.30
-
-A publicação histórica controla a frequência HTTP, compartilha pausas por 429 entre os comandos de histórico da instalação e mantém o contrato de revisão da 1.5.29. Atualizar em Preserve; conferir o estado e retomar a mesma revisão, sem repetir a coleta. O contador HTTP não equivale a lotes confirmados. Consulte o [diagnóstico e os comandos de retomada](COTAS%20SHEETS%20HISTORICO%201.5.30.md).

@@ -1,3 +1,5 @@
+> **Referência histórica encerrada.** Os arquivos do Google Sheets, os scripts de integração e os painéis do Looker Studio foram retirados de uso. Desconsidere as instruções antigas de criação, conexão e recuperação abaixo. FarmaLíder e Pets Líder publicam exclusivamente no [PostgreSQL privado da VPS](OPERACAO_WINDOWS_VPS.md) e usam o NexoFlow Métricas.
+
 # NexoFlow 1.5.15 — Arquivos Google Sheets separados
 
 | Arquivo | Abas |

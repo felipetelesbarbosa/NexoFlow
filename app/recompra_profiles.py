@@ -42,12 +42,17 @@ class RecompraProfile:
         return Path("logs") if self.segment == "FARMA" else Path("logs/PET")
 
 
+_PROFILES = {
+    "FARMA": RecompraProfile("FARMA", DAYS["FARMA"], "FarmaLíder"),
+    "PET": RecompraProfile("PET", DAYS["PET"], "Pets Líder"),
+}
+RECOMPRA_GROUPS = tuple(profile.group for profile in _PROFILES.values())
+
+
 def profile_for(segment="FARMA"):
-    if segment == "FARMA":
-        return RecompraProfile("FARMA", DAYS["FARMA"], "FarmaLíder")
-    if segment == "PET":
-        return RecompraProfile("PET", DAYS["PET"], "Pets Líder")
-    raise ValueError("Perfil deve ser FARMA ou PET.")
+    if segment not in _PROFILES:
+        raise ValueError("Perfil deve ser FARMA ou PET.")
+    return _PROFILES[segment]
 
 
 def profile_settings(settings, segment):

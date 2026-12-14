@@ -386,3 +386,222 @@ def test_empty_json_404_completes_window_and_later_task_finds_orders(store, segm
     assert found["resultado"]["received"] == 3
     assert found["resultado"]["faturamento_centavos"] == 24000
     assert store.get(segment, first["id"])["resultado"]["received"] == 0
+
+
+class CustomerSource(SyntheticHistorySource):
+    def __init__(self, oid, owner):
+        super().__init__(1)
+        self.oid = oid
+        self.owner = owner
+
+    def get_pedidos_history(self, query, page):
+        data = super().get_pedidos_history(query, page)
+        row = data["pedidos"][0]
+        row["capa"].update(id=self.oid, codCliente=self.owner)
+        row["itens"][0]["codPedido"] = self.oid
+        return data
+
+
+def read_window(store, segment, day, source):
+    create(store, segment, {"inicio": day, "fim": day, "reiniciar": True})
+    task = store.claim()
+    run_history(store, task, source=source)
+    return store.get(segment, task["id"])
+
+
+@pytest.mark.parametrize("segment", ["PET", "FARMA"])
+def test_missing_customer_recovery_is_idempotent_and_cannot_transfer_sales(
+    store, segment
+):
+    def reread(owner):
+        return read_window(store, segment, "2026-11-01", CustomerSource(1, owner))
+
+    missing = reread(None)
+    assert missing["estado"] == "parcial"
+    assert missing["resultado"]["pendencias"] == 1
+    assert missing["resultado"]["pedidos_validos"] == 0
+
+    for _ in range(2):
+        confirmed = reread(10)
+        assert confirmed["estado"] == "concluida"
+        assert confirmed["resultado"]["pendencias"] == 0
+        assert confirmed["resultado"]["faturamento_centavos"] == 8000
+        assert confirmed["resultado"]["clientes_oficiais"] == 1
+
+    conflict = reread(20)
+    assert conflict["estado"] == "parcial"
+    assert conflict["resultado"]["pendencias"] == 1
+    with store.connect() as db:
+        customer = db.execute(
+            "SELECT cliente_id,registro FROM hub.historico_pedidos"
+        ).fetchone()
+        assert customer["cliente_id"] == customer["registro"]["owner"] == "10"
+        assert (
+            db.execute("SELECT motivo FROM hub.historico_pendencias").fetchone()[
+                "motivo"
+            ]
+            == "CLIENTE_OFICIAL_CONFLITANTE"
+        )
+        assert db.execute(
+            "SELECT cliente_id,valor_centavos,compras FROM hub.historico_ltv"
+        ).fetchall() == [{"cliente_id": "10", "valor_centavos": 8000, "compras": 1}]
+        assert (
+            db.execute("SELECT count(*) AS n FROM hub.historico_revisoes").fetchone()[
+                "n"
+            ]
+            == 1
+        )
+
+
+def test_history_window_counts_only_its_own_ids_and_preserves_segment_backlog(store):
+    first = read_window(store, "PET", "2026-11-01", CustomerSource(1, None))
+    assert first["estado"] == "parcial"
+    second = read_window(store, "PET", "2026-11-02", CustomerSource(2, 20))
+    assert second["estado"] == "concluida"
+    assert second["resultado"]["pendencias"] == 0
+    assert second["resultado"]["pedidos_validos"] == 1
+    assert second["resultado"]["saldo_segmento"]["pendencias"] == 1
+    empty = read_window(store, "PET", "2026-11-03", SyntheticHistorySource(0))
+    assert empty["estado"] == "concluida"
+    assert empty["resultado"]["received"] == 0
+    for key in (
+        "pendencias",
+        "clientes_oficiais",
+        "pedidos_validos",
+        "faturamento_centavos",
+    ):
+        assert empty["resultado"][key] == 0
+    assert empty["resultado"]["saldo_segmento"] == {
+        "pendencias": 1,
+        "pedidos_validos": 1,
+        "clientes_oficiais": 1,
+        "faturamento_centavos": 8000,
+        "avisos_frete": 0,
+    }
+    other = read_window(store, "FARMA", "2026-11-01", CustomerSource(1, 50))
+    assert other["resultado"]["saldo_segmento"]["pendencias"] == 0
+    assert other["resultado"]["saldo_segmento"]["pedidos_validos"] == 1
+
+
+def test_history_read_failure_leaves_no_open_transaction_and_can_resume(
+    store, monkeypatch
+):
+    create(store, "PET", {"quantidade_sintetica": 1})
+    task = store.claim()
+    connections = []
+    connect = store.connect
+
+    def track_connections():
+        connection = connect()
+        connections.append(connection)
+        return connection
+
+    class Offline:
+        def get_pedidos_history(self, query, page):
+            assert connections and all(c.closed for c in connections)
+            raise ConnectionError("FONTE_INDISPONIVEL")
+
+    monkeypatch.setattr(store, "connect", track_connections)
+    with pytest.raises(ConnectionError, match="FONTE_INDISPONIVEL"):
+        run_history(store, task, source=Offline())
+    assert list(store.checkpoints(task)) == [0]
+    run_history(store, task)
+    result = store.get("PET", task["id"])["resultado"]
+    assert result["received"] == result["pedidos_validos"] == 1
+    assert result["faturamento_centavos"] == 8000
+
+
+def test_customer_recovery_requires_official_evidence_and_rolls_back_with_page(
+    store, monkeypatch
+):
+    day = "2026-11-01"
+    read_window(store, "PET", day, CustomerSource(1, None))
+    create(store, "PET", {"inicio": day, "fim": day, "reiniciar": True})
+    task = store.claim()
+    source = CustomerSource(1, 10)
+
+    def assert_unassigned():
+        with store.connect() as db:
+            order = db.execute(
+                "SELECT cliente_id,registro FROM hub.historico_pedidos"
+            ).fetchone()
+            assert order["cliente_id"] == order["registro"]["owner"] == ""
+            assert (
+                db.execute(
+                    "SELECT count(*) AS n FROM hub.historico_pendencias"
+                ).fetchone()["n"]
+                == 1
+            )
+            assert not db.execute("SELECT 1 FROM hub.historico_ltv").fetchone()
+            assert not db.execute("SELECT 1 FROM hub.historico_revisoes").fetchone()
+
+    query = validate_parameters("PET", task["parametros"])
+    history = PgHistory(store, task)
+    raw = source.get_pedidos_history(query, 1)["pedidos"][0]
+    now = day + "T15:00:00-03:00"
+    for invalid in ({"segmento": "FARMA"}, {"formaPagamento": "inválido"}):
+        payload = deepcopy(raw)
+        payload["capa"].update(invalid)
+        with store.connect() as db:
+            history.upsert(
+                db, normalize_order(payload, "PET", now), now=now, mode="historica"
+            )
+        assert_unassigned()
+
+    audit = store.audit
+
+    def fail_after_ltv(db, active, action):
+        if action == "PAGINA_HISTORICA_CONFIRMADA":
+            raise RuntimeError("FALHA_APOS_LTV")
+        audit(db, active, action)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "audit", fail_after_ltv)
+        with pytest.raises(RuntimeError, match="FALHA_APOS_LTV"):
+            run_history(store, task, source=source)
+    assert_unassigned()
+    assert list(store.checkpoints(task)) == [0]
+    run_history(store, task, source=source)
+    result = store.get("PET", task["id"])["resultado"]
+    assert result["pendencias"] == 0
+    assert result["saldo_segmento"]["faturamento_centavos"] == 8000
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+def test_pending_reconciliation_without_reset_survives_empty_page_and_failure(
+    store, segment
+):
+    day = "2026-11-01"
+    read_window(store, segment, day, CustomerSource(1, None))
+    params = {"inicio": day, "fim": day, "modo": "reconciliacao"}
+    create(store, segment, params)
+    task = store.claim()
+    query = validate_parameters(segment, task["parametros"])
+    history = PgHistory(store, task)
+
+    class Offline:
+        def get_pedidos_history(self, query, page):
+            raise ConnectionError("FONTE_INDISPONIVEL")
+
+    with pytest.raises(ConnectionError, match="FONTE_INDISPONIVEL"):
+        run_history(store, task, source=Offline())
+    with store.connect() as db:
+        state = history.state(db, query)
+        assert state["status"] == "extraida" and state["received"] == 1
+    run_history(store, task, source=SyntheticHistorySource(0))
+    empty = store.get(segment, task["id"])
+    assert empty["estado"] == "parcial"
+    assert empty["resultado"]["pendencias"] == 1
+    assert empty["resultado"]["received"] == 0
+    create(store, segment, params)
+    task = store.claim()
+    run_history(store, task, source=CustomerSource(1, 10))
+    final = store.get(segment, task["id"])
+    assert final["estado"] == "concluida"
+    assert final["resultado"]["pendencias"] == 0
+    assert final["resultado"]["faturamento_centavos"] == 8000
+    assert list(store.checkpoints(task)) == [0, 1]
+    create(store, segment, params)
+    task = store.claim()
+    run_history(store, task, source=Offline())
+    assert list(store.checkpoints(task)) == [0]

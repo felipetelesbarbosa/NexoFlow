@@ -7,7 +7,7 @@ import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 import requests
 
@@ -41,6 +41,59 @@ class WeniError(RuntimeError):
         super().__init__(message)
         self.status_code = status_code
         self.validation = validation or {}
+
+
+class WeniUncertainWrite(WeniError):
+    """A resposta de transporte não comprova o resultado do POST."""
+
+
+class WeniConfirmationPending(WeniError):
+    """A Weni não comprovou o estado solicitado para o contato."""
+
+
+class WeniGroupNotVisible(WeniConfirmationPending):
+    """O grupo ainda não consta na lista válida do contato após o POST."""
+
+
+def pending_contact_changes(contact, uuid, *, fields=None, action=None, group=None):
+    """Retorna o que falta. Um estado ambíguo nunca autoriza repetição."""
+    if (
+        not isinstance(contact, dict)
+        or contact.get("uuid") != uuid
+        or contact.get("deleted")
+    ):
+        raise WeniConfirmationPending(
+            "Contato ausente ou divergente na releitura da Weni."
+        )
+    if fields is not None:
+        from weni_update import _same_value
+
+        saved = contact.get("fields")
+        if not isinstance(saved, dict) or any(
+            key not in saved or isinstance(saved[key], (dict, list)) for key in fields
+        ):
+            raise WeniConfirmationPending(
+                "Campos ausentes ou inválidos na releitura da Weni."
+            )
+        return {
+            key: value
+            for key, value in fields.items()
+            if not _same_value(key, saved[key], value)
+        }
+    groups = contact.get("groups")
+    if not isinstance(groups, list) or any(
+        not isinstance(item, dict)
+        or not isinstance(item.get("uuid"), str)
+        or not item["uuid"].strip()
+        for item in groups
+    ):
+        raise WeniConfirmationPending(
+            "Grupos ausentes ou inválidos na releitura da Weni."
+        )
+    ids = [item["uuid"] for item in groups]
+    if len(ids) != len(set(ids)):
+        raise WeniConfirmationPending("Grupos ambíguos na releitura da Weni.")
+    return (group in ids) != (action == "add")
 
 
 class WeniClient:
@@ -185,9 +238,10 @@ class WeniClient:
         last_status = None
         last_phase = "indeterminada"
         operation = f"{method.upper()} {urlsplit(url).path or '/'}"
-        max_attempts = (
-            MAX_RETRIES if method.upper() == "GET" or self.retry_mutations else 1
-        )
+        # Um timeout pode ocorrer depois da escrita. Só a operação de contato
+        # conhece o alvo e pode decidir sobre outro POST após uma releitura.
+        max_attempts = MAX_RETRIES if method.upper() == "GET" else 1
+        error_class = WeniError
 
         for attempt in range(1, max_attempts + 1):
             if attempt > 1:
@@ -218,8 +272,13 @@ class WeniClient:
                         status_code=403,
                     )
 
-                if response.status_code == 429 or response.status_code >= 500:
+                if response.status_code in (408, 429) or response.status_code >= 500:
                     if attempt >= max_attempts:
+                        if method.upper() != "GET":
+                            raise WeniUncertainWrite(
+                                f"Weni retornou HTTP {response.status_code}. Resultado incerto.",
+                                status_code=response.status_code,
+                            )
                         response.raise_for_status()
                     wait = float(2 ** (attempt - 1))
                     logging.warning(
@@ -275,6 +334,8 @@ class WeniClient:
                         "[RESPOSTA_INVALIDA] A resposta da Weni não contém JSON válido."
                     )
                     last_phase = "resposta"
+                if method.upper() == "POST":
+                    error_class = WeniUncertainWrite
                 if attempt >= max_attempts:
                     break
                 wait = float(2 ** (attempt - 1))
@@ -294,7 +355,7 @@ class WeniClient:
                 )
                 time.sleep(wait)
 
-        raise WeniError(
+        raise error_class(
             f"Não foi possível acessar a API da Weni. Diagnóstico: {last_error} "
             f"Operação: {operation}; fase={last_phase}; "
             f"limites: conexão={WENI_CONNECT_TIMEOUT_SECONDS}s, "
@@ -326,24 +387,62 @@ class WeniClient:
     @staticmethod
     def extract_results(
         payload: Any,
+        *,
+        metrics: dict[str, float] | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
-        if isinstance(payload, list):
-            return [item for item in payload if isinstance(item, dict)], None
+        results = payload.get("results") if isinstance(payload, dict) else payload
+        if not isinstance(results, list):
+            raise WeniError(
+                "A API da Weni retornou uma página sem lista de resultados."
+            )
 
-        if isinstance(payload, dict):
-            results = payload.get("results")
-            if isinstance(results, list):
-                next_url = payload.get("next")
-                if not isinstance(next_url, str) or not next_url.strip():
-                    next_url = None
-                return (
-                    [item for item in results if isinstance(item, dict)],
-                    next_url,
-                )
+        received = len(results)
+        invalid = sum(not isinstance(item, dict) or not item for item in results)
+        if metrics is not None:
+            for key, count in (
+                ("page_items_received", received),
+                ("page_items_valid", received - invalid),
+                ("page_items_invalid", invalid),
+            ):
+                metrics[key] = metrics.get(key, 0) + count
+        cursor = payload.get("next") if isinstance(payload, dict) else None
+        if invalid or (
+            cursor is not None and (not isinstance(cursor, str) or not cursor.strip())
+        ):
+            reason = "itens inválidos" if invalid else "cursor inválido"
+            raise WeniError(
+                f"Página da Weni rejeitada por {reason}. Recebidos={received}, "
+                f"válidos={received - invalid}, descartados={invalid}. "
+                "Nenhum registro desta página foi entregue."
+            )
+        return results, cursor
 
-        raise RuntimeError(
-            "A API da Weni retornou um formato paginado não reconhecido."
-        )
+    @staticmethod
+    def _page_url(base_url: str, cursor: str) -> str:
+        # Aceita referências relativas e absolutas só na rota HTTPS original.
+        invalid = "A paginação da Weni retornou um destino inválido."
+        if re.search(r"[\s\\#\x00-\x1f\x7f]|%(?![0-9a-fA-F]{2})", cursor):
+            raise WeniError(invalid)
+        try:
+            endpoint = urlsplit(base_url)
+            supplied = urlsplit(cursor)
+            if (supplied.scheme and not supplied.netloc) or cursor.startswith("///"):
+                raise WeniError(invalid)
+            target = urlsplit(urljoin(base_url, cursor))
+            if (
+                target.scheme != "https"
+                or target.hostname != endpoint.hostname
+                or (target.port if target.port is not None else 443)
+                != (endpoint.port if endpoint.port is not None else 443)
+                or target.username is not None
+                or target.password is not None
+                or target.path != endpoint.path
+            ):
+                raise WeniError(invalid)
+        except ValueError:
+            raise WeniError(invalid) from None
+        # Não reenviar a autoridade recebida da API, mesmo quando equivalente.
+        return endpoint._replace(query=target.query).geturl()
 
     def _iter_paginated(
         self,
@@ -352,60 +451,39 @@ class WeniClient:
         *,
         item_label: str,
         max_results: int | None = None,
-        strict_items: bool = False,
     ) -> Iterator[dict[str, Any]]:
-        """Read the next page only when its records are requested."""
+        """Valida a página inteira antes de entregar o primeiro item ao consumidor."""
         if max_results is not None and max_results <= 0:
             return
 
-        result_count = 0
-        url: str | None = base_url
-        first_request = True
-        page = 1
-        visited: set[str] = set()
-        endpoint = urlsplit(base_url)
+        def page_key(query: str):
+            return tuple(sorted(parse_qsl(query, keep_blank_values=True)))
 
+        url: str | None = self._page_url(base_url, base_url)
+        visited = {page_key(urlsplit(base_url).query)}
+        if params:
+            visited.add(page_key(urlencode(params, doseq=True)))
+        page = 1
+        result_count = 0
         while url:
-            destination = urlsplit(url)
-            if (
-                destination[:2] != endpoint[:2]
-                or destination.path != endpoint.path
-                or destination.fragment
-                or destination.username
-                or destination.password
-            ):
-                raise WeniError(
-                    "Paginação da Weni retornou um destino diferente do endpoint configurado."
-                )
-            if url in visited:
-                raise WeniError(
-                    "Paginação da Weni repetiu uma página; leitura interrompida."
-                )
-            visited.add(url)
-            payload = self._get_json(
-                url,
-                params=params if first_request else None,
+            payload = self._get_json(url, params=params if page == 1 else None)
+            page_results, cursor = self.extract_results(
+                payload, metrics=self._http_metrics
             )
-            first_request = False
-            if strict_items:
-                raw_items = (
-                    payload
-                    if isinstance(payload, list)
-                    else payload.get("results")
-                    if isinstance(payload, dict)
-                    else None
-                )
-                if not isinstance(raw_items, list) or any(
-                    not isinstance(item, dict) for item in raw_items
-                ):
+            url = None
+            if cursor is not None:
+                url = self._page_url(base_url, cursor)
+                key = page_key(urlsplit(url).query)
+                if key in visited:
                     raise WeniError(
-                        "A API de eventos da Weni retornou um lote malformado."
+                        "A paginação da Weni repetiu uma página. Leitura interrompida."
                     )
-            page_results, next_url = self.extract_results(payload)
+                visited.add(key)
             logging.debug(
-                "Weni %s página %s: %s registro(s).",
+                "Weni %s página %s: recebidos=%s, válidos=%s, descartados=0.",
                 item_label,
                 page,
+                len(page_results),
                 len(page_results),
             )
             for result in page_results:
@@ -414,7 +492,6 @@ class WeniClient:
                 if max_results is not None and result_count >= max_results:
                     return
             page += 1
-            url = urljoin(base_url, next_url) if next_url else None
 
     def _list_paginated(
         self,
@@ -506,7 +583,11 @@ class WeniClient:
         if urn:
             params["urn"] = urn
         payload = self._get_json(WENI_CONTACTS_API_URL, params=params)
-        results, _ = self.extract_results(payload)
+        results, cursor = self.extract_results(payload)
+        if uuid and (
+            cursor or len(results) > 1 or (results and results[0].get("uuid") != uuid)
+        ):
+            raise WeniError("A consulta por UUID retornou um contato divergente ou ambíguo.")
         return results[0] if results else None
 
     def list_messages(
@@ -555,7 +636,6 @@ class WeniClient:
                     "event_name": "ctwa",
                 },
                 item_label="eventos CTWA",
-                strict_items=True,
             )
         )
 
@@ -599,6 +679,8 @@ class WeniClient:
         self,
         contact_uuid: str,
         fields: dict[str, Any],
+        *,
+        retry_guard=None,
     ) -> dict[str, Any]:
         if not contact_uuid:
             raise ValueError("UUID do contato não informado.")
@@ -613,12 +695,9 @@ class WeniClient:
         }
         if not clean_fields:
             return {"skipped": True, "reason": "nenhum campo para atualizar"}
-        payload = self._post_json(
-            WENI_CONTACTS_API_URL,
-            params={"uuid": contact_uuid},
-            json_body={"fields": clean_fields},
+        return self._write_contact(
+            contact_uuid, fields=clean_fields, retry_guard=retry_guard
         )
-        return payload if isinstance(payload, dict) else {"result": payload}
 
     def contact_group_action(
         self,
@@ -626,6 +705,7 @@ class WeniClient:
         *,
         action: str,
         group: str,
+        retry_guard=None,
     ) -> dict[str, Any]:
         if action not in {"add", "remove"}:
             raise ValueError("Ação de grupo deve ser 'add' ou 'remove'.")
@@ -633,15 +713,80 @@ class WeniClient:
             raise ValueError("UUID do contato não informado.")
         if not group.strip():
             raise ValueError("Grupo da Weni não informado.")
-        payload = self._post_json(
-            WENI_CONTACT_ACTIONS_API_URL,
-            json_body={
-                "contacts": [contact_uuid],
-                "action": action,
-                "group": group,
-            },
+        return self._write_contact(
+            contact_uuid, action=action, group=group, retry_guard=retry_guard
         )
-        return payload if isinstance(payload, dict) else {"result": payload}
+
+    def _write_contact(
+        self, uuid, *, fields=None, action=None, group=None, retry_guard=None
+    ):
+        """Uma operação lógica, no máximo um reenvio após confirmar o que falta."""
+
+        def count(key):
+            self._http_metrics[key] = self._http_metrics.get(key, 0) + 1
+
+        count("writes_requested")
+        confirmed = False
+        target = dict(fields=fields, action=action, group=group)
+        remaining = fields
+        try:
+            for attempt in range(2):
+                try:
+                    if fields is not None:
+                        result = self._post_json(
+                            WENI_CONTACTS_API_URL,
+                            params={"uuid": uuid},
+                            json_body={"fields": remaining},
+                        )
+                    else:
+                        result = self._post_json(
+                            WENI_CONTACT_ACTIONS_API_URL,
+                            json_body={
+                                "contacts": [uuid],
+                                "action": action,
+                                "group": group,
+                            },
+                        )
+                except WeniUncertainWrite:
+                    if not self.retry_mutations and action == "add":
+                        # Em especial, não atravessar o prazo de admissão da
+                        # Recompra com uma nova tentativa após resposta perdida.
+                        raise
+                    time.sleep(1.0)
+                    result = None
+
+                if isinstance(result, dict) and result.get("uuid") == uuid:
+                    try:
+                        if not pending_contact_changes(result, uuid, **target):
+                            confirmed = True
+                            return result
+                    except WeniConfirmationPending:
+                        pass  # resposta parcial do POST, exigir a leitura completa
+                current = self.get_contact(uuid=uuid)
+                if current is None:
+                    raise WeniConfirmationPending(
+                        "Contato ausente na releitura da Weni."
+                    )
+                remaining = pending_contact_changes(current, uuid, **target)
+                if not remaining:
+                    confirmed = True
+                    return current
+                if attempt or not self.retry_mutations:
+                    break
+                if retry_guard is not None:
+                    if not retry_guard(current, remaining):
+                        break
+                elif fields is not None:
+                    # Sem revisão não há prova do valor anterior para sobrescrever.
+                    break
+                count("retries")
+            if action == "add":
+                raise WeniGroupNotVisible(
+                    "Inclusão no grupo pendente de confirmação na Weni."
+                )
+            raise WeniConfirmationPending("Alteração pendente de confirmação na Weni.")
+        finally:
+            count("writes_confirmed" if confirmed else "writes_pending")
 
     def interrupt_contact_flows(self, contact_uuid: str) -> None:
         """Interrompe os fluxos do contato exato, sem repetir mutações."""

@@ -114,6 +114,22 @@ class NativeMetaModelTests(unittest.TestCase):
         self.assertEqual(r["evento_id"], "e1")
         self.assertEqual(r["metodo_atribuicao"], "ULTIMO_TOQUE_OBSERVADO")
 
+    def test_last_touch_requires_purchase_within_168_hours_in_both_segments(self):
+        for segment in ("FARMA", "PET"):
+            for seconds, count in (("00", 1), ("01", 0)):
+                with self.subTest(segment=segment, seconds=seconds):
+                    result = self.build(
+                        segment=segment,
+                        evidence=[dict(self.event, segment=segment)],
+                        orders=[
+                            dict(self.order, data_hora=f"2026-11-10T13:00:{seconds}Z")
+                        ],
+                    )
+                    self.assertEqual(len(result["BI_Meta_Conversoes"]), count)
+                    self.assertEqual(
+                        result["BI_Meta_Resultados"][0]["pedidos_confirmados"], count
+                    )
+
     def test_no_contact_link_no_sale_and_no_arbitrary_phone_match(self):
         order = {**self.order, "contact_uuid": "another"}
         self.assertEqual(self.build(orders=[order])["BI_Meta_Conversoes"], [])
@@ -222,6 +238,13 @@ class NativeMetaModelTests(unittest.TestCase):
             self.assertEqual(
                 self.build(orders=[{**self.order, **change}])["BI_Meta_Conversoes"], []
             )
+
+    def test_freight_without_product_amount_never_becomes_ad_revenue(self):
+        for amount in (None, "", "ilegível"):
+            with self.subTest(amount=amount), self.assertRaisesRegex(
+                ValueError, "valor_total_compra"
+            ):
+                self.build(orders=[dict(self.order, valor_total_compra=amount, farmalider_frete="5.00")])
 
     def test_same_order_and_same_event_count_once(self):
         r = self.build(

@@ -4,12 +4,15 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import tempfile
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import reservas_farma
 from ad_attribution import (
@@ -28,6 +31,7 @@ from analytics import (
     normalize_cpf,
     normalize_value,
     prepare_full_load_quarter,
+    reviewed_quarter_manifest,
 )
 from config import (
     FARMALIDER_BATCH_SIZE,
@@ -87,6 +91,7 @@ from purchase_checks import (
     merge_purchase_checks,
     normalize_purchase_checks,
 )
+from recompra_profiles import RECOMPRA_GROUPS, profile_for
 from runtime_profile import last_purchase_field, recompra_group, segment
 from task_progress import TaskProgress
 from urn_utils import (
@@ -95,7 +100,12 @@ from urn_utils import (
     resolve_contact_urns,
     urn_channel,
 )
-from weni_client import WeniClient, WeniError
+from weni_client import (
+    WeniClient,
+    WeniConfirmationPending,
+    WeniError,
+    pending_contact_changes,
+)
 
 LAST_PURCHASE_FIELD = last_purchase_field()
 
@@ -250,6 +260,9 @@ class UpdateStats:
     order_diagnostics: list[dict[str, str]] = field(default_factory=list)
     pending_retry_uuids: list[str] = field(default_factory=list)
     meta_events_report: dict[str, Any] = field(default_factory=dict)
+    pending_review: tuple[dict[str, Any], str] | None = field(default=None, repr=False)
+    quarter_scope: tuple[set[str], str] | None = field(default=None, repr=False)
+    write_metrics: dict[str, float] = field(default_factory=dict)
 
 
 def _record_invalid_cpf_result(stats: UpdateStats, plan: ContactUpdatePlan) -> None:
@@ -1425,6 +1438,74 @@ def _recompra_products_need_unscheduling(plan: ContactUpdatePlan) -> bool:
     return any(is_animal_product({"produto_nome": name}) for name in names)
 
 
+def _recompra_removals(
+    plan: ContactUpdatePlan,
+    contact: dict[str, Any],
+    captured_at: str,
+    *,
+    pending_purchase: bool = False,
+    cancelled: bool = False,
+) -> list[GroupAction]:
+    """Avalia a janela local e os bloqueios da Recompra em Weni e Delivery."""
+    from recompra import local_blocking_reason
+
+    profile = profile_for(segment())
+    group_ids = dict.fromkeys(
+        str(group["uuid"])
+        for group in contact.get("groups", []) or []
+        if isinstance(group, dict)
+        and group.get("name") == profile.group
+        and group.get("uuid")
+    )
+    if not group_ids:
+        return []
+
+    fields = get_fields(contact)
+    reference = business_order_datetime(
+        plan.fields.get("pedido_data", fields.get("pedido_data"))
+    )
+    local_now = business_order_datetime(captured_at)
+    # A regra de 168 h para consultas incompletas exige reconsulta na Recompra.
+    expired = (
+        reference is not None
+        and local_now is not None
+        and (local_now.date() - reference.date()).days > profile.days
+    )
+    if not (
+        "pedido_data" in plan.fields
+        or _recompra_products_need_unscheduling(plan)
+        or (plan.order_validated and not plan.purchase_confirmed)
+        or cancelled
+        or pending_purchase
+        or expired
+        or local_blocking_reason(
+            contact, {"segment": profile.segment, "opt_out_uuid": ""}
+        )
+    ):
+        return []
+    reason = (
+        "compra posterior pendente de confirmação pela API"
+        if pending_purchase
+        else "referência de recompra mudou, expirou ou cliente inelegível; reavaliar na rotina de recompra"
+    )
+    return [
+        GroupAction("remove", group_uuid, reason, profile.group)
+        for group_uuid in group_ids
+    ]
+
+
+def _guard_recompra_removal(plan: ContactUpdatePlan, fields: dict[str, Any]) -> None:
+    for key in (
+        "pedido_data",
+        "pedido_status",
+        "pedido_forma_pagamento",
+        "opt_in_marketing",
+    ):
+        plan.guards[key] = fields.get(key)
+    if segment() == "FARMA":
+        plan.guards["marketing_opt_in"] = fields.get("marketing_opt_in")
+
+
 def _build_contact_plan(
     contact: dict[str, Any],
     *,
@@ -1638,42 +1719,16 @@ def _build_contact_plan(
             "pedido_forma_pagamento",
         ):
             plan.guards[key] = fields.get(key)
-    from recompra import GROUP, OPT_OUT, TZ, member, refused
-
-    campaign_groups = [
-        g
-        for g in contact.get("groups", []) or []
-        if isinstance(g, dict) and g.get("name") == GROUP and g.get("uuid")
-    ]
-    if campaign_groups:
-        reference = business_order_datetime(
-            plan.fields.get("pedido_data", fields.get("pedido_data"))
-        )
-        local_now = business_order_datetime(captured_at)
-        expired = reference is None or (
-            local_now and (local_now.astimezone(TZ).date() - reference.date()).days > 25
-        )
-        if (
-            "pedido_data" in plan.fields
-            or _recompra_products_need_unscheduling(plan)
-            or (plan.order_validated and not plan.purchase_confirmed)
-            or plan.purchase_confirmation == "CANCELADO_API"
-            or expired
-            or refused(contact)
-            or member(contact, "", OPT_OUT)
-            or (check and not resolved)
-        ):
-            plan.group_actions.append(
-                GroupAction(
-                    "remove",
-                    campaign_groups[0]["uuid"],
-                    "compra posterior pendente de confirmação pela API"
-                    if check and not resolved
-                    else "referência de recompra mudou, expirou ou cliente inelegível; reavaliar na rotina de recompra",
-                    GROUP,
-                )
-            )
-            plan.guards["marketing_opt_in"] = fields.get("marketing_opt_in")
+    removals = _recompra_removals(
+        plan,
+        contact,
+        captured_at,
+        pending_purchase=bool(check and not resolved),
+        cancelled=plan.purchase_confirmation == "CANCELADO_API",
+    )
+    if removals:
+        plan.group_actions.append(removals[0])
+        _guard_recompra_removal(plan, fields)
 
     return plan
 
@@ -1701,6 +1756,51 @@ def _apply_creation(session, plan, stats):
 
 
 def _execute_contact_plan(weni, plan):
+    def apply_group(action):
+        result = weni.contact_group_action(
+            plan.contact_uuid,
+            action=action.action,
+            group=action.group,
+            **retry_options(action),
+        )
+        if not result or isinstance(result, dict):
+            if not result or "groups" not in result:
+                result = weni.get_contact(uuid=plan.contact_uuid)
+            if pending_contact_changes(
+                result, plan.contact_uuid, action=action.action, group=action.group
+            ):
+                raise WeniConfirmationPending("Grupo pendente de confirmação na Weni.")
+
+    def retry_options(action=None):
+        if getattr(weni, "retry_mutations", False) is not True:
+            return {}
+
+        def still_approved(current, remaining):
+            # Uma resposta perdida não libera alterações concorrentes. Reusar
+            # as guardas da revisão e repetir somente a operação ainda pendente.
+            if (plan.fields or plan.guards) and not isinstance(
+                current.get("fields"), dict
+            ):
+                return False
+            checked, _ = _prepare_frozen_plan_for_apply(
+                plan,
+                current,
+                opt_in_group_name=WENI_UPDATE_OPT_IN_GROUP,
+                opt_in_group_uuid="",
+                opt_out_group_name=WENI_UPDATE_OPT_OUT_GROUP,
+                opt_out_group_uuid="",
+            )
+            if checked is None:
+                return False
+            if action is not None:
+                return action in checked.group_actions
+            return remaining == checked.fields and not any(
+                item.action == "remove" and item.group_name == recompra_group()
+                for item in checked.group_actions
+            )
+
+        return {"retry_guard": still_approved}
+
     # Uma referência nova não pode deixar o evento antigo ativo enquanto os
     # campos são atualizados. A remoção já faz parte do plano revisado.
     removals = [
@@ -1709,11 +1809,19 @@ def _execute_contact_plan(weni, plan):
         if a.action == "remove" and a.group_name == recompra_group()
     ]
     for action in removals:
-        weni.contact_group_action(
-            plan.contact_uuid, action="remove", group=action.group
-        )
+        apply_group(action)
     if plan.fields:
-        response = weni.update_contact_fields(plan.contact_uuid, plan.fields)
+        response = weni.update_contact_fields(
+            plan.contact_uuid, plan.fields, **retry_options()
+        )
+        if not response or (
+            isinstance(response, dict) and not isinstance(response.get("fields"), dict)
+        ):
+            response = weni.get_contact(uuid=plan.contact_uuid)
+            if pending_contact_changes(response, plan.contact_uuid, fields=plan.fields):
+                raise WeniConfirmationPending(
+                    "Campos pendentes de confirmação na Weni."
+                )
         if isinstance(response, dict) and isinstance(response.get("fields"), dict):
             persisted = get_fields(response)
             mismatched = sorted(
@@ -1729,9 +1837,7 @@ def _execute_contact_plan(weni, plan):
                 )
     for action in plan.group_actions:
         if action not in removals:
-            weni.contact_group_action(
-                plan.contact_uuid, action=action.action, group=action.group
-            )
+            apply_group(action)
 
 
 def audit_plans(
@@ -1743,12 +1849,13 @@ def audit_plans(
     errors: list[str] = []
     seen: set[str] = set()
 
-    for plan in plans:
+    for position, plan in enumerate(plans, start=1):
+        reference = f"Plano {position}"
         if not plan.contact_uuid:
             errors.append("plano sem contact_uuid")
             continue
         if plan.contact_uuid in seen:
-            errors.append(f"contact_uuid duplicado no plano: {plan.contact_uuid}")
+            errors.append(f"contact_uuid duplicado no plano: {reference}")
         seen.add(plan.contact_uuid)
 
         if (
@@ -1765,14 +1872,14 @@ def audit_plans(
         unknown = sorted(set(plan.fields) - ALLOWED_WRITE_FIELDS)
         if unknown:
             errors.append(
-                f"{plan.contact_uuid}: campos não autorizados: {', '.join(unknown)}"
+                f"{reference}: campos não autorizados: {', '.join(unknown)}"
             )
 
         customer_changes = _validated_customer_changes(plan)
         for key in {"genero", "cep"} & set(plan.fields):
             if customer_changes.get(key) != plan.fields[key]:
                 errors.append(
-                    f"{plan.contact_uuid}: cadastro FARMA sem fonte válida para {key}"
+                    f"{reference}: cadastro FARMA sem fonte válida para {key}"
                 )
         for key, evidence in plan.evidence.items():
             if (
@@ -1781,7 +1888,7 @@ def audit_plans(
                 and customer_changes.get(key) != plan.fields[key]
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: preenchimento cadastral sem fonte válida para {key}"
+                    f"{reference}: preenchimento cadastral sem fonte válida para {key}"
                 )
         if GEOGRAPHY_FIELDS & set(plan.fields):
             required = GEOGRAPHY_FIELDS | {"cep"}
@@ -1792,7 +1899,7 @@ def audit_plans(
                 if key in GEOGRAPHY_FIELDS and customer_changes.get(key) != value
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: padronização de endereço sem fonte válida"
+                    f"{reference}: padronização de endereço sem fonte válida"
                 )
 
         for field_name, value in plan.fields.items():
@@ -1802,22 +1909,22 @@ def audit_plans(
                 and _has_ad_event_evidence(plan, field_name)
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: tentativa de gravar vazio em {field_name}"
+                    f"{reference}: tentativa de gravar vazio em {field_name}"
                 )
 
         if "cpf" in plan.fields:
             cpf = normalize_cpf(plan.fields["cpf"])
             if not is_valid_cpf(cpf):
-                errors.append(f"{plan.contact_uuid}: CPF inválido")
+                errors.append(f"{reference}: CPF inválido")
             elif str(plan.fields["cpf"]).strip() != cpf:
                 errors.append(
-                    f"{plan.contact_uuid}: CPF deve ser gravado com 11 dígitos sem pontuação"
+                    f"{reference}: CPF deve ser gravado com 11 dígitos sem pontuação"
                 )
 
         if "idade" in plan.fields:
             age = _safe_number(plan.fields["idade"])
             if not isinstance(age, int) or not 1 <= age <= 120:
-                errors.append(f"{plan.contact_uuid}: idade fora da faixa segura")
+                errors.append(f"{reference}: idade fora da faixa segura")
             if segment() != "PET":
                 expected = "sim" if isinstance(age, int) and age >= 18 else "não"
                 majority = (
@@ -1827,18 +1934,18 @@ def audit_plans(
                 )
                 if age is not None and majority != expected:
                     errors.append(
-                        f"{plan.contact_uuid}: idade e maioridade inconsistentes"
+                        f"{reference}: idade e maioridade inconsistentes"
                     )
 
         if "maior_de_18_anos" in plan.fields:
             if segment() == "PET":
-                errors.append(f"{plan.contact_uuid}: maioridade não se aplica ao PET")
+                errors.append(f"{reference}: maioridade não se aplica ao PET")
             if str(plan.fields["maior_de_18_anos"]).strip().casefold() not in {
                 "sim",
                 "não",
             }:
                 errors.append(
-                    f"{plan.contact_uuid}: valor inválido em maior_de_18_anos"
+                    f"{reference}: valor inválido em maior_de_18_anos"
                 )
 
         if "opt_in_lgpd" in plan.fields:
@@ -1847,7 +1954,7 @@ def audit_plans(
                 "recusado",
                 *({"sim", "não"} if segment() == "PET" else set()),
             }:
-                errors.append(f"{plan.contact_uuid}: valor inválido em opt_in_lgpd")
+                errors.append(f"{reference}: valor inválido em opt_in_lgpd")
 
         if PENDING_PURCHASE_FIELD in plan.fields:
             marker = normalize_value(plan.fields[PENDING_PURCHASE_FIELD]).strip()
@@ -1860,12 +1967,12 @@ def audit_plans(
                 marker != "resolvido" and business_order_datetime(marker) is None
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: revisão de pedido sem evidência válida"
+                    f"{reference}: revisão de pedido sem evidência válida"
                 )
 
         if "pedido_status" in plan.fields:
             if not farmalider_order_status_name(plan.fields["pedido_status"]):
-                errors.append(f"{plan.contact_uuid}: código inválido em pedido_status")
+                errors.append(f"{reference}: código inválido em pedido_status")
 
         if "pedido_forma_pagamento" in plan.fields:
             payment = str(plan.fields["pedido_forma_pagamento"]).strip()
@@ -1876,7 +1983,7 @@ def audit_plans(
                 or normalized_payment == "0"
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: código inválido em pedido_forma_pagamento"
+                    f"{reference}: código inválido em pedido_forma_pagamento"
                 )
 
         if plan.order_validated and set(plan.fields) & PURCHASE_FIELDS:
@@ -1887,7 +1994,7 @@ def audit_plans(
                 and not plan.guards.get("__invalid_cpf_identity")
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: CPF inválido exige nova validação por primeiro nome ou telefone local; gere outro dry-run"
+                    f"{reference}: CPF inválido exige nova validação por primeiro nome ou telefone local; gere outro dry-run"
                 )
             payment = normalize_value(
                 plan.fields.get(
@@ -1908,24 +2015,24 @@ def audit_plans(
             ).strip()
             if normalize_farmalider_payment_code(payment) == "0":
                 errors.append(
-                    f"{plan.contact_uuid}: pagamento 0 exige novo plano com Cancelado e pedido_status=3"
+                    f"{reference}: pagamento 0 exige novo plano com Cancelado e pedido_status=3"
                 )
             if payment.casefold() == "cancelado" and status != "3":
                 errors.append(
-                    f"{plan.contact_uuid}: pagamento Cancelado exige pedido_status=3"
+                    f"{reference}: pagamento Cancelado exige pedido_status=3"
                 )
             if LAST_PURCHASE_FIELD in plan.fields and (
                 status not in {"-2", "-1", "0", "4", "1", "2"}
                 or payment.casefold() == "cancelado"
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: ultima_compra exige status documentado não cancelado"
+                    f"{reference}: ultima_compra exige status documentado não cancelado"
                 )
 
         if "contact_canal_principal" in plan.fields:
             channel = str(plan.fields["contact_canal_principal"]).strip().casefold()
             if channel not in {"whatsapp", "instagram", "facebook", "outro"}:
-                errors.append(f"{plan.contact_uuid}: canal principal inválido")
+                errors.append(f"{reference}: canal principal inválido")
 
         expected_channel_fields = {
             "contact_urn_whatsapp": "whatsapp",
@@ -1938,7 +2045,7 @@ def audit_plans(
             detected = urn_channel(plan.fields[field_name])
             if detected != expected_channel:
                 errors.append(
-                    f"{plan.contact_uuid}: {field_name} não contém URN de {expected_channel}"
+                    f"{reference}: {field_name} não contém URN de {expected_channel}"
                 )
 
         for field_name in (
@@ -1949,7 +2056,7 @@ def audit_plans(
                 channel = str(plan.fields[field_name]).strip().casefold()
                 if channel not in {"whatsapp", "instagram", "facebook", "outro"}:
                     errors.append(
-                        f"{plan.contact_uuid}: canal de destino de anúncio inválido em {field_name}"
+                        f"{reference}: canal de destino de anúncio inválido em {field_name}"
                     )
 
         for field_name in ("primeiro_anuncio_origem", "ultimo_anuncio_origem"):
@@ -1957,33 +2064,33 @@ def audit_plans(
                 plan.fields[field_name]
             ).strip() not in {GOOGLE_ADS_ORIGIN, META_ADS_ORIGIN}:
                 errors.append(
-                    f"{plan.contact_uuid}: origem de anúncio não autorizada pelo detector"
+                    f"{reference}: origem de anúncio não autorizada pelo detector"
                 )
 
             if plan.fields.get(field_name) == META_ADS_ORIGIN:
                 if not _has_ad_event_evidence(plan, field_name):
                     errors.append(
-                        f"{plan.contact_uuid}: atribuição Meta sem evidência estruturada"
+                        f"{reference}: atribuição Meta sem evidência estruturada"
                     )
 
         if set(plan.fields) & (PURCHASE_FIELDS - {LAST_PURCHASE_FIELD}) and not (
             plan.order_validated or plan.purchase_confirmed
         ):
-            errors.append(f"{plan.contact_uuid}: campos de pedido sem validação")
+            errors.append(f"{reference}: campos de pedido sem validação")
         if LAST_PURCHASE_FIELD in plan.fields and not plan.purchase_confirmed:
             errors.append(
-                f"{plan.contact_uuid}: ultima_compra sem compra não cancelada confirmada"
+                f"{reference}: ultima_compra sem compra não cancelada confirmada"
             )
         for date_field in ("pedido_data", LAST_PURCHASE_FIELD):
             if (
                 date_field in plan.fields
                 and business_order_datetime(plan.fields[date_field]) is None
             ):
-                errors.append(f"{plan.contact_uuid}: data inválida em {date_field}")
+                errors.append(f"{reference}: data inválida em {date_field}")
         if "pedido_valor" in plan.fields:
             number = _safe_number(plan.fields["pedido_valor"])
             if number is None or number < 0:
-                errors.append(f"{plan.contact_uuid}: número inválido em pedido_valor")
+                errors.append(f"{reference}: número inválido em pedido_valor")
 
         aligned_fields = (
             "pedido_produtos",
@@ -2004,19 +2111,19 @@ def audit_plans(
                         normalize_value(effective_fields[list_field])
                     )
                 except ValueError:
-                    errors.append(f"{plan.contact_uuid}: CSV inválido em {list_field}")
+                    errors.append(f"{reference}: CSV inválido em {list_field}")
 
         if "pedido_produtos" in plan.fields:
             products = parsed_lists.get("pedido_produtos", [])
             if not products or not all(products):
-                errors.append(f"{plan.contact_uuid}: lista vazia em pedido_produtos")
+                errors.append(f"{reference}: lista vazia em pedido_produtos")
 
         for list_field in ("pedido_quantidade_itens", "pedido_valor_produtos"):
             if list_field not in plan.fields:
                 continue
             values = parsed_lists.get(list_field, [])
             if not values:
-                errors.append(f"{plan.contact_uuid}: lista vazia em {list_field}")
+                errors.append(f"{reference}: lista vazia em {list_field}")
                 continue
             for value in values:
                 number = _safe_number(value)
@@ -2026,7 +2133,7 @@ def audit_plans(
                     or (list_field == "pedido_quantidade_itens" and number <= 0)
                 ):
                     errors.append(
-                        f"{plan.contact_uuid}: valor inválido em {list_field}"
+                        f"{reference}: valor inválido em {list_field}"
                     )
                     break
 
@@ -2036,15 +2143,15 @@ def audit_plans(
             value_count = len(parsed_lists["pedido_valor_produtos"])
             if len({product_count, quantity_count, value_count}) != 1:
                 errors.append(
-                    f"{plan.contact_uuid}: listas de produto/quantidade/valor desalinhadas "
+                    f"{reference}: listas de produto/quantidade/valor desalinhadas "
                     f"(produtos={product_count}; quantidades={quantity_count}; valores={value_count})"
                 )
 
         for action in plan.group_actions:
             if action.action not in {"add", "remove"}:
-                errors.append(f"{plan.contact_uuid}: ação de grupo inválida")
+                errors.append(f"{reference}: ação de grupo inválida")
             if not action.group:
-                errors.append(f"{plan.contact_uuid}: grupo vazio")
+                errors.append(f"{reference}: grupo vazio")
                 continue
 
             group_name = (action.group_name or action.group).strip()
@@ -2053,14 +2160,14 @@ def audit_plans(
                 and not opt_in_group_available
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: grupo '{WENI_UPDATE_OPT_IN_GROUP}' não foi localizado"
+                    f"{reference}: grupo '{WENI_UPDATE_OPT_IN_GROUP}' não foi localizado"
                 )
             if (
                 group_name.casefold() == WENI_UPDATE_OPT_OUT_GROUP.casefold()
                 and not opt_out_group_available
             ):
                 errors.append(
-                    f"{plan.contact_uuid}: grupo '{WENI_UPDATE_OPT_OUT_GROUP}' não foi localizado"
+                    f"{reference}: grupo '{WENI_UPDATE_OPT_OUT_GROUP}' não foi localizado"
                 )
 
     if errors:
@@ -2097,7 +2204,7 @@ def _audit_plan_event(
     }
 
 
-REVIEW_SCHEMA_VERSION = 6
+REVIEW_SCHEMA_VERSION = 7
 
 
 def _canonical_plan(plan: ContactUpdatePlan) -> dict[str, Any]:
@@ -2135,12 +2242,12 @@ def _plan_digest(plans: list[ContactUpdatePlan]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _display_value(value: Any) -> str:
+def _review_value(field_name: str, value: Any) -> str:
     if value is None or str(value).strip() == "":
         return "<vazio>"
-    if isinstance(value, (dict, list)):
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
-    return str(value)
+    if field_name == "opt_in_lgpd" and value in ("ativo", "recusado", "Sim", "Não"):
+        return str(value)
+    return "<preenchido>"
 
 
 def _review_summary(
@@ -2233,6 +2340,328 @@ def _review_summary(
     }
 
 
+def _review_directory(path: Path, version: str) -> Path:
+    # A versão nunca escolhe um caminho arbitrário.
+    if len(version) != 32 or any(c not in "0123456789abcdef" for c in version):
+        raise PlanAuditError("Versão privada da revisão inválida.")
+    folder = path.parent / f".weni-{version}"
+    if folder.resolve() != path.parent.resolve() / folder.name:
+        raise PlanAuditError("Diretório da versão privada inválido.")
+    return folder
+
+
+def _review_file_hash(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _protect_review_file(path: Path) -> None:
+    """No Windows, proteger o arquivo ainda vazio, inclusive após a troca de pasta."""
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    convert = advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+    ]
+    convert.restype = wintypes.BOOL
+    protect = advapi.SetFileSecurityW
+    protect.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
+    protect.restype = wintypes.BOOL
+    free = ctypes.WinDLL("kernel32").LocalFree
+    free.argtypes = [ctypes.c_void_p]
+    free.restype = ctypes.c_void_p
+    # DACL protegida, sem herança do diretório de logs. OW = proprietário.
+    descriptor = ctypes.c_void_p()
+    if not convert("D:P(A;;FA;;;OW)", 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not protect(str(path), 0x80000004, descriptor):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        free(descriptor)
+
+
+def _write_review_file(path: Path, content: bytes) -> None:
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        _protect_review_file(path)
+        stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
+    if _review_file_hash(path) != hashlib.sha256(content).hexdigest():
+        raise PlanAuditError("Falha ao conferir a gravação da revisão Weni.")
+
+
+def _review_files(path: Path, with_duplicates: bool) -> list[Path]:
+    files = [path.with_suffix(".txt"), path]
+    if with_duplicates:
+        files.insert(0, path.with_name(path.stem + "_duplicados.json"))
+    return files
+
+
+def _record_interrupted_review(path: Path, pending: Path) -> None:
+    """Explica cópias inativas sem transformar um marcador em autorização."""
+    control = pending / ".preparo"
+    if not control.is_file() or control.is_symlink():
+        return  # Anterior ao protocolo de retenção ou preparo ainda incompleto.
+    try:
+        data = json.loads(control.read_bytes())
+        staged = (pending / path.name).is_file()
+        current = _review_directory(path, data["nova"]) / path.name
+        # O JSON só pode estar no preparo ou já ter sido ativado.
+        if _review_file_hash(current) != _review_file_hash(
+            pending / path.name if staged else path
+        ):
+            return
+        version = data["nova" if staged else "anterior"]
+        if not version:
+            return
+        folder = _review_directory(path, version)
+        digest = _review_file_hash(folder / path.name)
+        if not staged and digest != data["hash_anterior"]:
+            return
+        marker = folder / ".retencao"
+        if not marker.exists():
+            state = "preparo_interrompido" if staged else "substituida"
+            _write_review_file(marker, f"{state} {digest}".encode("ascii"))
+    except (OSError, ValueError, KeyError, TypeError, PlanAuditError):
+        # Um registro ausente ou inválido deixa a cópia sem classificação.
+        # Nunca impedir a recuperação do par operacional por este diagnóstico.
+        return
+
+
+def inventory_review_versions(path: Path) -> dict[str, int]:
+    """Conta cópias da revisão, sem recuperar, aplicar, apagar ou listar nomes."""
+    states: dict[str, int] = {
+        "ativa": 0,
+        "arquivada": 0,
+        "preparo_interrompido": 0,
+        "substituida": 0,
+        "sem_classificacao": 0,
+        "recuperacao_pendente": 0,
+    }
+    with _review_lock(path):
+        states["recuperacao_pendente"] = int(
+            path.with_name(".weni-" + path.name + ".pending").exists()
+        )
+        active = _review_file_hash(path) if path.is_file() else None
+        for item in path.parent.glob(".weni-" + "?" * 32):
+            try:
+                folder = _review_directory(path, item.name[6:])
+                snapshot = folder / path.name
+                if not folder.is_dir() or not snapshot.is_file():
+                    continue
+                if snapshot.is_symlink():
+                    raise PlanAuditError("Cópia fora da pasta privada.")
+                digest = _review_file_hash(snapshot)
+                state = "sem_classificacao"
+                if digest == active:
+                    state = (
+                        "arquivada"
+                        if path.parent.parent.name == "delivery_historico"
+                        else "ativa"
+                    )
+                else:
+                    marker = folder / ".retencao"
+                    if marker.is_file() and not marker.is_symlink():
+                        kind, check = marker.read_text(encoding="ascii").split()
+                        if (
+                            kind in ("preparo_interrompido", "substituida")
+                            and check == digest
+                        ):
+                            state = kind
+            except (OSError, ValueError, PlanAuditError):
+                state = "sem_classificacao"
+            states[state] += 1
+    return states
+
+
+def _recover_review(path: Path) -> None:
+    """O processo pode ter terminado entre as trocas dos nomes operacionais."""
+    pending = path.with_name(".weni-" + path.name + ".pending")
+    if not pending.is_dir():
+        return
+    if pending.resolve() != path.parent.resolve() / pending.name:
+        raise PlanAuditError("Diretório de revisão pendente inválido.")
+    _record_interrupted_review(path, pending)
+    # O JSON é a última troca e nunca é retirado antes da publicação.
+    # Enquanto estiver no diretório de preparo a revisão anterior está ativa.
+    if (pending / path.name).exists():
+        for target in _review_files(path, True)[:-1]:
+            backup = pending / (target.name + ".old")
+            if backup.is_file():
+                os.replace(backup, target)
+            elif (pending / (target.name + ".absent")).is_file():
+                target.unlink(missing_ok=True)
+    shutil.rmtree(pending)
+
+
+def _review_lock(path: Path):
+    # Delivery e a leitura direta também usam o publicador. A recuperação
+    # só é segura quando o gravador anterior já liberou o arquivo no SO.
+    from recompra_lock import execution_file_lock
+
+    return execution_file_lock(
+        path.with_name(".weni-" + path.name + ".lock"),
+        protocol="nexoflow-weni-review-v1",
+        operation="revisão Weni",
+        error_type=PlanAuditError,
+    )
+
+
+def _publish_review(
+    path: Path,
+    payload: dict[str, Any],
+    report: str,
+    duplicates: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Publica uma única versão, sem expor o preparo à recuperação concorrente."""
+    with _review_lock(path):
+        return _publish_locked_review(path, payload, report, duplicates)
+
+
+def _publish_locked_review(
+    path: Path, payload: dict[str, Any], report: str, duplicates: dict[str, Any] | None
+) -> dict[str, Any]:
+    _recover_review(path)
+    version = uuid4().hex
+    folder = _review_directory(path, version)
+    pending = path.with_name(".weni-" + path.name + ".pending")
+    files = _review_files(path, duplicates is not None)
+    report_bytes = report.encode("utf-8-sig")
+    payload = {
+        **payload,
+        "review_version": version,
+        "report_sha256": hashlib.sha256(report_bytes).hexdigest(),
+    }
+    if duplicates is not None:
+        payload["dedup_sha256"] = duplicates["sha256"]
+    previous = None
+    if path.is_file():
+        try:
+            old = json.loads(path.read_bytes())
+            if isinstance(old, dict) and "review_version" in old:
+                candidate = _review_directory(path, str(old["review_version"]))
+                if _review_file_hash(candidate / path.name) == _review_file_hash(path):
+                    previous = candidate
+            del old
+        except (OSError, ValueError, PlanAuditError):
+            pass  # Um novo dry-run pode substituir uma revisão inválida.
+
+    folder.mkdir(mode=0o700)
+    try:
+        _protect_review_file(folder)
+        pending.mkdir(mode=0o700)
+        _protect_review_file(pending)
+        # A versão privada não recebe mais escritas após a conferência.
+        # Cópias independentes preservam a versão se o operador editar o TXT.
+        for target in files:
+            if target == path:
+                content = json.dumps(
+                    payload, ensure_ascii=False, indent=2, default=str
+                ).encode()
+            elif target == path.with_suffix(".txt"):
+                content = report_bytes
+            else:
+                content = json.dumps(duplicates, ensure_ascii=False).encode()
+            _write_review_file(folder / target.name, content)
+            _write_review_file(pending / target.name, content)
+        _write_review_file(
+            pending / ".preparo",
+            json.dumps(
+                {
+                    "nova": version,
+                    "anterior": previous.name[6:] if previous else None,
+                    "hash_anterior": _review_file_hash(path) if previous else None,
+                }
+            ).encode("ascii"),
+        )
+        for target in files[:-1]:
+            if target.exists():
+                os.replace(target, pending / (target.name + ".old"))
+            else:
+                (pending / (target.name + ".absent")).touch()
+            os.replace(pending / target.name, target)
+        os.replace(pending / path.name, path)
+    except BaseException:
+        # Também cobre a interrupção depois de os.replace concluir a troca.
+        committed = (
+            pending.is_dir()
+            and not (pending / path.name).exists()
+            and (
+                path.is_file()
+                and (folder / path.name).is_file()
+                and _review_file_hash(path) == _review_file_hash(folder / path.name)
+            )
+        )
+        _recover_review(path)
+        if not committed:
+            shutil.rmtree(folder, ignore_errors=True)
+        raise
+    shutil.rmtree(pending, ignore_errors=True)
+    if previous is not None and not (previous / ".retencao").exists():
+        # Uma falha de limpeza não desfaz a publicação já confirmada.
+        with suppress(OSError):
+            for target in _review_files(path, True):
+                (previous / target.name).unlink(missing_ok=True)
+            previous.rmdir()
+    return payload
+
+
+def _read_review(path: Path) -> tuple[dict[str, Any], str]:
+    with _review_lock(path):
+        return _read_locked_review(path)
+
+
+def _read_locked_review(path: Path) -> tuple[dict[str, Any], str]:
+    try:
+        _recover_review(path)
+        if not path.is_file():
+            raise PlanAuditError(
+                f"Snapshot de revisão não encontrado: {path}. Execute o dry-run e revise o relatório novamente."
+            )
+        raw = path.read_bytes()
+        payload = json.loads(raw)
+        snapshot_hash = hashlib.sha256(raw).hexdigest()
+        del raw
+        if not isinstance(payload, dict) or not payload.get("review_version"):
+            raise PlanAuditError(
+                "Revisão sem versão privada verificável. Execute novo dry-run e revise o relatório."
+            )
+        folder = _review_directory(path, str(payload["review_version"]))
+        for target in _review_files(path, "dedup_sha256" in payload):
+            expected = _review_file_hash(folder / target.name)
+            actual = snapshot_hash if target == path else _review_file_hash(target)
+            if actual != expected:
+                raise PlanAuditError(
+                    "Arquivos divergentes da versão privada da revisão."
+                )
+        report_bytes = (folder / path.with_suffix(".txt").name).read_bytes()
+        report = report_bytes.decode("utf-8-sig")
+        if (
+            hashlib.sha256(report_bytes).hexdigest() != payload.get("report_sha256")
+            or f"\nPlano SHA-256: {payload.get('plan_sha256')}\n" not in report
+            or (
+                "dedup_sha256" in payload
+                and f"\nPlano de duplicados SHA-256: {payload['dedup_sha256']}\n"
+                not in report
+            )
+        ):
+            raise PlanAuditError("Relatório divergente do plano revisado.")
+        return payload, report
+    except (OSError, ValueError) as exc:
+        raise PlanAuditError(
+            "Revisão Weni incompleta, inválida ou corrompida."
+        ) from exc
+
+
 def write_review_snapshot(
     plans: list[ContactUpdatePlan],
     stats: UpdateStats,
@@ -2244,11 +2673,15 @@ def write_review_snapshot(
     quarter_campaign_id: str = "",
     quarter_total_contacts: int = 0,
     quarter_selected_contacts: int = 0,
+    quarter_proposal: dict[str, Any] | None = None,
+    defer_publication: bool = False,
 ) -> tuple[Path, Path, str]:
     """Grava snapshot verificável e relatório TXT para revisão humana antes do apply."""
     json_path = Path(json_path)
-    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     txt_path = json_path.with_suffix(".txt")
+    if txt_path == json_path:
+        raise PlanAuditError("O snapshot precisa de um caminho distinto do relatório TXT.")
     digest = _plan_digest(plans)
     summary = _review_summary(plans, stats)
 
@@ -2289,11 +2722,8 @@ def write_review_snapshot(
             "total_contacts": quarter_total_contacts,
             "selected_contacts": quarter_selected_contacts,
         }
-    json_path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2, default=str),
-        encoding="utf-8",
-    )
-
+        if quarter_proposal is not None:
+            payload["partition"]["proposal"] = quarter_proposal
     lines = [
         "==========================================================",
         " NexoFlow - Revisão Humana do NexoFlow Weni",
@@ -2336,7 +2766,7 @@ def write_review_snapshot(
         f"Contatos com CPF detectado/alterado: {summary['cpf_contacts']}",
         f"Contatos com identificação de canal alterada: {summary['channel_contacts']}",
         f"Contatos com atribuição Google Ads detectada/atualizada: {summary['google_ads_contacts']}",
-        f"Canais principais no plano: {summary['principal_channels']}",
+        f"Contatos com canal principal: {sum(summary['principal_channels'].values())}",
         f"Contatos com idade/maioridade: {summary['age_or_majority_contacts']}",
         f"Inclusões em Opt-In LGPD: {summary['opt_in_additions']}",
         f"Remoções de Opt-In LGPD: {summary['opt_in_removals']}",
@@ -2345,7 +2775,7 @@ def write_review_snapshot(
         f"Contatos com campos de pedido: {summary['purchase_contacts']}",
         f"Pedidos confirmados pela FarmaLíder: {summary['purchase_confirmed']}",
         f"Contatos com pedido validado (inclusive sem alteração): {summary['orders_validated']}",
-        f"Pagamento não identificado por código: {summary['payment_unmapped_codes']}",
+        f"Pagamentos não identificados: {sum(summary['payment_unmapped_codes'].values())}",
         f"Contatos com pedido cancelado por pagamento 0: {summary['orders_cancelled_payment_zero']}",
         f"Contatos com pedido pendente de pagamento: {summary['orders_pending_payment']}",
         "CPFs inválidos (contagens por contato; não são pedidos únicos nem gravações):",
@@ -2361,78 +2791,40 @@ def write_review_snapshot(
     else:
         lines.append("Nenhuma alteração de campo proposta.")
 
-    if stats.order_diagnostics:
-        lines.extend(
-            [
-                "",
-                "PENDÊNCIAS DE PEDIDOS POR CONTATO (somente diagnóstico)",
-                "----------------------------------------------------------",
-            ]
-        )
-        lines.extend(
-            f"UUID: {item['contact_uuid']} | motivo: {item['reason']}"
-            for item in stats.order_diagnostics
-        )
-
     lines.extend(
         [
             "",
-            "DETALHES POR CONTATO",
+            f"Pendências de pedidos registradas: {len(stats.order_diagnostics)}",
+            "ALTERAÇÕES POR POSIÇÃO NO PLANO PRIVADO",
+            "Confira os valores e as evidências no JSON privado antes de autorizar.",
+            "A numeração segue a ordem dos planos nesse arquivo.",
             "==========================================================",
         ]
     )
     if not plans:
         lines.append("Nenhuma alteração proposta.")
 
+    known_groups = {WENI_UPDATE_OPT_IN_GROUP, WENI_UPDATE_OPT_OUT_GROUP, recompra_group()}
     for index, plan in enumerate(
         sorted(plans, key=lambda item: item.contact_uuid), start=1
     ):
-        label = plan.contact_name or "Contato sem nome"
-        lines.extend(
-            [
-                "",
-                f"[{index}] {label}",
-                f"UUID: {plan.contact_uuid}",
-                f"URN principal: {plan.contact_urn or '<não disponível>'}",
-                f"Canal principal: {plan.contact_channel or '<não identificado>'}",
-            ]
-        )
-        if plan.fields:
-            lines.append("Campos:")
-            for field_name in sorted(plan.fields):
-                previous = _display_value(plan.previous.get(field_name))
-                proposed = _display_value(plan.fields.get(field_name))
-                lines.append(f"  - {field_name}: {previous}  ->  {proposed}")
-                evidence = plan.evidence.get(field_name) or {}
-                evidence_parts = []
-                if evidence.get("message_id"):
-                    evidence_parts.append(f"mensagem={evidence['message_id']}")
-                if evidence.get("created_on"):
-                    evidence_parts.append(f"data={evidence['created_on']}")
-                if evidence.get("reason"):
-                    evidence_parts.append(f"motivo={evidence['reason']}")
-                if evidence_parts:
-                    lines.append("    Evidência: " + " | ".join(evidence_parts))
-        if plan.group_actions:
-            lines.append("Grupos:")
-            for action in plan.group_actions:
-                verb = "ADICIONAR" if action.action == "add" else "REMOVER"
-                group_label = action.group_name or action.group
-                lines.append(
-                    f"  - {verb} em {group_label} "
-                    f"(alvo={action.group}) | motivo={action.reason}"
-                )
+        lines.extend(["", f"[{index}] Contato"])
+        for field_name, value in sorted(plan.fields.items()):
+            previous = _review_value(field_name, plan.previous.get(field_name))
+            proposed = _review_value(field_name, value)
+            lines.append(f"  - {field_name}: {previous}  ->  {proposed}")
+        for action in plan.group_actions:
+            verb = "ADICIONAR" if action.action == "add" else "REMOVER"
+            group = action.group_name if action.group_name in known_groups else "grupo privado"
+            lines.append(f"  - {verb} em {group}")
         if plan.purchase_confirmed:
-            lines.append(
-                "Pedido FarmaLíder: CONFIRMADO"
-                + (
-                    f" | {plan.purchase_confirmation}"
-                    if plan.purchase_confirmation
-                    else ""
-                )
-            )
+            lines.append("Pedido FarmaLíder confirmado.")
 
-    txt_path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+    report = "\n".join(lines) + "\n"
+    if defer_publication:
+        stats.pending_review = payload, report
+    else:
+        _publish_review(json_path, payload, report)
     return json_path, txt_path, digest
 
 
@@ -2444,15 +2836,7 @@ def verify_review_snapshot(
     quarter: int | None = None,
 ) -> str:
     """Impede aplicar um plano diferente daquele que foi exibido ao operador."""
-    path = Path(json_path)
-    if not path.exists():
-        raise PlanAuditError(
-            f"Snapshot de revisão não encontrado: {path}. Execute o dry-run e revise o relatório novamente."
-        )
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise PlanAuditError("Snapshot de revisão inválido ou corrompido.") from exc
+    payload, _ = _read_review(Path(json_path))
 
     if payload.get("segment", "FARMA") != segment():
         raise PlanAuditError("Revisão de outro segmento; nenhuma gravação iniciada.")
@@ -2462,7 +2846,7 @@ def verify_review_snapshot(
     expected_mode = "full" if full else "incremental"
     if payload.get("mode") != expected_mode:
         raise PlanAuditError("O snapshot revisado pertence a outro modo de execução.")
-    partition = payload.get("partition")
+    partition = payload.get("partition", {})
     if quarter is None:
         if isinstance(partition, dict) and partition.get("kind") == "full_25":
             raise PlanAuditError(
@@ -2496,15 +2880,7 @@ def load_review_snapshot(
     quarter: int | None = None,
 ) -> tuple[list[ContactUpdatePlan], dict[str, Any], str]:
     """Carrega exatamente o plano revisado e valida a integridade do snapshot."""
-    path = Path(json_path)
-    if not path.exists():
-        raise PlanAuditError(
-            f"Snapshot de revisão não encontrado: {path}. Execute o dry-run e revise o relatório novamente."
-        )
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise PlanAuditError("Snapshot de revisão inválido ou corrompido.") from exc
+    payload, _ = _read_review(Path(json_path))
 
     if payload.get("segment", "FARMA") != segment():
         raise PlanAuditError("Revisão de outro segmento; nenhuma gravação iniciada.")
@@ -2516,7 +2892,7 @@ def load_review_snapshot(
     expected_mode = "full" if full else "incremental"
     if payload.get("mode") != expected_mode:
         raise PlanAuditError("O snapshot revisado pertence a outro modo de execução.")
-    partition = payload.get("partition")
+    partition = payload.get("partition", {})
     if quarter is None:
         if isinstance(partition, dict) and partition.get("kind") == "full_25":
             raise PlanAuditError(
@@ -2587,6 +2963,15 @@ def load_review_snapshot(
     captured_at = str(payload.get("captured_at_utc") or "").strip()
     if not captured_at or _parse_datetime(captured_at) is None:
         raise PlanAuditError("Snapshot de revisão sem corte temporal válido.")
+    if quarter is not None:
+        manifest, _ = reviewed_quarter_manifest(
+            part=quarter,
+            campaign_id=partition.get("campaign_id"),
+            proposal=partition.get("proposal"),
+        )
+        cutoff = _parse_datetime(manifest["captured_at_utc"])
+        if cutoff is None or iso_utc(cutoff) != captured_at:
+            raise PlanAuditError("Corte da campanha 25% divergente da revisão.")
 
     logging.info(
         "Snapshot revisado carregado sem recalcular o histórico: %s contato(s) | sha256=%s",
@@ -2639,29 +3024,30 @@ def _prepare_frozen_plan_for_apply(
     pending_fields: dict[str, Any] = {}
     conflicts: list[str] = []
 
-    if _recompra_products_need_unscheduling(plan):
-        campaign_name = recompra_group()
-        reviewed_removals = {
-            action.group
-            for action in plan.group_actions
-            if action.action == "remove" and action.group_name == campaign_name
-        }
-        if _contact_in_group(
-            current_contact, group_name=campaign_name, group_uuid=""
-        ) and (
-            not reviewed_removals
-            or any(
-                isinstance(group, dict)
-                and str(group.get("name") or "").strip().casefold()
-                == campaign_name.casefold()
-                and group.get("uuid") not in reviewed_removals
-                for group in current_contact.get("groups", []) or []
-            )
-        ):
-            return None, (
-                "grupo Recompra mudou após a revisão; revise sua remoção antes "
-                "de restaurar produtos pet"
-            )
+    campaign_name = recompra_group()
+    reviewed_removals: set[str] = set()
+    for action in plan.group_actions:
+        if action.group_name in RECOMPRA_GROUPS:
+            if action.group_name != campaign_name:
+                return None, "grupo Recompra de outro segmento na revisão"
+            if action.action == "remove":
+                reviewed_removals.add(action.group)
+    if (
+        reviewed_removals
+        or "pedido_data" in plan.fields
+        or _recompra_products_need_unscheduling(plan)
+    ):
+        for group in current_contact.get("groups", []) or []:
+            if isinstance(group, dict):
+                name = str(group.get("name") or "").strip()
+                uuid = str(group.get("uuid") or "")
+            else:
+                name = uuid = str(group or "").strip()
+            # A remoção já confirmada não é repetida. Se o grupo ainda consta
+            # no contato, o nome do perfil e o UUID revisado devem coincidir.
+            is_campaign = name.casefold() == campaign_name.casefold()
+            if is_campaign != (uuid in reviewed_removals):
+                return None, "grupo Recompra mudou após a revisão; revise sua remoção"
 
     for field_name, proposed in plan.fields.items():
         current = current_fields.get(field_name)
@@ -2673,7 +3059,7 @@ def _prepare_frozen_plan_for_apply(
             pending_fields[field_name] = proposed
             continue
         conflicts.append(
-            f"{field_name} mudou de {_display_value(previous)} para {_display_value(current)}"
+            f"{field_name} mudou após a revisão"
         )
 
     for guard_name, expected in plan.guards.items():
@@ -2712,7 +3098,7 @@ def _prepare_frozen_plan_for_apply(
         )
         if not same:
             conflicts.append(
-                f"fonte {guard_name} mudou de {_display_value(expected)} para {_display_value(current)}"
+                f"fonte {guard_name} mudou após a revisão"
             )
 
     if conflicts:
@@ -3210,10 +3596,9 @@ def run_update(
                             )
                         )
                         logging.warning(
-                            "Conflito %s/%s em %s: %s",
+                            "Conflito no plano %s/%s: %s",
                             index,
                             len(plans),
-                            plan.contact_uuid,
                             reason,
                         )
                         continue
@@ -3238,10 +3623,9 @@ def run_update(
                             )
                         )
                         logging.warning(
-                            "Conflito %s/%s em %s: %s",
+                            "Conflito no plano %s/%s: %s",
                             index,
                             len(plans),
-                            plan.contact_uuid,
                             conflict,
                         )
                         continue
@@ -3336,6 +3720,7 @@ def run_update(
                     component="weni",
                     part=quarter,
                     campaign_id=quarter_campaign_id,
+                    proposal=reviewed_partition.get("proposal"),
                 )
                 state_payload = {
                     **state,
@@ -3405,6 +3790,7 @@ def run_update(
                 all_contacts,
                 part=quarter,
                 component="weni",
+                preview=True,
             )
             cutoff = _parse_datetime(quarter_context["captured_at_utc"])
             if cutoff is None:
@@ -3414,6 +3800,7 @@ def run_update(
             window = UpdateWindow(started_at=cutoff, after=None, full=True)
             captured_at = iso_utc(cutoff)
             selected_uuids = set(quarter_context["selected_uuids"])
+            stats.quarter_scope = selected_uuids, quarter_context["campaign_id"]
             modified_contacts = list(quarter_context["selected_contacts"])
             logging.info(
                 "Carga 25%% Weni Parte %s/4: campanha=%s | "
@@ -3831,8 +4218,10 @@ def run_update(
                 stats,
                 full=full,
                 json_path=Path(review_out),
+                defer_publication=dedup_contacts is not None,
                 captured_at_utc=captured_at,
                 quarter=quarter,
+                quarter_proposal=quarter_context.get("proposal") if quarter_context else None,
                 quarter_campaign_id=(
                     str(quarter_context["campaign_id"])
                     if quarter_context is not None
@@ -3850,7 +4239,7 @@ def run_update(
                 ),
             )
             logging.info(
-                "Relatório de revisão humana gerado: %s | snapshot=%s | sha256=%s",
+                "Relatório de revisão humana preparado: %s | snapshot=%s | sha256=%s",
                 review_txt,
                 review_json,
                 digest,
@@ -3996,6 +4385,14 @@ def run_update(
         return stats
     finally:
         _close_audit_handles()
+        if apply:
+            metrics = weni.metrics_snapshot()
+            if isinstance(metrics, dict):
+                stats.write_metrics = {
+                    key: metrics.get(key, 0)
+                    for key in ("writes_requested", "writes_confirmed", "writes_pending")
+                }
+                logging.info("Weni: operações de campos e grupos e tentativas HTTP %s.", metrics)
         weni.close()
         if farm is not None:
             farm.close()

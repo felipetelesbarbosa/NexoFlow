@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
 PROTOCOL = "nexoflow_datastudio_1"
@@ -59,6 +60,36 @@ def identifier(value):
         return str(UUID(str(value)))
     except (ValueError, TypeError, AttributeError):
         raise StorageError("DS_IDENTIFICADOR_INVALIDO") from None
+
+
+def nightly_revision(evidence):
+    return str(uuid5(NAMESPACE_URL, "urn:nexoflow:noturno:v1:" + digest(evidence)))
+
+
+def validate_nightly_revision(revision, purpose, evidence, destination):
+    """Valida a primeira abertura e as repetições, antes de reservar a revisão."""
+    purposes = {"analytics", "weni", "recompra"}
+    if "noturno" not in evidence:
+        # O Hub usa UUIDv5 em ensaios de finalidade "teste". Os comandos
+        # avulsos das três rotinas Windows continuam usando UUIDv4.
+        if purpose in purposes and UUID(revision).version == 5:
+            raise StorageError("DS_REVISAO_NOTURNO_DIVERGENTE")
+        return
+    context = evidence["noturno"]
+    if (
+        set(evidence) != {"noturno"}
+        or not isinstance(context, dict)
+        or set(context) != {"run_id", "step", "purpose", "target"}
+        or not isinstance(context["run_id"], str)
+        or not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z_[a-f0-9]{8}", context["run_id"])
+        or type(context["step"]) is not int
+        or not 1 <= context["step"] <= 99
+        or purpose not in purposes
+        or context["purpose"] != purpose
+        or context["target"] != destination
+        or revision != nightly_revision(evidence)
+    ):
+        raise StorageError("DS_REVISAO_NOTURNO_DIVERGENTE")
 
 
 def target(environment, segment):

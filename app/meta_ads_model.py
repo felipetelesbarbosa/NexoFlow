@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import UTC, date, timedelta
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -27,6 +27,8 @@ from meta_ads_recovery import (
     started_conversations as started_conversations,
 )
 from pedido_utils import business_order_datetime
+
+CLICK_WINDOW = timedelta(hours=168)
 
 COMMON = [
     "chave",
@@ -316,6 +318,8 @@ def _last_order_touch(order, paid_events, order_time):
     if not candidates:
         return None, "EVENTO_CTWA_POSTERIOR" if paid_events else "SEM_CTWA_COM_UUID"
     latest = max(event["dt"] for event in candidates)
+    if order_time.astimezone(UTC) - latest.astimezone(UTC) > CLICK_WINDOW:
+        return None, "EVENTO_CTWA_FORA_DA_JANELA"
     finalists = [event for event in candidates if event["dt"] == latest]
     if len({(event["account_id"], event["ad_id"]) for event in finalists}) != 1:
         return None, "ULTIMO_TOQUE_AMBIGUO"

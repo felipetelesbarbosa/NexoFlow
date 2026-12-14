@@ -358,6 +358,64 @@ class HistoryTests(unittest.TestCase):
             IdentityIndex([valid]).match(dict(customer, cpf="52998224725"))[0], "u"
         )
 
+    def test_invalid_cpf_requires_full_name_and_unambiguous_channel(self):
+        customer = {
+            "cpf": "12345678901",
+            "nome": "Márcia da Silva",
+            "celular": "+55 (91) 99900-0001",
+            "email": "marcia@example.invalid",
+        }
+        contact = {
+            "uuid": "u",
+            "name": "MARCIA   DA SILVA",
+            "urns": ["whatsapp:5591999000001"],
+            "fields": {"cpf": customer["cpf"], "email": "Marcia@Example.Invalid"},
+        }
+        index = IdentityIndex([contact])
+        for name in ("Márcia", "MÁRCIA S.", "Márcia da", "Márcia 123"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    IdentityIndex([dict(contact, name=name)]).match(
+                        dict(customer, nome=name)
+                    ),
+                    ("", "IDENTIDADE_NAO_COMPROVADA"),
+                )
+        self.assertFalse(index.match(dict(customer, nome="Márcia da Rosa"))[0])
+        self.assertFalse(
+            index.match(dict(customer, celular="11999000001", email=""))[0]
+        )
+        self.assertEqual(index.match(dict(customer, email=""))[0], "u")
+        self.assertEqual(index.match(dict(customer, celular=""))[0], "u")
+        shared = dict(contact, uuid="v", name="Outra Pessoa", fields={"cpf": "123"})
+        self.assertEqual(
+            IdentityIndex([contact, shared]).match(dict(customer, email="")),
+            ("", "AMBIGUO"),
+        )
+        by_email = dict(contact, urns=[])
+        by_phone = dict(contact, uuid="v", fields={"cpf": customer["cpf"]})
+        self.assertEqual(
+            IdentityIndex([by_email, by_phone]).match(customer), ("", "AMBIGUO")
+        )
+
+    def test_unproven_link_keeps_official_order_and_ltv(self):
+        self.run_source(Source([order()]))
+        customer = {"cpf": "12345678901", "nome": "João", "email": "j@example.invalid"}
+        directory = SimpleNamespace(segment="PET", by_id={"10": customer})
+        contact = {"uuid": "u", "fields": dict(customer)}
+        self.assertEqual(self.store.link(directory, [contact])["sem_vinculo"], 1)
+        record = next(self.store.records())
+        self.assertEqual(record["contact_uuid"], "")
+        self.assertEqual(record["state"], "valido")
+        self.assertEqual(ltv([record])[0]["revenue_cents"], 8000)
+        customer["nome"] = contact["fields"]["nome"] = "João Silva"
+        self.assertEqual(self.store.link(directory, [contact])["vinculados"], 1)
+        directory.by_id["11"] = dict(customer)
+        self.assertEqual(self.store.link(directory, [contact])["sem_vinculo"], 1)
+        self.assertEqual(
+            next(self.store.records())["link_state"], "CLIENTE_OFICIAL_AMBIGUO"
+        )
+        self.assertEqual(ltv(list(self.store.records()))[0]["revenue_cents"], 8000)
+
     def test_dates_and_cross_segment(self):
         q = HistoryQuery(
             "PET", "2026-11-01T00:00:00-03:00", "2026-11-01T23:59:59-03:00"

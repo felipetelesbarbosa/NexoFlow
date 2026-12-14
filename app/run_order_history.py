@@ -254,6 +254,14 @@ def print_summary(summary):
         print(
             f"  IDs únicos: {audit['ids_unicos_janelas_persistidas']}; repetições: {audit['repeticoes_janelas_persistidas']}"
         )
+    if summary.get("releituras_adiadas"):
+        print(
+            f"Janelas adiadas pelo limite de páginas: {summary['releituras_adiadas']}"
+        )
+    if "pendencias_solicitadas" in summary:
+        print(
+            f"Pendências nas janelas solicitadas: {summary['pendencias_solicitadas']}"
+        )
     print("PENDÊNCIAS LOCAIS (não são ausência de compra)")
     issues = summary.get("audit", {}).get("pendencias", [])
     print(f"  Quantidade: {sum(i['quantidade'] for i in issues)}")
@@ -409,7 +417,7 @@ def run(argv=None):
                 )
                 weni = _make_weni_client()
                 try:
-                    summary.update(history.link(directory, weni.list_contacts()))
+                    summary.update(history.link(directory, weni.iter_contacts()))
                     summary["execution"]["clientes_cadastrais_carregados"] = len(
                         directory.by_id
                     )
@@ -429,7 +437,9 @@ def run(argv=None):
         )
         return (
             3
-            if summary.get("status") == "incompleta" or summary.get("pendencias")
+            if summary.get("status") == "incompleta"
+            or summary.get("solicitadas_adiadas")
+            or summary.get("pendencias_solicitadas", summary.get("pendencias"))
             else 0
         )
 

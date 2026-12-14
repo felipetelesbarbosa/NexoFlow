@@ -24,27 +24,37 @@ class NoturnoTests(unittest.TestCase):
 
         with contextlib.redirect_stdout(io.StringIO()):
             code = nightly.execute(root, runner=runner, full=full)
-        report = next((root / "logs/noturno").glob("*/resultado.json"))
+        report = next((root / nightly.profile_path("logs") / "noturno").glob("*/resultado.json"))
         return code, calls, json.loads(report.read_text(encoding="utf-8"))
 
-    def test_parcial_farma_so_continua_com_destino_sem_revisao_pendente(self):
-        pending = [{"id": "revisao-sintetica", "purpose": "weni"}]
-        for info, expected in (({"pending": pending}, 1), ({"pending": []}, 3), ({}, 1)):
-            with (
-                self.subTest(info=info),
-                tempfile.TemporaryDirectory() as temp,
-                patch("ds_backend.client.configured", return_value=True),
-                patch("ds_backend.client.Client.from_settings", return_value=Mock(info=info)) as factory,
-            ):
-                code, calls, result = self.run_flow(Path(temp), {5: 3}, full=True)
-                self.assertEqual(code, expected)
-                self.assertEqual(result["etapas"][4]["codigo"], 3)
-                self.assertEqual(result["fluxo_completo"], expected == 3)
-                if expected == 1:
-                    self.assertEqual(len(calls), 5)
-                if info.get("pending"):
-                    self.assertEqual(result["etapas"][4]["revisoes_pendentes"], pending)
-                factory.return_value.close.assert_called_once()
+    def test_parcial_so_continua_com_destino_confirmado_em_ambos_os_perfis(self):
+        pending = [{"id": "revisao-sintetica", "purpose": "analytics"}]
+        cases = (
+            {"version": 7, "pending": pending},
+            {"version": 7},
+            {"version": 7, "pending": []},  # Falta o recibo da etapa.
+        )
+        for profile in ("FARMA", "PET"):
+            for stage in (5, 6, 10, 11):
+                for info in cases:
+                    with (
+                        self.subTest(profile=profile, stage=stage, info=info),
+                        tempfile.TemporaryDirectory() as temp,
+                        patch.dict(os.environ, NEXOFLOW_PERFIL=profile),
+                        patch("project_paths.load_private_settings", return_value=object()),
+                        patch("ds_backend.client.configured", return_value=True),
+                        patch("ds_backend.client.Client.from_settings", return_value=Mock(info=info)) as factory,
+                    ):
+                        code, calls, result = self.run_flow(Path(temp), {stage: 3}, full=True)
+                        self.assertEqual(code, 1)
+                        record = result["etapas"][stage - 1]
+                        self.assertEqual(record["codigo"], 3)
+                        self.assertFalse(result["fluxo_completo"])
+                        self.assertEqual(len(calls), stage)
+                        if info.get("pending") == pending:
+                            self.assertEqual(record["revisoes_pendentes"], pending)
+                        factory.assert_called_once()
+                        factory.return_value.close.assert_called_once()
 
     def test_relatorio_identifica_o_armazenamento_selecionado(self):
         for postgres, name in ((True, "PostgreSQL da VPS"), (False, "PostgreSQL não configurado")):
@@ -119,7 +129,9 @@ class NoturnoTests(unittest.TestCase):
             root = Path(temp)
             script = root / "synthetic.py"
             script.write_text(
-                "import os\nassert os.environ['FORCE_FULL_SYNC'] == '1'\nassert 'FULL_SYNC_QUARTER' not in os.environ\n",
+                "import os\nassert os.environ['FORCE_FULL_SYNC'] == '1'\n"
+                "assert 'FULL_SYNC_QUARTER' not in os.environ\n"
+                "assert os.environ['NEXOFLOW_NOTURNO_PUBLICACAO'] == 'execucao/publicacao_6.json'\n",
                 encoding="utf-8",
             )
             with (
@@ -127,7 +139,8 @@ class NoturnoTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 code = nightly.run_step(
-                    [str(script)], root=root, log=root / "execucao.log", full_sync=True
+                    [str(script)], root=root, log=root / "execucao.log", full_sync=True,
+                    publication=root / "execucao" / "publicacao_6.json",
                 )
             self.assertEqual(code, 0)
 

@@ -148,11 +148,14 @@ class WeniFieldContractTests(unittest.TestCase):
                 client.contact_group_action.assert_not_called()
                 client.update_contact_fields.assert_called_once()
 
-    def test_minimal_response_is_not_misrepresented_as_readback_failure(self):
+    def test_minimal_response_requires_readback(self):
         for response in ({}, {"result": "accepted"}):
             with self.subTest(response=response):
                 client = Mock()
                 client.update_contact_fields.return_value = response
+                client.get_contact.return_value = {
+                    "uuid": "synthetic-uuid", "fields": {"pedido_quantidade_itens": "2, 1"}
+                }
                 _execute_contact_plan(
                     client,
                     ContactUpdatePlan(
@@ -160,4 +163,4 @@ class WeniFieldContractTests(unittest.TestCase):
                     ),
                 )
                 client.update_contact_fields.assert_called_once()
-                client.get_contact.assert_not_called()
+                client.get_contact.assert_called_once_with(uuid="synthetic-uuid")

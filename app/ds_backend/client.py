@@ -17,6 +17,7 @@ from ds_backend.contract import (
     StorageError,
     digest,
     identifier,
+    nightly_revision,
     normalize,
     retired_google_host,
     target,
@@ -133,8 +134,11 @@ class Client:
 
     def call(self, path, data=None, *, method=None):
         method = method or ("GET" if data is None else "POST")
-        self.reads += int(method == "GET" or path == "/v1/linhas")
-        self.writes += int(method != "GET" and path != "/v1/linhas")
+        reading = method == "GET" or (
+            method == "POST" and path in ("/v1/linhas", "/v1/estados/ler")
+        )
+        self.reads += int(reading)
+        self.writes += int(not reading)
         try:
             response = self.session.request(
                 method,
@@ -260,7 +264,11 @@ class Client:
             number += 1
 
     def begin(self, purpose, evidence=None):
-        revision = str(uuid4())
+        revision = (
+            nightly_revision(evidence)
+            if evidence and "noturno" in evidence
+            else str(uuid4())
+        )
         result = replay_revision_request(
             self.call,
             "/v1/revisoes",

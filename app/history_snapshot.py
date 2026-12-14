@@ -61,7 +61,7 @@ def readonly(path, segment):
             ).fetchone()[0]:
                 raise HistoryError("SQLITE_COM_SEGMENTOS_MISTURADOS")
         store = object.__new__(HistoryStore)
-        store.db, store.segment, store.active_run = db, segment, None
+        store.db, store.segment = db, segment
         yield store
 
 

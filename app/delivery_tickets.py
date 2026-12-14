@@ -13,6 +13,7 @@ from collections import Counter
 from copy import deepcopy
 from datetime import UTC, datetime
 from decimal import Decimal
+from io import StringIO
 from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -36,12 +37,11 @@ from farmalider_integration import (
 )
 from pedido_utils import business_order_datetime, effective_order_status_code
 from product_scope import PHARMACY_SCOPE_VERSION
-from runtime_profile import last_purchase_field, recompra_days, recompra_group, segment
+from runtime_profile import last_purchase_field, recompra_group
 from urn_utils import native_contact_urns
 from weni_client import WeniError
 from weni_update import (
     ContactUpdatePlan,
-    GroupAction,
     PlanAuditError,
     UpdateStats,
     _apply_customer_enrichment,
@@ -49,8 +49,10 @@ from weni_update import (
     _available_weni_fields,
     _ensure_order_fields,
     _execute_contact_plan,
+    _guard_recompra_removal,
     _prepare_frozen_plan_for_apply,
-    _recompra_products_need_unscheduling,
+    _publish_review,
+    _recompra_removals,
     _same_guard_value,
     _same_value,
     audit_plans,
@@ -217,47 +219,6 @@ def ticket_order_link(ticket, order, *, order_id_field=""):
     return "SEM_VINCULO_COMPROVADO"
 
 
-def _recompra_removals(plan, contact, captured_at):
-    """Invalidate the old D+25 reference without admitting a new campaign entry."""
-    from recompra import GROUP, OPT_OUT, TZ, member, refused
-
-    fields = get_fields(contact)
-    reference = business_order_datetime(
-        plan.fields.get("pedido_data", fields.get("pedido_data"))
-    )
-    local_now = business_order_datetime(captured_at)
-    expired = reference is None or bool(
-        local_now
-        and (local_now.astimezone(TZ).date() - reference.date()).days > recompra_days()
-    )
-    if not (
-        "pedido_data" in plan.fields
-        or _recompra_products_need_unscheduling(plan)
-        or (plan.order_validated and not plan.purchase_confirmed)
-        or expired
-        or refused(contact, segment=segment())
-        or member(contact, "", OPT_OUT)
-    ):
-        return []
-    return [
-        GroupAction(
-            "remove",
-            group_uuid,
-            "referência de recompra mudou, expirou ou cliente inelegível; reavaliar na rotina de recompra",
-            GROUP,
-        )
-        for group_uuid in sorted(
-            {
-                str(group["uuid"])
-                for group in contact.get("groups", []) or []
-                if isinstance(group, dict)
-                and group.get("name") == GROUP
-                and group.get("uuid")
-            }
-        )
-    ]
-
-
 def _order_plan(contact, resolved, farm, captured_at, available_fields):
     fields = get_fields(contact)
     plan = ContactUpdatePlan(
@@ -275,9 +236,11 @@ def _order_plan(contact, resolved, farm, captured_at, available_fields):
     plan.fields.pop(LAST_PURCHASE_FIELD, None)
     plan.previous.pop(LAST_PURCHASE_FIELD, None)
     plan.evidence.pop(LAST_PURCHASE_FIELD, None)
-    plan.group_actions.extend(_recompra_removals(plan, contact, captured_at))
+    plan.group_actions.extend(
+        sorted(_recompra_removals(plan, contact, captured_at), key=lambda a: a.group)
+    )
     if plan.group_actions:
-        plan.guards["marketing_opt_in"] = fields.get("marketing_opt_in")
+        _guard_recompra_removal(plan, fields)
     # Always guard the identity, including orders kept only in Sheets because Weni has a newer snapshot.
     plan.guards["__invalid_cpf_identity"] = weni_identity_guard(contact)
     for name in (
@@ -478,16 +441,15 @@ def write_delivery_review(plans, delivery, path):
         orders_validated=sum(p.order_validated for p in plans),
     )
     write_review_snapshot(
-        plans, stats, full=True, json_path=path, captured_at_utc=delivery["cutoff"]
+        plans, stats, full=True, json_path=path, captured_at_utc=delivery["cutoff"],
+        defer_publication=True,
     )
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    if stats.pending_review is None:
+        raise PlanAuditError("Falha na preparação da revisão Delivery.")
+    payload, base = stats.pending_review
     payload["delivery"] = delivery
     payload["delivery_sha256"] = _digest(delivery)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    if os.name != "nt":
-        path.chmod(0o600)
-        path.with_suffix(".txt").chmod(0o600)
-    with path.with_suffix(".txt").open("a", encoding="utf-8-sig") as report:
+    with StringIO() as report:
         report.write("\nATENDIMENTOS DELIVERY\n")
         report.write(
             f"Tickets selecionados: {len(delivery['tickets'])}; pedidos únicos confirmados: {len(delivery['orders'])}.\n"
@@ -521,7 +483,7 @@ def write_delivery_review(plans, delivery, path):
                 f"checagem {ticket['resultado_validacao']} | pedido {ticket['pedido_id'] or '<não validado>'} | "
                 f"emissão {ticket['pedido_data'] or '<ausente>'} | vínculo {ticket['vinculo_atendimento']}\n"
             )
-    return payload
+        return _publish_review(path, payload, base + report.getvalue())
 
 
 def _digest(value):
@@ -686,7 +648,10 @@ def _delivery_conflict_differences(plan, current):
 
 
 def apply_delivery_review(path, weni, *, store_factory=None, target=None):
-    plans, payload, _ = load_review_snapshot(full=True, json_path=path)
+    try:
+        plans, payload, _ = load_review_snapshot(full=True, json_path=path)
+    except PlanAuditError as exc:
+        raise ValueError(f"Revisão Delivery recusada. {exc}") from exc
     delivery = payload.get("delivery")
     if not isinstance(delivery, dict) or _digest(delivery) != payload.get(
         "delivery_sha256"

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
@@ -15,7 +17,8 @@ from psycopg.types.json import Jsonb
 from .config import Settings
 from .contracts import NOTURNO_SCENARIOS, SCENARIOS
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 9
+MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
 
 
 class Conflict(Exception):
@@ -42,31 +45,55 @@ class Store:
         connection.row_factory = dict_row
         return connection
 
+    @staticmethod
+    def _schema(db: psycopg.Connection[dict[str, Any]]) -> tuple[int, str | None]:
+        """Confere o prefixo e o contrato de visibilidade, sem ler tarefas."""
+        found = db.execute("SELECT to_regclass('hub.migracoes') AS t").fetchone()
+        if not found or not found["t"]:
+            return 0, None
+        versions = [
+            r["versao"]
+            for r in db.execute("SELECT versao FROM hub.migracoes ORDER BY versao")
+        ]
+        current = len(versions)
+        if not 1 <= current <= SCHEMA_VERSION or versions != list(range(1, current + 1)):
+            raise Conflict("SCHEMA_INCOMPATIVEL")
+        if current < 7:
+            return current, None
+
+        # A 008 e a 009 mudam a mesma visão. Há inclusive duas 009 com
+        # listas de campos diferentes. Conferir só max(versao) mascara isso.
+        view = db.execute(
+            """SELECT pg_get_viewdef(oid, false) AS definition
+                 FROM pg_catalog.pg_class
+                WHERE oid=to_regclass('hub.central_tarefas') AND relkind='v'
+                  AND 'security_barrier=true'=ANY(reloptions)"""
+        ).fetchone()
+        if not view or not view["definition"]:
+            raise Conflict("SCHEMA_INCOMPATIVEL")
+        definition = view["definition"]
+        # O PostgreSQL reescreve alias, casts e parênteses. Compare os
+        # literais de escopo, modos e campos publicados na ordem da migração.
+        expected = (MIGRATIONS / f"{current:03d}_up.sql").read_text(encoding="utf-8")
+        if (
+            re.findall(r"'[^']*'", definition) != re.findall(r"'[^']*'", expected)
+            or not re.search(
+                r"\bWHERE\s+\(?(?:t\.)?segmento = current_setting\("
+                r"'nexoflow\.segmento'::text, true\)\)?;\s*\Z",
+                definition,
+            )
+        ):
+            raise Conflict("SCHEMA_INCOMPATIVEL")
+        return current, hashlib.sha256(definition.encode("utf-8")).hexdigest()
+
     def migrate(self, *, down=False, target=SCHEMA_VERSION):
-        root = Path(__file__).resolve().parents[1] / "migrations"
         with self.connect() as db:
             db.execute("SELECT pg_advisory_xact_lock(812631)")
-            found = db.execute("SELECT to_regclass('hub.migracoes') AS t").fetchone()
-            assert found is not None
-            exists = found["t"]
-            versions = (
-                [
-                    r["versao"]
-                    for r in db.execute(
-                        "SELECT versao FROM hub.migracoes ORDER BY versao"
-                    )
-                ]
-                if exists
-                else []
-            )
-            if (
-                versions != list(range(1, len(versions) + 1))
-                or len(versions) > SCHEMA_VERSION
-                or target not in range(1, SCHEMA_VERSION + 1)
-            ):
+            current, _ = self._schema(db)
+            if target not in range(1, SCHEMA_VERSION + 1) or target < current:
                 raise Conflict("SCHEMA_INCOMPATIVEL")
             if down:
-                if not exists:
+                if not current:
                     return
                 count = db.execute(
                     "SELECT (SELECT count(*) FROM hub.tarefas)+(SELECT count(*) FROM hub.cobertura) AS n"
@@ -74,18 +101,25 @@ class Store:
                 assert count is not None
                 if count["n"]:
                     raise Conflict("ROLLBACK_COM_DADOS_BLOQUEADO")
-                for version in reversed(versions):
-                    db.execute((root / f"{version:03d}_down.sql").read_bytes())
+                for version in range(current, 0, -1):
+                    db.execute((MIGRATIONS / f"{version:03d}_down.sql").read_bytes())
                 return
-            for version in range(1, target + 1):
-                if version not in versions:
-                    db.execute((root / f"{version:03d}_up.sql").read_bytes())
+            for version in range(current + 1, target + 1):
+                db.execute((MIGRATIONS / f"{version:03d}_up.sql").read_bytes())
+            if target > current and self._schema(db)[0] != target:
+                raise Conflict("SCHEMA_INCOMPATIVEL")
+
+    def inspect_schema(self) -> tuple[int, str | None]:
+        with self.connect() as db:
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            db.execute("SET LOCAL search_path=pg_catalog")
+            return self._schema(db)
 
     def ready(self):
-        with self.connect() as db:
-            return db.execute(
-                "SELECT versao FROM hub.migracoes ORDER BY versao"
-            ).fetchall() == [{"versao": version} for version in range(1, SCHEMA_VERSION + 1)]
+        try:
+            return self.inspect_schema()[0] == SCHEMA_VERSION
+        except Conflict:
+            return False
 
     def signal_worker_cycle(self):
         with self.connect() as db:
@@ -161,9 +195,20 @@ class Store:
 
     def claim(self):
         with self.connect() as db:
+            # INICIADA é gravada na própria transação da eleição. A preferência
+            # sobrevive a reinícios e não depende de qual worker terminou antes.
+            last = db.execute(
+                """SELECT segmento FROM hub.auditoria
+                   WHERE evento='INICIADA' ORDER BY id DESC LIMIT 1"""
+            ).fetchone()
+            segments = (
+                ("PET", "FARMA")
+                if last and last["segmento"] == "FARMA"
+                else ("FARMA", "PET")
+            )
             # Só uma eleição por segmento por transação; diferentes segmentos
             # continuam livres. SKIP LOCKED evita head-of-line entre workers.
-            for segment in ("FARMA", "PET"):
+            for segment in segments:
                 elected = db.execute(
                     "SELECT pg_try_advisory_xact_lock(%s) AS ok",
                     (812632 if segment == "FARMA" else 812633,),
@@ -270,7 +315,16 @@ class Store:
                 (self.settings.lease_seconds, task["segmento"], task["dono"]),
             )
 
-    def finish(self, task, state, *, result=None, error=None):
+    def finish(
+        self,
+        task,
+        state,
+        *,
+        result=None,
+        error=None,
+        retry_after: int = 0,
+        connection=None,
+    ):
         if state not in {
             "concluida",
             "parcial",
@@ -282,6 +336,7 @@ class Store:
         allowed_errors = {
             None,
             "REDE_SIMULADA",
+            "FONTE_HISTORICO_TEMPORARIA",
             "AUTENTICACAO_SIMULADA",
             "RESPOSTA_INCERTA",
             "FONTE_ESSENCIAL_INCOMPLETA",
@@ -290,9 +345,9 @@ class Store:
         }
         if error not in allowed_errors:
             raise ValueError("ERRO_NAO_SANITIZADO")
-        with self.connect() as db:
+        with self.connect() if connection is None else nullcontext(connection) as db:
             self.fenced(db, task)
-            delay = min(60, 2 ** task["tentativa"])
+            delay = max(retry_after, min(60, 2 ** task["tentativa"]))
             if (
                 state == "aguardando"
                 and task["tentativa"] >= self.settings.max_attempts

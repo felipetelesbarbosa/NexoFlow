@@ -133,7 +133,6 @@ def collect_weni_evidence(
                     "https://flows.weni.ai/api/v2/channels.json",
                     {},
                     item_label="canais empresariais",
-                    strict_items=True,
                 ):
                     if entry.get("uuid") and entry.get("address"):
                         addresses = channels.setdefault(entry["uuid"], [])

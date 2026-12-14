@@ -1,7 +1,5 @@
-# Aplicação
+# NexoFlow Windows
 
-Código Python das integrações Weni, FarmaLíder e Google Sheets, processamento de pedidos e geração das tabelas do Data Studio.
+FarmaLíder e Pets Líder integram Weni, API de pedidos e Meta Ads. A publicação usa o PostgreSQL privado da VPS e o painel oficial é o NexoFlow Métricas. O aplicativo Planilha importa arquivos XLSX locais da Weni.
 
-As entradas `run_*.py` iniciam as rotinas. Para o uso diário, prefira os executáveis ou [comandos](../comandos/README.md). Consulte o [guia de operação](../docs/Documentacao%20NexoFlow.md).
-
-Este diretório pertence ao **NexoFlow Windows**, que executa suas rotinas de forma autônoma. O projeto futuro NexoFlow Hub (VPS, Docker e n8n) fica no [planejamento](../docs/planejamento/README.md).
+Consulte os [comandos](../comandos/README.md), o [guia de operação](../docs/Documentacao%20NexoFlow.md) e o [controle de publicação e retomada](../docs/OPERACAO_WINDOWS_VPS.md). Confira qual executor, Hub ou Windows, detém a escrita do segmento antes de iniciar qualquer carga.

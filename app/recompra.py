@@ -1,4 +1,4 @@
-"""Recompra D+25: planos revisados, sem envio nem edição da campanha."""
+"""Recompra por segmento com planos revisados, sem envio nem edição da campanha."""
 
 from __future__ import annotations
 
@@ -81,14 +81,20 @@ from recompra_review_audit import (
 from runtime_profile import scoped_path as profile_path
 from runtime_profile import segment as active_segment
 from versioning import CURRENT_VERSION
-from weni_client import WeniError
+from weni_client import WeniError, WeniGroupNotVisible
 
-GROUP = "Recompra FarmaLíder"
-PRODUCT_POLICY = profile_for().policy
+
+def _day_expression(days):
+    return f'@(if(default(datetime_diff(format_date(fields.pedido_data, "YYYY-MM-DD"), today(), "D"), -1) = {days}, "D{days}_OK", "D{days}_FORA"))'
+
+
+_PROFILE = profile_for(active_segment())
+GROUP = _PROFILE.group
+PRODUCT_POLICY = _PROFILE.policy
 OPT_OUT = "Opt-Out Marketing"
-FLOW = "Recompra FarmaLíder D+25"
+FLOW = _PROFILE.flow
 TZ = ZoneInfo("America/Belem")
-DAY_EXPRESSION = '@(if(default(datetime_diff(format_date(fields.pedido_data, "YYYY-MM-DD"), today(), "D"), -1) = 25, "D25_OK", "D25_FORA"))'
+DAY_EXPRESSION = _day_expression(_PROFILE.days)
 REFUSAL_EXPRESSION = '@(if(or(lower(trim(fields.marketing_opt_in)) = "recusado", lower(trim(fields.marketing_opt_in)) = "não", lower(trim(fields.marketing_opt_in)) = "nao", lower(trim(fields.marketing_opt_in)) = "negado"), "MKT_RECUSADO", "MKT_SEM_RECUSA"))'
 # Somente os campos essenciais ao agendamento e ao texto da campanha.
 # ultimo_pedido guarda o ID oficial no FARMA; a data é sempre pedido_data.
@@ -914,7 +920,7 @@ def validate_flow_guards(flow, opt_out_uuid, *, segment="FARMA"):
         if operand not in expression:
             return False
         expected_expression = (
-            DAY_EXPRESSION.replace("25", str(profile.days))
+            _day_expression(profile.days)
             if operand == "datetime_diff"
             else (PET_REFUSAL_EXPRESSION if segment == "PET" else REFUSAL_EXPRESSION)
             if operand in {"marketing_opt_in", "opt_in_marketing"}
@@ -2142,9 +2148,14 @@ def apply_review(
                     check_day()
                     writes_started = True
                     stage = "adicionar_grupo"
-                    weni.contact_group_action(
-                        uid, action="add", group=structure["group_uuid"]
-                    )
+                    try:
+                        weni.contact_group_action(
+                            uid, action="add", group=structure["group_uuid"]
+                        )
+                    except WeniGroupNotVisible:
+                        # Associação ainda não visível. A conferência abaixo
+                        # só faz GET e mantém a intenção em caso de falha.
+                        pass
                     # Resposta HTTP/POST não comprova adesão. Somente a
                     # releitura da Weni confirma a inclusão; nunca repetir POST.
                     stage = "confirmar_inclusao_no_grupo"

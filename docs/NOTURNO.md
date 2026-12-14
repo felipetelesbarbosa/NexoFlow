@@ -1,5 +1,7 @@
 # NexoFlow Noturno
 
+**Verifique quem está autorizado a gravar antes de iniciar.** O Noturno modifica contatos e dados comerciais. A trava local da instalação Windows não reserva o Hub. Se houver execução, fila de repetição ou agenda concorrente do mesmo segmento, mantenha o Windows parado. Para contingência, confirme a exclusividade até a entrega dos recibos e a devolução do controle. A falta de uma pendência no diagnóstico do PostgreSQL só se refere às revisões de publicação.
+
 Execute **NexoFlow Noturno.exe** para atualizar Weni, Analytics e Recompra sem confirmações humanas durante a carga. Ao abrir, escolha primeiro **FarmaLíder** ou **Pets Líder**. Depois escolha **[1] Incremental**, **[2] Carga completa 100%** ou **[0] Sair**. Depois da escolha, não será solicitada revisão humana. O Setup instala o executável e seus atalhos. Configure e teste as credenciais e o proxy pelos aplicativos individuais antes da primeira noite.
 
 A sequência é: check-up → Weni no modo escolhido (simulação, auditoria e aplicação) → Analytics no modo escolhido → Recompra (simulação, validação e aplicação) → Analytics incremental para refletir as mudanças finais.
@@ -11,6 +13,14 @@ Os snapshots são gerados novamente a cada execução e aplicados sem abrir Bloc
 Na Weni, tanto a incremental quanto a carga completa aplicam o snapshot auditado sem recalcular o plano. Cada contato é relido antes da gravação; conflitos e falhas isoladas ficam pendentes para a próxima incremental, sem cancelar os demais. O checkpoint fica no corte da simulação para recuperar mensagens e mudanças posteriores.
 
 Na Recompra 1.5.12, a incremental usa o cache do segmento, contatos Weni alterados desde o cursor com 15 minutos de sobreposição, hashes da base geral atual e os próximos prazos. Reavalia pendências sem cancelar os demais contatos; sem cache compatível, faz a coleta inicial completa. A consulta geral pode continuar integral para descobrir compras que não mudam `modified_on` da Weni, mas isso não obriga milhares de GET/POST individuais. A opção completa cobre 100% da base e conserva o reaproveitamento das consultas. O Analytics final permanece incremental para refletir a Recompra. O programa não importa arquivos XLSX e não configura o agendamento automaticamente.
+
+## Comprovante de uma etapa parcial
+
+Antes de instalar o novo Setup, homologue o publicador PostgreSQL do mesmo segmento e ambiente. Para revisões do Noturno, a resposta de `GET /v1/revisoes/{id}` precisa incluir `purpose` e `evidence_hash`. Um publicador anterior pode aceitar a gravação e omitir esses campos. Nesse caso, uma etapa de escrita com código 3 interrompe a sequência com código 1 e registra `DS_COMPROVANTE_NOTURNO_AUSENTE`. Preserve os arquivos, reconcilie a revisão no destino e confirme a compatibilidade antes de retomar. Não repita a aplicação para obter um novo comprovante.
+
+A abertura da revisão envia o identificador do ciclo, a posição inteira da etapa, a finalidade e o destino. O publicador valida o UUID derivado desses campos antes de reservar a revisão. Na consulta, ele devolve a finalidade gravada e o SHA-256 da evidência registrada. O documento de evidência permanece privado. As rotas, o protocolo e as tabelas continuam os mesmos.
+
+Para seguir após uma escrita parcial, o Noturno confere `publicacao_<posição>.json` com o ciclo em andamento, a revisão READY do publicador, o manifesto selado completo e o recibo. Uma cópia de outro ciclo ou etapa não serve. A versão ativa precisa ser a mesma antes e depois da consulta e as duas leituras devem estar sem pendências. Se a conferência falhar no Analytics que antecede a Recompra, a Recompra não é iniciada. Consulte `verificacao_publicacao` em `resultado.json` e preserve o comprovante, inclusive se ainda estiver em WRITING. A leitura final não reserva a versão para a próxima etapa. Mantenha um único escritor durante todo o ciclo.
 
 ## Agendar no Windows
 

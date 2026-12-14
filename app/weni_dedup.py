@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
-from collections import Counter, defaultdict
+from collections import defaultdict
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 
 import reservas_farma
-from analytics import _full_load_25_load, get_fields, is_valid_cpf, normalize_cpf
+from analytics import get_fields, is_valid_cpf, normalize_cpf
 from config import LOG_DIR, WENI_PROGRESS_INTERVAL_SECONDS
 from contact_dedup_guard import (
     contact_refusals,
@@ -31,6 +31,8 @@ from farmalider_integration import (
     _positive_id,
 )
 from project_paths import load_private_settings
+from recompra_profiles import RECOMPRA_GROUPS
+from runtime_profile import recompra_group
 from runtime_profile import segment as active_segment
 from task_progress import TaskProgress
 from weni_client import WeniClient, WeniError
@@ -78,16 +80,6 @@ def populate_group_names(contacts, names):
 
 def group_names(weni):
     return {g["uuid"]: g.get("name", "") for g in weni.list_groups() if g.get("uuid")}
-
-
-def selected_scope(quarter):
-    if quarter is None:
-        return None, ""
-    manifest = _full_load_25_load()
-    ids = manifest["contact_uuids"]
-    return set(
-        ids[((quarter - 1) * len(ids)) // 4 : (quarter * len(ids)) // 4]
-    ), manifest["campaign_id"]
 
 
 def candidate_groups(contacts, scope=None):
@@ -365,7 +357,11 @@ def prepare(contacts, farm, store_factory, *, scope=None):
     return {"pairs": pairs, "pending": pending, "renames": renames}
 
 
-def write_review(path, result, *, full, quarter, campaign_id):
+def write_review(path, result, *, full, quarter, campaign_id, prepared=None):
+    from weni_update import _publish_review, _read_review
+
+    path = Path(path)
+    main, report = prepared if prepared is not None else _read_review(path)
     payload = {
         "schema": SCHEMA,
         "segment": active_segment(),
@@ -378,11 +374,6 @@ def write_review(path, result, *, full, quarter, campaign_id):
     reservas = reservas_farma.carregar(active_segment())
     reservas.registrar(payload)
     payload["sha256"] = digest(payload)
-    save_private(companion(path), payload)
-    if Path(path).exists():
-        main = json.loads(Path(path).read_text(encoding="utf-8"))
-        main["dedup_sha256"] = payload["sha256"]
-        save_private(path, main)
     lines = [
         "",
         "DEDUPLICAÇÃO DE CONTATOS",
@@ -390,25 +381,17 @@ def write_review(path, result, *, full, quarter, campaign_id):
         f"Pendências preservadas: {len(result['pending'])}",
         f"Nomes a numerar por pedidos diferentes: {len(result.get('renames', []))}",
         "Os pedidos reais serão vinculados ao contato correto; os valores serão preservados.",
-        "Exclusões e retomadas de exclusão adiadas pelo operador." if reservas.sha256 else "A aplicação interromperá fluxos e excluirá da Weni os contatos listados abaixo.",
+        "Exclusões e retomadas de exclusão adiadas pelo operador."
+        if reservas.sha256
+        else "Confira cada par no JSON privado de duplicados antes de autorizar interrupções de fluxos e exclusões.",
         f"Plano de duplicados SHA-256: {payload['sha256']}",
     ]
-    for pair in result["pairs"]:
-        lines += [
-            f"Excluir: {pair['duplicate_name']} | UUID {pair['duplicate_uuid']}",
-            f"Manter: {pair['canonical_name']} | UUID {pair['canonical_uuid']}",
-            f"Cliente oficial {pair['customer_id']}; pedidos comprovados: {', '.join(sorted(pair['orders'], key=int)) or 'sem pedido'}.",
-            f"Proteções a preservar: {', '.join(pair['refusals']['reasons']) or 'nenhuma recusa identificada'}.",
-        ]
-    for change in result.get("renames", []):
-        lines.append(f"Renomear: {change['contact_uuid']} → {change['name']}")
-    for reason, count in sorted(
-        Counter(p["reason"] for p in result["pending"]).items()
-    ):
-        lines.append(f"Pendente: {reason} — {count} caso(s).")
-    report = Path(path).with_suffix(".txt")
-    with report.open("a", encoding="utf-8") as stream:
-        stream.write("\n".join(lines) + "\n")
+    for index, pair in enumerate(result["pairs"], start=1):
+        lines.append(
+            f"Par {index} no JSON privado. Pedidos comprovados: {len(pair['orders'])}. "
+            f"Proteções a preservar: {len(pair['refusals']['reasons'])}."
+        )
+    _publish_review(path, main, report + "\n".join(lines) + "\n", payload)
     return payload
 
 
@@ -429,15 +412,12 @@ def load_review(path, *, full, quarter):
         )
     if payload.get("full") != full or payload.get("quarter") != quarter:
         raise ValueError("Revisão de duplicados pertence a outro modo ou parte.")
-    if (
-        not Path(path).exists()
-        or json.loads(Path(path).read_text(encoding="utf-8")).get("dedup_sha256")
-        != original_hash
-    ):
+    review = json.loads(Path(path).read_text(encoding="utf-8")) if Path(path).exists() else {}
+    if review.get("dedup_sha256") != original_hash:
         raise ValueError(
             "Revisão Weni não corresponde à revisão de duplicados; execute novo dry-run."
         )
-    if quarter is not None and _full_load_25_load()["campaign_id"] != payload.get(
+    if quarter is not None and review["partition"]["campaign_id"] != payload.get(
         "campaign_id"
     ):
         raise ValueError("Revisão de duplicados pertence a outra campanha 25%.")
@@ -473,8 +453,7 @@ def preserve_refusals(weni, canonical, duplicate, names):
         if name in dg and name not in cg:
             weni.contact_group_action(uid, action="add", group=dg[name])
     for name in (
-        "Recompra FarmaLíder",
-        "Recompra Pets Líder",
+        *RECOMPRA_GROUPS,
         "Opt-In Marketing",
         *(["Opt-In LGPD"] if old["lgpd_refused"] or current["lgpd_refused"] else []),
     ):
@@ -488,10 +467,7 @@ def preserve_refusals(weni, canonical, duplicate, names):
     if (
         (lgpd and not flags["lgpd_refused"])
         or (marketing and not flags["marketing_refused"])
-        or any(
-            g in groups_index(canonical, names)
-            for g in ("Recompra FarmaLíder", "Recompra Pets Líder")
-        )
+        or any(g in groups_index(canonical, names) for g in RECOMPRA_GROUPS)
     ):
         raise ValueError(
             "Recusa não confirmada no contato correto; exclusão bloqueada."
@@ -522,8 +498,7 @@ def verify_retired_canonical(pair, canonical, contacts, deleted, names):
     ):
         raise ValueError("Proteção do contato mudou durante a retomada; exige revisão.")
     if (current["lgpd_refused"] or current["marketing_refused"]) and any(
-        g in groups_index(canonical, names)
-        for g in ("Recompra FarmaLíder", "Recompra Pets Líder")
+        g in groups_index(canonical, names) for g in RECOMPRA_GROUPS
     ):
         raise ValueError("Contato com recusa voltou à Recompra; exige revisão.")
 
@@ -689,13 +664,9 @@ def apply_batch(payload, weni, farm, store, contacts, names, directory):
         state["deletions"][uid] = "interrupting"
         save_private(state_path, state)
         weni.interrupt_contact_flows(uid)
-        recompra_group = groups_index(duplicate, names).get(
-            "Recompra Pets Líder"
-            if active_segment() == "PET"
-            else "Recompra FarmaLíder"
-        )
-        if recompra_group:
-            weni.contact_group_action(uid, action="remove", group=recompra_group)
+        group_uuid = groups_index(duplicate, names).get(recompra_group())
+        if group_uuid:
+            weni.contact_group_action(uid, action="remove", group=group_uuid)
         state["deletions"][uid] = "sending"
         save_private(state_path, state)
         # Mesmo em timeout, uma nova execução somente consulta o resultado.
@@ -833,10 +804,11 @@ def run_with_dedup(*, apply, full, quarter, review_path, update):
                     if cached_contacts
                     else weni.list_contacts(after=None)
                 )
+                # O primeiro fragmento pode estar somente na revisão local.
+                scope, campaign = stats.quarter_scope if quarter is not None else (None, "")
                 try:
                     names = group_names(weni)
                     populate_group_names(contacts, names)
-                    scope, campaign = selected_scope(quarter)
                     farm = _open_farmalider()
                     result = prepare(
                         contacts,
@@ -851,9 +823,6 @@ def run_with_dedup(*, apply, full, quarter, review_path, update):
                         "Revisão de duplicados pendente (%s); atualização normal preservada para esta carga.",
                         type(exc).__name__,
                     )
-                    campaign = ""
-                    if quarter is not None:
-                        _, campaign = selected_scope(quarter)
                     result = {
                         "pairs": [],
                         "pending": [
@@ -869,7 +838,9 @@ def run_with_dedup(*, apply, full, quarter, review_path, update):
                     full=full,
                     quarter=quarter,
                     campaign_id=campaign,
+                    prepared=stats.pending_review,
                 )
+                stats.pending_review = None
                 logging.info(
                     "Duplicados: exclusões propostas=%s; pendências preservadas=%s. Relatório: %s",
                     len(payload["pairs"]),

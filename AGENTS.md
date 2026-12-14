@@ -4,6 +4,8 @@
 
 FarmaLíder e Pets Líder usam o NexoFlow Métricas e o PostgreSQL da VPS. Google Sheets está desativado como fonte, destino e opção de contingência. Os dois relatórios operacionais do Looker Studio foram retirados de circulação. Os guias antigos de Looker e Sheets servem como registro histórico. O importador de arquivos XLSX locais continua disponível.
 
+Antes de preparar uma implantação, consulte a [reanálise de 13/12](docs/auditoria/2026-12-13/README.md). A árvore de referência da Central contém menos telas que a instalação descrita. Preserve a implantação completa e comprove a procedência da imagem. A trava local do Windows não comprova exclusão mútua com o Hub.
+
 ## Auditoria operacional de 03/12/2026 (Belém)
 
 Use a [auditoria de 03/12](docs/auditoria/2026-12-03/README.md) para identificar a distribuição Windows, evidência por executor e revisão comercial. O recibo confirma gravações da Recompra FARMA na nuvem, com resultado parcial. Para o Noturno e a contingência, confira a tarefa instalada, o responsável pela escrita e os recibos do ciclo. Use as orientações da operação de 30/11 como contexto do respectivo corte.
@@ -206,7 +208,7 @@ Reutilizar os planos, journals, capacidade e guardas existentes. Preservar byte 
 
 - Use mensagens de commit curtas em português que descrevam a área ou a alteração, como `Automação`, `Documentação`, `Instalador` ou `Corrigir revisão da Recompra`. `NexoFlow 1.5.28` identifica a versão, não é uma mensagem obrigatória de commit. Separe alterações por área quando isso tornar a navegação do GitHub mais clara; não reescreva o histórico apenas para mudar os textos exibidos.
 - A `main` é a única branch de trabalho do repositório. Atualize diretamente a `main`; não crie nem mantenha branches adicionais.
-- A distribuição publicada usa NexoFlow 1.5.64, tag v1.5.64 e pacotes com sufixo 1.5.64. Novas publicações exigem autorização e validação. Para cada próxima publicação de atualização/hotfix/patch, incremente uma única vez, de 1.5.65 até 1.5.99 e depois de 1.6 até 1.6.99. Não incremente por commit ou tentativa de CI da mesma entrega. Preserve tags e releases anteriores. Nunca sobrescreva uma versão anterior com um novo patch. Confira `VERSION` e `docs/VERSIONAMENTO.md`.
+- A distribuição publicada em 11/12 usa NexoFlow 1.5.65, tag v1.5.65. A 1.5.66 é candidata. Novas publicações exigem autorização e validação. Para cada próxima publicação de atualização/hotfix/patch, incremente uma única vez, de 1.5.65 até 1.5.99 e depois de 1.6 até 1.6.99. Não incremente por commit ou tentativa de CI da mesma entrega. Preserve tags e releases anteriores. Nunca sobrescreva uma versão anterior com um novo patch. Confira `VERSION` e `docs/VERSIONAMENTO.md`.
 - Cada release deve mostrar a data da sua publicação. Não reutilize uma versão já publicada para código novo.
 - O NexoFlow Windows é operacional e autônomo; Analytics e Noturno usam a integração Meta nativa, sem exigir Codex ou MCP. A distribuição Windows usa o cliente Meta nativo diretamente. O **NexoFlow Hub** tem desenvolvimento e homologação Linux expressamente autorizados na Etapa 2, isolados em `hub/`, com dados sintéticos, PostgreSQL temporário e escrita real bloqueada. Consulte [o núcleo](hub/README.md) e o [planejamento](docs/planejamento/README.md). Não transformar o Windows em cliente dependente do Hub, não alterar serviços/volumes da VPS nem abrir portas públicas nesta fase. Commits Hub usam `[skip release]`, sem incrementar a versão ou publicar releases Windows. Alterações compartilhadas exigem regressão Windows.
 - Preserve as credenciais e os diagnósticos privados fora do Git e dos pacotes públicos.
@@ -222,7 +224,7 @@ Reutilizar os planos, journals, capacidade e guardas existentes. Preservar byte 
 
 - CPF inválido exige primeiro nome correspondente (normalizando acentos, maiúsculas e símbolos) ou número local do telefone correspondente, ignorando +55 e DDD, do mesmo cliente da Weni. Bloqueie ausência, divergência e ambiguidade; cache compartilhado de CPF não compartilha identidade/pedidos.
 
-- Recompra mantém a política de bloqueio por recusa/Opt-Out, inclusive quando marketing_opt_in está afirmativo; campo vazio não é tratado como consentimento registrado. Novas inclusões e trocas de referência exigem evento D+25 ainda futuro, reconferido antes do POST. A passagem do horário, sozinha, não remove contatos já admitidos com a mesma referência.
+- Recompra mantém a política de bloqueio por recusa/Opt-Out, inclusive quando marketing_opt_in está afirmativo; campo vazio não é tratado como consentimento registrado. Novas inclusões e trocas de referência exigem evento D+25 (FARMA) ou D+30 (PET) ainda futuro, reconferido antes do POST. A passagem do horário, sozinha, não remove contatos já admitidos com a mesma referência.
 
 - No histórico paginado, a regra autorizada na 1.5.18 mantém pedidos com divergência isolada entre lançamentos de frete (codProduto=0/descrição vazia) e frete oficial do cabeçalho. O valor financeiro vem do cabeçalho; preservar os dois valores e a diferença como aviso, sem duplicar frete ou incluir esses lançamentos em produtos/quantidades. Cancelamento, identidade, itens malformados, descontos e total explícito incompatível continuam protegidos. A política não altera automaticamente registros antigos que perderam itens/valores; exigir resposta oficial/reconciliação. Fora do histórico, preservar os validadores legados não alterados nesta entrega.
 
@@ -231,7 +233,7 @@ Reutilizar os planos, journals, capacidade e guardas existentes. Preservar byte 
 ## Perfis de segmento
 
 - Os mesmos executáveis operacionais perguntam o segmento antes de executar; o menu propaga `NEXOFLOW_PERFIL` antes dos imports. Agendamentos podem definir --perfil explicitamente. Nunca trocar perfil em um processo que já carregou configurações ou clientes.
-- Preservar os mesmos contratos de auditoria, rota direta/proxy, retentativas e aplicação nos dois perfis. Credenciais Weni, três destinos Sheets, logs, importações, revisões e estado devem permanecer separados. Revisões e manifestos copiados entre segmentos devem ser recusados.
+- Preservar os mesmos contratos de auditoria, rota direta/proxy, retentativas e aplicação nos dois perfis. Credenciais Weni, destinos PostgreSQL, logs, importações, revisões e estado devem permanecer separados. Revisões e manifestos copiados entre segmentos devem ser recusados.
 - FARMA mantém filtro de produtos humanos e D+25. PET exige vínculo oficial PET, preserva seus itens e usa D+30, pedido_data, compra_recente e opt_in_marketing Sim/Não, sem exigência de maioridade. Pagamento da Recompra exige código documentado de 1 a 6; falhas de consulta permanecem pendentes em ambos os perfis.
 
 - Cargas FARMA e PET podem coexistir; duas cargas do mesmo segmento continuam bloqueadas. Launchers nativos e BAT do Noturno usam o mesmo contrato Win32. Instalação/desinstalação precisam das travas global e dos dois segmentos antes de modificar arquivos. Estado, logs e destinos permanecem isolados.

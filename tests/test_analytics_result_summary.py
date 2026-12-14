@@ -1,5 +1,6 @@
 """O resumo distingue gravações e cursores independentes com fontes sintéticas."""
 
+import json
 import logging
 import os
 import unittest
@@ -23,6 +24,7 @@ class AnalyticsResultSummaryTests(unittest.TestCase):
         postgres=False,
         stage_error=None,
         final_states=None,
+        scoped_orders=(),
     ):
         sheets, farm, weni = Mock(), Mock(), Mock()
         sheets._continuity = None
@@ -43,7 +45,7 @@ class AnalyticsResultSummaryTests(unittest.TestCase):
             SimpleNamespace(inserted=5, updated=2, final_records=[]),
         )
         sheets.reconcile_pharmacy_scope.return_value = SimpleNamespace(
-            contacts=[], orders=[], items=[]
+            contacts=[], orders=list(scoped_orders), items=[]
         )
         if stage_error is not None:
             from ds_backend.adapter import PostgresStore
@@ -62,6 +64,7 @@ class AnalyticsResultSummaryTests(unittest.TestCase):
 
             sheets.__class__ = PostgresStore
             sheets.revision = "synthetic"
+            sheets.readonly = False
             sheets._receipts = {}
             sheets._finalization_started = False
             sheets.finish = MethodType(PostgresStore.finish, sheets)
@@ -139,6 +142,37 @@ class AnalyticsResultSummaryTests(unittest.TestCase):
             with self.assertLogs(level=logging.INFO) as captured:
                 code = main.main()
         return code, "\n".join(captured.output), controls, sheets
+
+    def test_sales_closing_keeps_payment_unknown_even_when_no_orders_are_visible(self):
+        code, output, controls, _ = self.run_pipeline(postgres=True)
+        self.assertEqual(code, 0, output)
+        closing = json.loads(controls["ultima_execucao_fechamento_vendas"])
+        self.assertIn("data de emissão em Belém", output)
+        self.assertIn("Valor pago indisponível", output)
+        self.assertEqual(closing["pedidos_emitidos"], 0)
+        self.assertIsNone(closing["valor_pago"])
+
+    def test_unreadable_product_value_blocks_sales_and_success_cursor(self):
+        order = {
+            "pedido_chave": "FARMALIDER:101",
+            "data": "2026-12-01",
+            "status_confirmacao": "CONFIRMADO_API",
+            "status_validacao": "OK",
+            "farmalider_status_pedido": "2",
+            "valor_total_compra": "produto-ilegível",
+            "farmalider_frete": "5.00",
+        }
+        code, output, controls, sheets = self.run_pipeline(
+            postgres=True, scoped_orders=[order]
+        )
+        self.assertEqual(code, 1, output)
+        self.assertEqual(
+            controls["ultima_sincronizacao_sucesso_utc"], "2026-10-01T12:00:00+00:00"
+        )
+        self.assertNotIn("produto-ilegível", output)
+        sheets.replace_sales_metrics.assert_not_called()
+        sheets.replace_bi_sales.assert_not_called()
+        sheets.upsert_bi_summary.assert_not_called()
 
     def test_etapas_e_resumo_identificam_o_destino_do_perfil(self):
         for postgres, label in ((False, "PostgreSQL não configurado"), (True, "PostgreSQL da VPS")):

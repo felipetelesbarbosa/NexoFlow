@@ -146,9 +146,15 @@ def verify(*, web_ip, api_ip, pg_ip, secret_dir, key, farma_id, pet_id, wait):
         assert client.get(web + ACCOUNT).status_code == 401
         host = "central.nexoflowhub.com.br"
         profile = {**farma, "Host": host, "Origin": "https://" + host}
-        assert client.get(web + SESSION, headers=profile).json() == {
-            "ambientes": ["homologacao"], "gerencia_usuarios": True,
-        }
+        for headers, role in ((profile, "super_admin"), (pet, "convidado")):
+            session = client.get(web + SESSION, headers=headers)
+            assert session.status_code == 200
+            assert session.json() == {
+                "ambientes": ["homologacao"],
+                "gerencia_usuarios": role == "super_admin",
+                "papel": role,
+                "hub_disponivel": True,
+            }
         assert client.get(web + "/api/central/v1/usuarios", headers=pet).status_code == 403
         invites = web + "/api/central/v1/convites"
         created_invite = client.post(
@@ -275,7 +281,8 @@ def verify(*, web_ip, api_ip, pg_ip, secret_dir, key, farma_id, pet_id, wait):
                 visible = {"id", "estado", "criado_em", "atualizado_em"}
                 if task["id"] == noturno_id:
                     assert task["tipo"] == "noturno" and task["etapas"] == stages
-                    visible |= {"tipo", "etapas"}
+                    assert task["motivos"] == ["COBERTURA_PARCIAL"]
+                    visible |= {"tipo", "etapas", "motivos"}
                 assert set(task) == visible
             events = [
                 item

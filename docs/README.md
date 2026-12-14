@@ -4,7 +4,7 @@ O **NexoFlow Windows** atende **FarmaLíder e Pets Líder**, com aplicativos ope
 
 Comece pela [instalação](README%20INSTALACAO.md) e pelo [guia de operação](Documentacao%20NexoFlow.md).
 
-Para conferir o destino, a agenda e o responsável de uma rotina, abra o [índice de auditorias](auditoria/README.md). Para operar o caminho Windows → PostgreSQL → Looker, consulte o [guia do perfil FARMA](OPERACAO_WINDOWS_VPS.md).
+Para conferir o destino, a agenda e o responsável de uma rotina, abra o [índice de auditorias](auditoria/README.md). Para operar o caminho Windows → PostgreSQL → NexoFlow Métricas, consulte o [guia de operação por perfil](OPERACAO_WINDOWS_VPS.md).
 
 [Base Mestre de conhecimento e diretrizes](planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md): arquitetura, contratos, estados, pendências e passagem Codex/Work.
 
@@ -21,12 +21,7 @@ Para conferir o destino, a agenda e o responsável de uma rotina, abra o [índic
 
 ## Dados e integrações
 
-- [Ritmo HTTP e retomada da publicação 1.5.30](COTAS%20SHEETS%20HISTORICO%201.5.30.md).
-
-- [Configuração do Google Sheets](GOOGLE%20SETUP.md) e [divisão em três arquivos](planilhas_separadas.md).
-- [Continuações automáticas e capacidade do Sheets](CONTINUACOES.md).
-- [Criação e retomada de continuações vazias](CORRECAO%20CRIACAO%20CONTINUACOES.md), incluindo a revisão pendente sob 1.5.25.
-- [Fontes e indicadores do Data Studio](DATA%20STUDIO.md).
+- [Publicação na VPS, revisão e retomada](OPERACAO_WINDOWS_VPS.md).
 - [Regras de pedidos](PEDIDOS.md), [campos de pedido na Weni](PEDIDOS%20WENI.md) e [API FarmaLíder](FARMALIDER%20API.md).
 - [Cadastro por segmento](CADASTRO%20FARMA.md), [localização](geografia.md) e [contatos duplicados](deduplicacao_weni.md).
 - [Google Ads](GOOGLE%20ADS.md).

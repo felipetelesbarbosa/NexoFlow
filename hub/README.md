@@ -1,5 +1,9 @@
 # NexoFlow Hub
 
+## Referência em 13/12/2026
+
+A [reanálise de confiabilidade](../docs/auditoria/2026-12-13/README.md) distingue esta árvore, a instalação da VPS e o pacote Windows. O frontend deste corte oferece Vendas FARMA. Antes de implantar, recupere e compare a versão integral do Métricas para os dois segmentos. Mantenha os ensaios deste núcleo isolados.
+
 ## Estado operacional auditado em 03/12/2026
 
 Os recibos da FarmaLíder registram a Central e o Métricas em produção, coletores de Anúncios R6.9.4 em homologação e produção, publicação comercial READY v34 e Recompra produtiva executada pelo Hub com resultado parcial. O código instalado citado no recibo ainda precisa ser reconciliado com o GitHub. O fechamento comercial das 00h10 e a tarefa do Windows têm aceite próprio. Consulte a [auditoria operacional](../docs/auditoria/2026-12-03/README.md) para verificar cada executor, agenda e ambiente.
@@ -25,11 +29,38 @@ A [Central de Operações em homologação](CENTRAL.md) reúne tarefas do Hub e 
 
 O PostgreSQL do n8n não é utilizado. A configuração só aceita nomes `nexoflow_hub_hml` ou `nexoflow_hub_hml_<sufixo>`. Não apontar nem executar migrações na VPS nesta etapa. Esse nome é uma guarda adicional; não substitui conferir host, banco, papel e autorização.
 
+### Conferência do esquema do Hub
+
+As migrações 001 a 009, inclusive as de reversão, coincidem com [a versão de referência bff08364](https://github.com/felipetelesbarbosa/NexoFlow/tree/bff08364e02788a731b01ea21b2728d4c1e29076/hub/migrations). A 008 acrescenta evidências de leitura e planejamento à visão `hub.central_tarefas`. A 009 acrescenta os resultados da referência congelada v15. O rótulo v15 pertence àquela simulação histórica. O número de migrações do Hub é independente da revisão comercial dos pedidos.
+
+Antes de iniciar os serviços, use bancos de homologação isolados e confirme host, papel e destino por canal privado. Compare os arquivos com a origem e a visão com uma referência recriada em PostgreSQL da mesma versão. Na raiz do repositório, com o ambiente de homologação configurado, execute as consultas em duas etapas.
+
+1. No banco temporário que recebeu as nove migrações desta candidata, obtenha o valor de `visao_sha256`.
+
+   ```sh
+   git diff --exit-code bff08364e02788a731b01ea21b2728d4c1e29076 HEAD -- hub/migrations
+   PYTHONPATH=hub:app python -m nexoflow_hub.migrate --verificar
+   ```
+
+2. Na restauração isolada do banco a conferir, use o valor registrado na primeira etapa.
+
+   ```sh
+   PYTHONPATH=hub:app python -m nexoflow_hub.migrate --verificar --sha256-visao "${SHA256_REFERENCIA:?}"
+   ```
+
+Com `--verificar`, a transação é somente leitura. O código de saída zero exige sequência 001–009, barreira de segurança, filtro por segmento, campos de evidência esperados e, quando fornecida, assinatura idêntica da definição da visão. A assinatura depende de como a versão do PostgreSQL representa o SQL. Compare também os privilégios do leitor e teste o isolamento FARMA/PET. A consulta não atesta o restante da aplicação instalada.
+
+Com sete ou oito migrações, a verificação indica divergência até a atualização explícita da **cópia descartável**. A migração aplica apenas as etapas ausentes em uma transação. Com nove válidas, preserva definições, permissões e datas de aplicação. Uma lacuna, uma versão posterior ou uma 009 com campos de revisão diferentes exige conciliar a origem antes de prosseguir. Preserve o histórico de migrações e o banco. Para reverter, use a cópia compatível com a imagem anterior em isolamento e confira tarefas e checkpoints. A remoção do esquema vazio é exclusiva dos testes descartáveis.
+
 ### Regras reutilizadas e limites
 
 Reutilização direta: `pedido_utils`, `business_identity`, `business_recompra`, detector Meta `ad_attribution`, `urn_utils` e classificação explícita `is_animal_product`. As funções extraídas mantêm as interfaces Windows e são cobertas pela regressão existente. O Hub não troca `NEXOFLOW_PERFIL` durante uma execução; recebe o segmento explicitamente em cada tarefa.
 
-CPF inválido preenchido só passa com identidade independente e vínculo único; ausente/zerado, divergente ou ambíguo permanece pendente. Pedido null e segmento não comprovado são ignorados; omissão de itens/dados não equivale a ausência de compra. Itens vazios só são interpretados depois da confirmação de identidade, fonte e data. Frete de item código zero sem descrição exige soma igual ao frete oficial; não duplica produtos/receita. Pagamento 0/status cancelado excluem venda; estados documentados não cancelados seguem o Windows.
+No contrato sintético de pedidos, o Hub exige um único contato comprovado (`identity_matches=1`) e CPF concordante. Se os dígitos verificadores forem inválidos, aplica a mesma regra do [histórico paginado no Windows](../docs/HISTORICO%20PEDIDOS.md#identidade-e-valores). O nome completo normalizado deve coincidir junto com um telefone com DDD ou e-mail inequívoco. A fonte precisa indicar a quantidade de correspondências. Primeiro nome, telefone sem DDD ou quantidade omitida não comprovam o vínculo.
+
+Uma venda com fonte, proprietário e dados financeiros comprovados continua em `venda=true` mesmo quando o contato é incerto. Nesse caso, `estado=pendente`, `vinculo_weni=false` e `recompra=false` indicam que a associação exige revisão. Divergência entre o proprietário oficial do pedido e o cliente oficial bloqueia a própria validação da venda.
+
+Pedido null e segmento não comprovado são ignorados. Omissão de itens ou dados não comprova ausência de compra. Itens vazios só são interpretados depois da confirmação de proprietário, fonte e data. Frete de item código zero sem descrição exige soma igual ao frete oficial e entra uma única vez na receita. Pagamento 0 ou status cancelado excluem venda. Os estados documentados não cancelados seguem o Windows.
 
 D+25 FARMA/D+30 PET: mesma função pura de calendário, sem retroativos; recusa e Opt-Out prevalecem. Ausência de opt-in não vira recusa. PET não calcula nem grava maioridade. O núcleo ainda não migra todo o enriquecimento cadastral/guardas de escrita dos aplicativos: essas operações não estão habilitadas no Hub. Nenhum resultado desta API autoriza aplicação em Weni.
 

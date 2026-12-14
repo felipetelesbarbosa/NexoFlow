@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from copy import deepcopy
@@ -56,6 +57,89 @@ class WeniUpdateTests(unittest.TestCase):
             "pedido_forma_pagamento",
         ]
         return [{"key": key} for key in keys]
+
+    def test_quarter_preview_keeps_new_campaign_in_review_until_apply(self):
+        import analytics
+        import weni_dedup
+        from meta_events import MetaEvents
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(analytics, "FULL_LOAD_25_MANIFEST", Path(tmp) / "manifest.json"),
+            patch.object(weni_dedup, "DIRECTORY", Path(tmp) / "dedup"),
+            patch.object(weni_dedup, "WeniClient") as dedup_client,
+            patch.object(weni_dedup, "prepare", return_value={"pairs": [], "pending": []}) as prepare,
+            patch("weni_update.WeniClient") as client_class,
+            patch("weni_update._save_state") as save_state,
+            patch("weni_update._append_audit"),
+            patch("weni_update.read_meta_events", return_value=MetaEvents(report={"linked": 0})),
+            patch("weni_update._open_farmalider", return_value=None),
+        ):
+            manifest = analytics.FULL_LOAD_25_MANIFEST
+            review = Path(tmp) / "review.json"
+            client = client_class.return_value
+            client.list_fields.return_value = self._required_weni_fields()
+            client.list_groups.return_value = dedup_client.return_value.list_groups.return_value = []
+            client.list_messages.return_value = []
+            client.list_contacts.return_value = [
+                {"uuid": f"u{i}", "urns": [], "groups": [], "fields": {}} for i in reversed(range(8))
+            ]
+
+            def run(apply):
+                return weni_dedup.run_with_dedup(
+                    full=True,
+                    quarter=1,
+                    apply=apply,
+                    review_path=review,
+                    update=lambda removed, contacts: run_update(
+                        apply=apply,
+                        full=True,
+                        quarter=1,
+                        review_out=None if apply else review,
+                        require_review=review if apply else None,
+                        deduplicated_uuids=removed,
+                        dedup_contacts=contacts,
+                    ),
+                )
+
+            run(False)
+            self.assertFalse(manifest.exists())
+            save_state.assert_not_called()
+            self.assertEqual(prepare.call_args.kwargs["scope"], {"u0", "u1"})
+            original = review.read_bytes()
+            snapshot = json.loads(original)
+            first_id = snapshot["partition"]["campaign_id"]
+            changed = deepcopy(snapshot)
+            changed["partition"]["proposal"]["manifest"]["contact_uuids"][0] = "outro"
+            review.write_text(json.dumps(changed), encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                run(True)
+            self.assertFalse(manifest.exists())
+            save_state.assert_not_called()
+            client.update_contact_fields.assert_not_called()
+            client.contact_group_action.assert_not_called()
+            review.write_bytes(original)
+            run(True)
+            active = analytics._full_load_25_load()
+            self.assertEqual(active["campaign_id"], first_id)
+            self.assertEqual(active["completed"], {"weni": [1], "analytics": []})
+            self.assertEqual(save_state.call_args.args[0]["full_25_campaign_id"], first_id)
+            self.assertNotIn("last_success_utc", save_state.call_args.args[0])
+
+            # Uma prévia de nova campanha conserva a atual até a aplicação.
+            active["completed"] = {key: [1, 2, 3, 4] for key in ("weni", "analytics")}
+            analytics._full_load_25_write(active)
+            before = manifest.read_bytes()
+            run(False)
+            self.assertEqual(manifest.read_bytes(), before)
+            self.assertFalse((Path(tmp) / "full_load_25_manifest.previous.json").exists())
+            analytics.prepare_full_load_quarter(
+                client.list_contacts.return_value, part=1, component="analytics"
+            )
+            current = manifest.read_bytes()
+            with self.assertRaisesRegex(RuntimeError, "campanha"):
+                run(True)
+            self.assertEqual(manifest.read_bytes(), current)
 
     def _purchase_contact(self, *, include_raw: bool = True) -> dict:
         fields = {"cpf": "52998224725"}
@@ -249,7 +333,9 @@ class WeniUpdateTests(unittest.TestCase):
             stats.order_resolution_counts, {"CPF_IDENTIDADE_AMBIGUA": 1001}
         )
         self.assertEqual(len(payload["order_diagnostics"]), 1001)
-        self.assertIn("private-synthetic-1000", report)
+        self.assertNotIn("private-synthetic-", report)
+        self.assertIn("Pendências de pedidos registradas: 1001", report)
+        self.assertIn("private-synthetic-1000", json.dumps(payload["order_diagnostics"]))
         self.assertIn("CPF_IDENTIDADE_AMBIGUA", report)
         self.assertEqual(loaded, [])
         self.assertFalse(any("private-synthetic-" in line for line in lines))
@@ -1442,9 +1528,19 @@ class WeniUpdateTests(unittest.TestCase):
             )
             text = txt_path.read_text(encoding="utf-8-sig")
             self.assertIn("Corte do snapshot em: 03/10/26 09:00:00", text)
-            self.assertIn("Maria", text)
+            for value in (
+                "Maria",
+                "u1",
+                "5591999999999",
+                "52998224725",
+                "m1",
+                "recusa explícita",
+            ):
+                self.assertNotIn(value, text)
             self.assertIn("ativo  ->  recusado", text)
-            self.assertIn("cpf: <vazio>  ->  52998224725", text)
+            self.assertIn("cpf: <vazio>  ->  <preenchido>", text)
+            if os.name != "nt":
+                self.assertEqual(json_path.stat().st_mode & 0o777, 0o600)
             self.assertIn("Contatos com CPF detectado/alterado: 1", text)
             self.assertIn("ADICIONAR em Opt-Out LGPD", text)
             self.assertIn("Inclusões em Opt-Out LGPD: 1", text)
@@ -1456,11 +1552,97 @@ class WeniUpdateTests(unittest.TestCase):
                 json_path=json_path,
             )
             self.assertEqual(len(loaded), 1)
+            self.assertEqual(loaded[0].fields, plan.fields)
+            self.assertEqual(loaded[0].contact_name, plan.contact_name)
+            self.assertEqual(loaded[0].contact_urn, plan.contact_urn)
+            self.assertEqual(loaded[0].evidence, plan.evidence)
             self.assertEqual(payload["captured_at_utc"], "2026-10-03T12:00:00Z")
             self.assertEqual(loaded_digest, digest)
             self.assertEqual(
                 verify_review_snapshot([plan], full=True, json_path=json_path), digest
             )
+
+    def test_review_storage_failure_preserves_previous_snapshot_and_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "review.json"
+            _, report, _ = write_review_snapshot(
+                [], UpdateStats(), full=True, json_path=path
+            )
+            previous = path.read_bytes(), report.read_bytes()
+            before = set(path.parent.iterdir())
+            with (
+                patch("weni_update.os.replace", side_effect=PermissionError),
+                self.assertRaises(PermissionError),
+            ):
+                write_review_snapshot(
+                    [ContactUpdatePlan("private-contact")],
+                    UpdateStats(),
+                    full=True,
+                    json_path=path,
+                )
+            self.assertEqual((path.read_bytes(), report.read_bytes()), previous)
+            self.assertEqual(set(path.parent.iterdir()), before)
+
+    def test_invalid_page_preserves_checkpoint_and_last_review_before_any_write(self):
+        from weni_client import WeniClient, WeniError
+
+        client = WeniClient("synthetic")
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("weni_update.WeniClient", return_value=client),
+            patch("weni_update._open_farmalider", return_value=None),
+            patch.object(
+                client, "list_fields", return_value=self._required_weni_fields()
+            ),
+            patch.object(client, "list_groups", return_value=[]),
+            patch.object(
+                client,
+                "_get_json",
+                side_effect=[
+                    {"results": [{"uuid": "a"}], "next": "?page=2"},
+                    {"results": [{"uuid": "private-contact"}], "next": False},
+                ],
+            ) as get,
+            patch.object(client, "_post_json") as post,
+            patch("weni_update._save_state") as save,
+            patch("weni_update._append_audit") as audit,
+            patch("weni_update.write_review_snapshot") as review,
+        ):
+            path = Path(tmp) / "review.json"
+            path.write_bytes(b"previous")
+            with self.assertRaisesRegex(WeniError, "cursor"):
+                run_update(apply=True, full=False, review_out=path)
+            self.assertEqual(path.read_bytes(), b"previous")
+            self.assertEqual(get.call_count, 2)
+            save.assert_not_called()
+            post.assert_not_called()
+            audit.assert_not_called()
+            review.assert_not_called()
+
+    def test_review_and_conflict_messages_omit_contact_values(self):
+        plan = ContactUpdatePlan(
+            "private-uuid",
+            fields={"cpf": "private-proposed"},
+            previous={"cpf": "private-previous"},
+            guards={"cep": "private-guard"},
+        )
+        with self.assertRaises(PlanAuditError) as caught:
+            audit_plans([plan], opt_out_group_available=True)
+        self.assertNotIn("private-", str(caught.exception))
+        result, message = _prepare_frozen_plan_for_apply(
+            plan,
+            {
+                "uuid": "private-uuid",
+                "fields": {"cpf": "private-current", "cep": "private-new"},
+            },
+            opt_in_group_name="Opt-In LGPD",
+            opt_in_group_uuid="",
+            opt_out_group_name="Opt-Out LGPD",
+            opt_out_group_uuid="",
+        )
+        self.assertIsNone(result)
+        self.assertTrue(message)
+        self.assertNotIn("private-", message)
 
     def test_review_snapshot_blocks_changed_plan(self) -> None:
         plan = ContactUpdatePlan(
@@ -2040,7 +2222,12 @@ class WeniUpdateTests(unittest.TestCase):
                 "fields": {},
             }
         )
-        client.update_contact_fields.side_effect = [RuntimeError("falha simulada"), {}]
+        def apply_fields(uid, fields):
+            if uid == "u1":
+                raise RuntimeError("falha simulada")
+            return {"uuid": uid, "fields": fields}
+
+        client.update_contact_fields.side_effect = apply_fields
 
         result = run_update(apply=True, full=False)
         self.assertEqual(result.contacts_failed, 1)
@@ -2166,7 +2353,9 @@ class WeniUpdateTests(unittest.TestCase):
             ContactUpdatePlan(contact_uuid=uid, fields={"idade": 37})
             for uid in ("u1", "u2")
         ]
-        client.update_contact_fields.side_effect = [RuntimeError("falha simulada"), {}]
+        client.update_contact_fields.side_effect = [
+            RuntimeError("falha simulada"), {"uuid": "u2", "fields": {"idade": 37}}
+        ]
         payload = {"summary": {}, "captured_at_utc": "2026-10-03T12:00:00Z"}
         with (
             patch(

@@ -173,7 +173,7 @@ def main() -> int:
         )
         if args.dry_run and review_out is None:
             review_out = default_review
-        if args.apply and args.full and require_review is None:
+        if args.apply and require_review is None:
             require_review = default_review
 
         if args.apply:
@@ -219,6 +219,14 @@ def main() -> int:
             )
         if args.apply:
             print("\n--- CONFIRMADO NESTA CARGA ---")
+            writes = getattr(stats, "write_metrics", {})
+            if writes:
+                print(
+                    "Operações de campos e grupos nos planos de contato "
+                    f"| solicitadas={writes['writes_requested']} "
+                    f"| confirmadas={writes['writes_confirmed']} "
+                    f"| pendentes={writes['writes_pending']}"
+                )
             print(
                 f"Contatos com plano de gravação concluído, total: {stats.contacts_updated}"
             )

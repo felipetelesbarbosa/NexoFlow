@@ -2,8 +2,8 @@
 
 A revisão de duplicados integra as cargas incrementais e completas do NexoFlow Weni. Use o executável ou os comandos habituais; não é necessário executar um script separado.
 
-1. Execute o dry-run. O relatório da Weni inclui **DEDUPLICAÇÃO DE CONTATOS**, com os nomes e UUIDs a excluir e a manter, os pedidos comprovados e as pendências.
-2. Revise o relatório e confirme a aplicação pela janela habitual.
+1. Execute a simulação. O TXT da Weni inclui **DEDUPLICAÇÃO DE CONTATOS** com totais e a posição de cada par no plano privado.
+2. Confira o SHA-256 do plano no TXT e no arquivo privado `*_duplicados.json`. Revise nesse JSON as identidades a manter e excluir, os pedidos, as recusas, as renomeações e as pendências. O primeiro par no relatório corresponde à primeira entrada de `pairs`. Em caso de dúvida ou divergência, mantenha a aplicação suspensa. A confirmação usa a janela habitual.
 3. A aplicação revalida a identidade nas APIs, interrompe os fluxos e exclui somente os duplicados comprovados. Limpa as fontes e confere o resultado. Falhas isoladas ficam pendentes; a atualização dos demais contatos continua.
 4. Atualize os dados no Data Studio para consultar as fontes corrigidas.
 

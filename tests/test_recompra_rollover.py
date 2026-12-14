@@ -798,7 +798,7 @@ class RecompraMutationRetryTests(unittest.TestCase):
         sleep.assert_called_once_with(1.0)
         refresh.assert_not_called()
 
-    def test_default_client_keeps_legacy_post_retries(self):
+    def test_default_client_checks_group_before_retrying_post(self):
         for kind in (429, 500, "timeout", "invalid_json"):
             with self.subTest(kind=kind):
                 client = WeniClient("TOKEN_SINTETICO_WENI")
@@ -810,7 +810,8 @@ class RecompraMutationRetryTests(unittest.TestCase):
                         "request",
                         side_effect=[
                             self.failure(kind),
-                            self.response(payload={"ok": True}),
+                            self.response(payload={"results": [{"uuid": "u1", "groups": []}]}),
+                            self.response(payload={"uuid": "u1", "groups": [{"uuid": STRUCTURE["group_uuid"]}]}),
                         ],
                     ) as request,
                     patch("weni_client.time.sleep") as sleep,
@@ -820,17 +821,14 @@ class RecompraMutationRetryTests(unittest.TestCase):
                         client.contact_group_action(
                             "u1", action="add", group=STRUCTURE["group_uuid"]
                         ),
-                        {"ok": True},
+                        {"uuid": "u1", "groups": [{"uuid": STRUCTURE["group_uuid"]}]},
                     )
-                self.assertEqual(request.call_count, 2)
+                self.assertEqual(request.call_count, 3)
                 self.assertEqual(
-                    [call.args[0] for call in request.call_args_list], ["POST", "POST"]
+                    [call.args[0] for call in request.call_args_list], ["POST", "GET", "POST"]
                 )
                 sleep.assert_called_once_with(1.0)
-                if kind in {"timeout", "invalid_json"}:
-                    refresh.assert_called_once()
-                else:
-                    refresh.assert_not_called()
+                refresh.assert_not_called()
 
     def test_lost_add_response_after_midnight_preserves_pending_without_another_post(
         self,

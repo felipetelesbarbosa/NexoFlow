@@ -211,6 +211,125 @@ def test_migration_and_empty_rollback(store):
         store.migrate(down=True)
 
 
+@pytest.mark.parametrize("version", [7, 8])
+def test_migrations_upgrade_and_reopen_existing_nine(store, version):
+    store.migrate(down=True)
+    assert not store.ready()
+    store.migrate(target=version)
+    assert not store.ready()
+    previous = task(store)
+    assert run_once(store)
+    completed = store.get("FARMA", previous["id"])
+    saved = store.checkpoints(completed)
+    assert saved
+    store.migrate()
+    assert store.ready()
+    assert store.get("FARMA", previous["id"]) == completed
+    assert store.checkpoints(completed) == saved
+
+    def metadata():
+        with store.connect() as db:
+            return db.execute(
+                """SELECT versao, aplicada_em, c.oid, c.relacl, pg_get_viewdef(c.oid)
+                   FROM hub.migracoes, pg_class c WHERE c.oid='hub.central_tarefas'::regclass
+                   ORDER BY versao"""
+            ).fetchall()
+
+    before = metadata()
+    assert [m["versao"] for m in before] == list(range(1, 10))
+    store.migrate()
+    assert metadata() == before
+    with store.connect() as db:
+        db.execute("SET LOCAL nexoflow.segmento='PET'")
+        assert not db.execute("SELECT * FROM hub.central_tarefas").fetchall()
+        db.execute("SET LOCAL nexoflow.segmento='FARMA'")
+        assert db.execute(
+            "SELECT id, evidencia FROM hub.central_tarefas"
+        ).fetchall() == [{"id": previous["id"], "evidencia": None}]
+    with pytest.raises(Conflict, match="ROLLBACK_COM_DADOS"):
+        store.migrate(down=True)
+
+
+@pytest.mark.parametrize(
+    "change", ["futura", "lacuna", "visao_antiga", "barreira", "escopo"]
+)
+def test_schema_drift_blocks_readiness_and_migration(store, change):
+    previous = task(store)
+    with store.connect() as db:
+        if change == "futura":
+            db.execute("INSERT INTO hub.migracoes(versao) VALUES (10)")
+        elif change == "lacuna":
+            db.execute("DELETE FROM hub.migracoes WHERE versao=8")
+        elif change == "barreira":
+            db.execute("ALTER VIEW hub.central_tarefas RESET (security_barrier)")
+        else:
+            # O mesmo número de versão pode ocultar a visão de uma candidata anterior.
+            original = (
+                (Path(__file__).parents[1] / "migrations/009_up.sql")
+                .read_text(encoding="utf-8")
+                .split(";")[0]
+            )
+            if change == "escopo":
+                db.execute(
+                    original.replace(
+                        "t.segmento = current_setting", "t.segmento <> current_setting"
+                    )
+                )
+            else:
+                db.execute(original.replace("novos_conteudo_identico", "antigo"))
+    try:
+        assert not store.ready()
+        for down in (False, True):
+            with pytest.raises(Conflict, match="SCHEMA_INCOMPATIVEL"):
+                store.migrate(down=down)
+        assert store.get("FARMA", previous["id"]) == previous
+    finally:
+        with store.connect() as db:
+            if change == "futura":
+                db.execute("DELETE FROM hub.migracoes WHERE versao=10")
+            elif change == "lacuna":
+                db.execute("INSERT INTO hub.migracoes(versao) VALUES (8)")
+            elif change == "barreira":
+                db.execute("ALTER VIEW hub.central_tarefas SET (security_barrier=true)")
+            else:
+                db.execute(original)
+
+
+def test_schema_check_is_read_only_and_requires_matching_view(
+    store, settings, monkeypatch, capsys
+):
+    from nexoflow_hub import migrate
+
+    def forbid_writes(*_, **__):
+        pytest.fail("A conferência não pode executar migrações")
+
+    monkeypatch.setattr(Settings, "load", staticmethod(lambda: settings))
+    monkeypatch.setattr(Store, "migrate", forbid_writes)
+    monkeypatch.setattr("sys.argv", ["migrate", "--verificar"])
+    migrate.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["versao"] == 9 and result["estado"] == "compativel"
+    assert len(result["visao_sha256"]) == 64
+    monkeypatch.setattr(
+        "sys.argv", ["migrate", "--verificar", "--sha256-visao", result["visao_sha256"]]
+    )
+    migrate.main()
+    assert json.loads(capsys.readouterr().out) == result
+    monkeypatch.setattr(
+        "sys.argv", ["migrate", "--verificar", "--sha256-visao", "0" * 64]
+    )
+    with pytest.raises(SystemExit) as rejected:
+        migrate.main()
+    assert rejected.value.code == 1
+    assert json.loads(capsys.readouterr().out)["estado"] == "divergente"
+    monkeypatch.setattr(
+        "sys.argv", ["migrate", "--verificar", "--rollback-schema-vazio"]
+    )
+    with pytest.raises(SystemExit) as invalid:
+        migrate.main()
+    assert invalid.value.code == 2
+
+
 def test_central_sinal_worker_e_fila_por_segmento(store):
     def operation(segment):
         with store.connect() as db:
@@ -291,6 +410,64 @@ def test_concurrent_workers_single_owner_per_segment(store):
         claimed = [t for t in pool.map(lambda _: store.claim(), range(8)) if t]
     assert len(claimed) == 2
     assert {t["segmento"] for t in claimed} == {"FARMA", "PET"}
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_pet_entre_as_duas_primeiras_eleicoes_com_100_farma(store, workers):
+    with store.connect() as db:
+        db.execute(
+            """INSERT INTO hub.tarefas(id,segmento,origem,chave,pedido_hash,cenario,estado)
+               SELECT gen_random_uuid(),'FARMA','teste',i::text,'sintetico','normal','pendente'
+               FROM generate_series(1,100) AS i"""
+        )
+    pet = task(store, "PET")
+    if workers == 1:
+        first = store.claim()
+        store.finish(first, "concluida")
+        # O próximo processo precisa respeitar a vez do outro segmento.
+        claimed = [first, Store(store.settings).claim()]
+    else:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claimed = list(pool.map(lambda _: store.claim(), range(2)))
+        assert store.claim() is None
+    assert {t["segmento"] for t in claimed} == {"FARMA", "PET"}
+    assert pet["id"] in {t["id"] for t in claimed}
+    with store.connect() as db:
+        row = db.execute(
+            "SELECT count(*) AS n FROM hub.tarefas WHERE segmento='FARMA' AND estado='pendente'"
+        ).fetchone()
+        assert row["n"] == 99
+
+
+def test_fila_alterna_enquanto_ambos_continuam_elegiveis(store):
+    for segment in ("FARMA", "PET"):
+        task(store, segment)
+    served = []
+    for _ in range(6):
+        current = store.claim()
+        segment = current["segmento"]
+        served.append(segment)
+        task(store, segment)
+        store.finish(current, "concluida")
+    assert served == ["FARMA", "PET"] * 3
+
+
+def test_fila_nao_bloqueia_farma_enquanto_pet_aguarda_retentativa(store):
+    pet = task(store, "PET")
+    with store.connect() as db:
+        db.execute(
+            """UPDATE hub.tarefas SET estado='aguardando', disponivel_em=now()+interval '1 hour'
+               WHERE id=%s""",
+            (pet["id"],),
+        )
+    for _ in range(2):
+        task(store, "FARMA")
+        current = store.claim()
+        assert current["segmento"] == "FARMA"
+        store.finish(current, "concluida")
+    task(store, "FARMA")
+    retry_now(store)
+    assert store.claim()["id"] == pet["id"]
 
 
 def test_checkpoint_restart_fencing_and_no_duplicate_effect(store):
@@ -517,6 +694,33 @@ def test_noturno_n8n_observes_all_worker_stages():
         assert outputs[2][0]["node"] == nodes[f"{stage}_aguardar"]["name"]
 
 
+@pytest.mark.parametrize("contact", [None, {}, {"uuid": "outro"}])
+def test_noturno_bloqueia_contato_ausente_ou_trocado_apos_revisao(monkeypatch, contact):
+    import sys
+    from unittest.mock import Mock
+
+    from nexoflow_hub.noturno_adapters import Adapters
+
+    # Simula apenas os limites do adaptador. A releitura é obrigatória antes
+    # de enviar o contato para a rotina Windows ou publicar o recibo.
+    weni = Mock()
+    weni._prepare_frozen_plan_for_apply.return_value = (None, "conflito")
+    monkeypatch.setitem(sys.modules, "weni_update", weni)
+    adapter = Adapters.__new__(Adapters)
+    adapter.task = {"id": uuid4()}
+    adapter.scenario = "normal"
+    adapter.seed = Mock()
+    adapter.get_contact = Mock(return_value=contact)
+    adapter.publish = Mock()
+
+    with pytest.raises(RuntimeError, match="CONTATO_TESTE_"):
+        adapter.update()
+    adapter.get_contact.assert_called_once_with(uuid=adapter.uid("update"))
+    weni._prepare_frozen_plan_for_apply.assert_not_called()
+    weni._execute_contact_plan.assert_not_called()
+    adapter.publish.assert_not_called()
+
+
 def test_telemetria_registra_tentativas_e_nunca_guarda_urls_ou_corpos_privados(store):
     from nexoflow_hub.api_observability import read_consumption
 
@@ -592,3 +796,21 @@ def test_falha_no_log_nao_muda_a_resposta_da_api(store, monkeypatch, caplog):
     assert response.status_code == 200
     assert "TELEMETRIA_API_INDISPONIVEL" in caplog.text
     assert "NAO_EXIBIR_ERRO_BRUTO" not in caplog.text
+
+
+def test_publicacao_do_hub_sem_conectores_de_planilhas():
+    from synthetic_settings import ARMAZENAMENTO_BACKEND
+
+    assert ARMAZENAMENTO_BACKEND == "postgres"
+    assert not {"GoogleSheets", "DataStudio"}.intersection(CONNECTORS)
+    root = Path(__file__).resolve().parents[1]
+    for directory in ("operacao", "nexoflow_hub", "central-web/src"):
+        for file in (root / directory).rglob("*"):
+            if file.suffix not in {".py", ".ts", ".tsx", ".sh"}:
+                continue
+            source = file.read_text(encoding="utf-8").lower()
+            for retired in (
+                "sheets.googleapis.com", "docs.google.com/spreadsheets", "script.google.com",
+                "datastudio.google.com", "lookerstudio.google.com", "gspread.service_account",
+            ):
+                assert retired not in source, file.relative_to(root)

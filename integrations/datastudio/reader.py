@@ -363,8 +363,15 @@ class Reader(Store):
                 expressions.append(sql.SQL("{} AS {}").format(expr, column))
             else:
                 expressions.append(column)
+        # A taxa pode ficar indisponível depois da conciliação. No detalhe
+        # conservar o nulo sem ocultar vendas. Agregações exigem cobertura.
         daily_metrics = (
-            [f for f in fields if spec["types"][f] == "number"]
+            [
+                f
+                for f in fields
+                if spec["types"][f] == "number"
+                and (f != "taxa_confirmacao_pct" or aggregation)
+            ]
             if table == "BI_Vendas" and self.segment == "FARMA"
             else []
         )
@@ -431,21 +438,22 @@ class Reader(Store):
                       SELECT m.*, a.pedidos AS pedidos_atribuidos_periodo,
                         a.receita AS receita_atribuida_periodo,
                         a.primeiros AS primeiros_clientes_periodo,
-                        CASE WHEN m.moeda='BRL' THEN m.investimento_original/nullif(a.pedidos,0) END AS cpa_periodo,
-                        CASE WHEN m.moeda='BRL' THEN a.receita/nullif(m.investimento_original,0) END AS roas_periodo,
-                        CASE WHEN m.moeda='BRL' THEN m.investimento_original/nullif(a.primeiros,0) END AS cac_periodo,
+                        a.compradores AS clientes_atribuidos_no_periodo,
+                        CASE WHEN m.moeda='BRL' AND NOT custo.parcial THEN m.investimento_comprovado/nullif(a.pedidos,0) END AS cpa_periodo,
+                        CASE WHEN m.moeda='BRL' AND NOT custo.parcial THEN a.receita/nullif(m.investimento_comprovado,0) END AS roas_periodo,
+                        CASE WHEN m.moeda='BRL' AND NOT custo.parcial THEN m.investimento_comprovado/nullif(a.compradores,0) END AS cac_periodo,
                         CASE WHEN a.pedidos=0 THEN 'Sem pedido'
-                          WHEN a.pedidos IS NULL OR m.investimento_original IS NULL OR m.moeda<>'BRL' THEN 'Sem dados suficientes'
-                          WHEN a.parciais>0 THEN 'Dados parciais' END AS status_cpa_periodo,
-                        CASE WHEN m.investimento_original=0 THEN 'Sem investimento'
-                          WHEN a.receita IS NULL OR m.investimento_original IS NULL OR m.moeda<>'BRL' THEN 'Sem dados suficientes'
-                          WHEN a.parciais>0 THEN 'Dados parciais' END AS status_roas_periodo,
-                        CASE WHEN a.primeiros=0 THEN 'Sem primeira compra atribuída'
-                          WHEN a.primeiros IS NULL THEN 'Primeira compra ainda não confirmada'
-                          WHEN m.investimento_original IS NULL OR m.moeda<>'BRL' THEN 'Sem dados suficientes'
-                          WHEN a.parciais>0 THEN 'Dados parciais' END AS status_cac_periodo
+                          WHEN a.pedidos IS NULL OR m.investimento_comprovado IS NULL OR m.moeda<>'BRL' THEN 'Sem dados suficientes'
+                          WHEN a.parciais>0 OR custo.parcial THEN 'Dados parciais' END AS status_cpa_periodo,
+                        CASE WHEN m.investimento_comprovado=0 AND NOT custo.parcial THEN 'Sem investimento'
+                          WHEN a.receita IS NULL OR m.investimento_comprovado IS NULL OR m.moeda<>'BRL' THEN 'Sem dados suficientes'
+                          WHEN a.parciais>0 OR custo.parcial THEN 'Dados parciais' END AS status_roas_periodo,
+                        CASE WHEN a.compradores=0 THEN 'Sem comprador atribuído'
+                          WHEN a.compradores IS NULL OR m.investimento_comprovado IS NULL OR m.moeda<>'BRL' THEN 'Sem dados suficientes'
+                          WHEN a.parciais>0 OR custo.parcial THEN 'Dados parciais' END AS status_cac_periodo
                       FROM farma.ds_veiculacao_meta_v4(%s,%s,%s) m
-                      LEFT JOIN farma.ds_atribuicao_periodo_v1(%s,%s,%s) a
+                      CROSS JOIN LATERAL (SELECT m.investimento_original IS NULL AND m.dias_parciais>0 AS parcial) custo
+                      LEFT JOIN farma.ds_atribuicao_periodo_v2(%s,%s,%s) a
                         ON (m.conta_id,m.moeda,m.fuso,m.politica_atribuicao)=(a.conta_id,a.moeda,a.fuso,a.politica_atribuicao)
                         AND m.anuncio_id IS NOT DISTINCT FROM a.ad
                     ) atribuicao
@@ -486,9 +494,12 @@ class Reader(Store):
                 ).fetchone()["f"]
             ):
                 raise StorageError("DS_DESTINOS_VISAO_AUSENTE")
-            if dynamic_ads and not conn.execute(
-                "SELECT to_regprocedure('farma.ds_atribuicao_periodo_v1(date,date,boolean)') AS f"
-            ).fetchone()["f"]:
+            if (
+                dynamic_ads
+                and not conn.execute(
+                    "SELECT to_regprocedure('farma.ds_atribuicao_periodo_v2(date,date,boolean)') AS f"
+                ).fetchone()["f"]
+            ):
                 raise StorageError("DS_DESTINOS_VISAO_AUSENTE")
             if table == "BI_Weni_Conversas_Diarias":
                 coverage = conn.execute(

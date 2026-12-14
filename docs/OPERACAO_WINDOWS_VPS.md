@@ -1,10 +1,10 @@
 # Operação do NexoFlow Windows com a VPS
 
-Estado registrado em 19/11/2026. Use este guia para distinguir a versão do Windows, a publicação de dados e as fontes do Looker efetivamente ligadas ao PostgreSQL.
+Desde 10/12/2026, o NexoFlow Métricas é o painel oficial. O único destino de publicação é o PostgreSQL da VPS. Consulte a [auditoria de 13/12](auditoria/2026-12-13/README.md) para distinguir as funções do Windows e do Hub.
 
-A [auditoria de 03/12/2026](auditoria/2026-12-03/README.md) complementa os marcos históricos abaixo. Identifique o executor e a revisão vigente antes de retomar uma operação ou aplicar a contingência Windows.
+**Verifique quem está autorizado a gravar antes de iniciar.** O Noturno modifica contatos e dados comerciais. A trava local da instalação Windows não reserva o Hub. Se houver execução, fila de repetição ou agenda concorrente do mesmo segmento, mantenha o Windows parado. Para contingência, confirme a exclusividade até a entrega dos recibos e a devolução do controle. A falta de uma pendência no diagnóstico do PostgreSQL só se refere às revisões de publicação.
 
-## Fluxo por perfil
+## Fluxo por perfil quando a escrita do Windows está autorizada
 
 | Etapa | Execução e destino |
 | --- | --- |
@@ -12,11 +12,13 @@ A [auditoria de 03/12/2026](auditoria/2026-12-03/README.md) complementa os marco
 | Analytics | Windows consolida pedidos, itens e histórico. No perfil FARMA com Meta Ads e o XLSX de Salas configurados, cruza o pedido oficial com eventos CTWA, Weni Flows e a tag Pedido Finalizado. Calcula pedidos na conversa, pedidos até sete dias depois e novos clientes. Com PostgreSQL ativo, publica pela API HTTPS privada. A VPS confirma os lotes na revisão READY. |
 | Recompra | Windows calcula e aplica a elegibilidade aos grupos Weni (FARMA D+25, PET D+30). O armazenamento configurado no perfil controla o estado e a retomada. O envio da campanha é da Weni. |
 | Noturno | Windows automatiza Weni → Analytics → Recompra no perfil selecionado. |
-| Looker Studio | O conector privado Apps Script consulta a API leitora da VPS quando o gráfico está ligado à fonte PostgreSQL. Usa o segmento, o ambiente e a janela selecionados. |
+| NexoFlow Métricas | Consulte o período e confira a revisão e a cobertura no ambiente do próprio segmento. |
 
-O contrato `nexoflow_datastudio_1` usa os bancos `nexoflow_datastudio` (produção) e `nexoflow_datastudio_homologacao` (homologação), com schemas separados por segmento. O PostgreSQL fica na rede privada. O arquivo de credenciais do Windows é para publicação. O Apps Script configura separadamente a credencial da API leitora. Uma execução com PostgreSQL ativo reporta falhas nesse destino e conserva os recibos de retomada. Sheets permanece selecionável nos perfis legados.
+O contrato `nexoflow_datastudio_1` usa os bancos `nexoflow_datastudio` (produção) e `nexoflow_datastudio_homologacao` (homologação), com schemas separados por segmento. O PostgreSQL fica na rede privada. O arquivo de credenciais do Windows é para publicação. Uma execução com PostgreSQL ativo reporta falhas nesse destino e conserva os recibos de retomada. Uma configuração legada de Sheets bloqueia a publicação.
 
-## Estado da migração FARMA
+## Histórico da migração FARMA em novembro
+
+As referências a Looker e Apps Script abaixo registram um cenário encerrado. Não aplique os comandos, imagens ou conectores desse período ao ambiente vigente.
 
 - O Windows estável 1.5.46 inclui o diagnóstico dos eventos CTWA de pedidos paginados FARMA. Uma prévia da 1.5.46 foi exercitada no Windows FARMA de homologação. Na simulação de 01 a 18/11, ela protegeu a conversa histórica de 09/11 ausente na consulta nova e retornou `controle_por_anuncio_divergente` com `applied: false`. [Release estável](https://github.com/felipetelesbarbosa/NexoFlow/releases/tag/v1.5.46) · [Pacote usado na homologação anterior](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/44438449987/artifacts/14491002371)
 - A revisão comercial FARMA READY v2 tem a conciliação de vendas e pedidos documentada. Os 204 pedidos já recuperados não exigem reenvio. Use a revisão ativa e recalcule os controles se uma nova carga mudar o corte. [Inventário do relatório](ROTEIRO%20INVENTARIO%20FARMA%20POSTGRESQL.md)
@@ -59,9 +61,9 @@ nexo armazenamento postgres diagnosticar
 
 Para a carga comercial FARMA, confira `ARMAZENAMENTO_BACKEND = "postgres"`, `DATASTUDIO_AMBIENTE = "producao"`, segmento `FARMA`, revisão ativa e pendências. A credencial privada da API publicadora é indicada por `DATASTUDIO_CREDENTIALS_FILE` no perfil local. O caminho pode incluir uma subpasta específica do ambiente ou do ensaio. Guarde o arquivo fora do Git. Consulte os requisitos de ativação, importação de estado, preparo e retomada no [guia de migração](MIGRACAO%20WINDOWS%20POSTGRESQL%20DATA%20STUDIO.md).
 
-Uma falha durante o envio pode acontecer depois de a VPS ter gravado o lote. Retome o plano e confirme seus recibos antes de iniciar outra revisão. Uma carga completa de Weni, Recompra e Analytics usa os atalhos normais com o perfil e o destino já conferidos. Registre no relatório de execução o ambiente, a versão Windows e a READY publicada. Só marque a troca do Looker como concluída após conferir a fonte efetiva, os totais e os filtros no endereço oficial.
+Uma falha durante o envio pode acontecer depois de a VPS ter gravado o lote. Retome o plano e confirme seus recibos antes de iniciar outra revisão. Uma carga completa de Weni, Recompra e Analytics usa os atalhos normais com o perfil e o destino já conferidos. Registre no relatório de execução o ambiente, a versão Windows e a READY publicada. Compare os totais e a cobertura no Métricas com os recibos daquela revisão.
 
-Na 1.5.48, o perfil FARMA detecta o XLSX opcional em Downloads ou em `importacoes`, lê as datas do arquivo e usa o Flows v2 quando a planilha está indisponível. Janelas de atribuição ainda abertas e lacunas de evidência aparecem como cobertura parcial. Confira no diagnóstico `atribuicao_comercial_weni` e no Looker a revisão e os dias parciais. [Guia de configuração](META%20ADS%20NATIVO.md#m%C3%A9tricas-da-p%C3%A1gina-an%C3%BAncios-em-produ%C3%A7%C3%A3o)
+Na 1.5.48, o perfil FARMA detecta o XLSX opcional em Downloads ou em `importacoes`, lê as datas do arquivo e usa o Flows v2 quando a planilha está indisponível. Janelas de atribuição ainda abertas e lacunas de evidência aparecem como cobertura parcial. Confira no diagnóstico `atribuicao_comercial_weni` e no Métricas a revisão e os dias parciais. [Guia de configuração](META%20ADS%20NATIVO.md#m%C3%A9tricas-da-p%C3%A1gina-an%C3%BAncios-em-produ%C3%A7%C3%A3o)
 
 ## Recuperação FARMA após simulação Weni interrompida
 

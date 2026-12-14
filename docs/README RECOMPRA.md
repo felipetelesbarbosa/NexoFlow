@@ -21,6 +21,10 @@ Status documentados não cancelados (-2, -1, 0, 4, 1 e 2) podem participar. **St
 
 O grupo mantém a janela do perfil; o envio ocorre somente no D+25/D+30. Novas inclusões e trocas de referência precisam ter o horário do evento ainda futuro. O NexoFlow não faz recuperação retroativa de mensagens.
 
+No Windows, a atualização da Weni e a conciliação do Delivery só propõem retirada **por vencimento** a partir de D+26 na Farma ou D+31 no Pets, pelo calendário de Belém. Sem `pedido_data` válida ou com data futura, o prazo não pode ser inferido. Recusa, Opt-Out, cancelamento e pagamento inválido continuam bloqueando a campanha. A retirada por consulta incompleta segue a regra separada de 168 horas na rotina da Recompra.
+
+Antes da retirada, o Windows confere o grupo do segmento e o UUID da revisão. Se o grupo mudar ou a revisão indicar outra marca, gere uma nova simulação. Se o contato já saiu do grupo, a retirada não é repetida.
+
 Recusa no campo de marketing ou associação ao **Opt-Out Marketing** bloqueia a campanha, mesmo que outro campo esteja afirmativo. No Pets, use somente `opt_in_marketing`: **Sim** para aceite e **Não** para recusa. A política vigente permite analisar campo vazio, sem registrá-lo como consentimento. O NexoFlow não cria aceite nem adiciona o contato ao grupo Opt-In Marketing.
 
 Na Farma, pedidos apenas pet/veterinários são excluídos. Nos pedidos mistos, a mensagem considera somente os itens humanos; no dashboard, somente o valor desses itens, sem o frete do pedido inteiro. No Pets, os itens PET são preservados.
@@ -52,6 +56,8 @@ O histórico observado é gravado uma vez por índice carregado, sem regravar to
 Antes da aplicação, uma nova consulta geral substitui a base usada na simulação. Identidade, status, pagamento, itens, recusa, janela D+25 e alterações concorrentes continuam sendo validados. A política exclusiva da base geral aplica-se à Recompra FARMA; os demais módulos e o perfil PET mantêm seus contratos de consulta.
 
 ## Carga completa e incremental
+
+Em FARMA e PET, `--dry-run`, `--check-only`, `--audit-group` e `--diagnose-state` usam o armazenamento em modo de leitura. A simulação e a auditoria podem gerar relatórios privados locais. A opção `--check-review` confere a revisão local sem abrir conexão com o PostgreSQL ou a Weni. Só `--apply` inicia uma sessão de escrita. Uma aplicação concluída com pendências preserva os resultados confirmados e retorna o código 3. Uma falha ou revisão expirada não autoriza a publicação.
 
 O índice em memória da base geral já existia. A versão 1.5.12 conserva essa implementação: uma consulta geral por fase carrega o JSON e permite leituras por CPF/ID sem GET individual quando o snapshot suficiente está disponível. `leituras_base_geral` contabiliza acesso local, não requisições HTTP. A aplicação mantém uma leitura nova, independente da simulação; não reutiliza a preparação como autorização para gravar.
 

@@ -88,7 +88,7 @@ Se o Windows impedir a leitura ou a cópia do launcher `NexoFlow Noturno.exe`, o
 
 Continuações no Meu Drive fazem parte do modo Sheets legado. [Guia de continuações](CONTINUACOES.md)
 
-A publicação PostgreSQL e o vínculo das fontes do Looker têm configuração própria. [Guia operacional](OPERACAO_WINDOWS_VPS.md)
+A publicação usa PostgreSQL e a conferência é feita no NexoFlow Métricas. [Guia operacional](OPERACAO_WINDOWS_VPS.md)
 
 O ZIP contém `RELATORIO DE SEGURANCA.json` com o estado das assinaturas. Certificados autoassinados locais não conferem confiança pública. Veja [assinatura Windows](ASSINATURA%20WINDOWS.md) e [antivírus](ANTIVIRUS%20E%20CONFIANCA.md).
 

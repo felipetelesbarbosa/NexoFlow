@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import reservas_farma
+from ds_backend.runtime import NIGHTLY_PUBLICATION, nightly_evidence
 from network_session import session_scope
 from recompra import atomic_json, read_review
 from recompra_lock import execution_file_lock
@@ -22,34 +24,115 @@ from runtime_profile import segment
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def pending_publications():
+def _verify_publication(client, publication: Path, version: int, purpose: str) -> None:
+    from ds_backend.contract import (
+        SCHEMA_HASH,
+        StorageError,
+        digest,
+        identifier,
+        nightly_revision,
+    )
+    from publication_receipt import ready_receipt_matches
+
+    try:
+        proof = json.loads(publication.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise StorageError("DS_REVISAO_NAO_CONFIRMADA") from None
+    if not isinstance(proof, dict) or proof.get("target") != client.expected_target:
+        raise StorageError("DS_CONTRATO_DESTINO_DIVERGENTE")
+    revision = identifier(proof.get("revision"))
+    if proof.get("state") != "READY":
+        raise StorageError("DS_REVISAO_NAO_CONFIRMADA")
+    # A origem esperada vem da execução em andamento e do comando, nunca
+    # do arquivo que está sendo conferido.
+    expected = nightly_evidence(
+        f"{publication.parent.name}/{publication.name}", purpose, client.expected_target
+    )
+    expected_hash = digest(expected)
+    if digest(proof.get("evidence")) != expected_hash or revision != nightly_revision(expected):
+        raise StorageError("DS_REVISAO_NOTURNO_DIVERGENTE")
+    status = client.call("/v1/revisoes/" + revision)
+    if "purpose" not in status or "evidence_hash" not in status:
+        raise StorageError("DS_COMPROVANTE_NOTURNO_AUSENTE")
+    if status["purpose"] != purpose or status["evidence_hash"] != expected_hash:
+        raise StorageError("DS_REVISAO_NOTURNO_DIVERGENTE")
+    manifest = status.get("sealed_manifest")
+    if (
+        status.get("revision") != revision
+        or status.get("state") != "READY"
+        or type(status.get("version")) is not int
+        or status["version"] != version
+        or type(proof.get("version")) is not int
+        or proof["version"] != version
+        or not isinstance(manifest, dict)
+        or manifest.get("complete_sources") is not True
+        or manifest.get("schema_hash") != SCHEMA_HASH
+        or not isinstance(manifest.get("batches"), dict)
+        or digest(manifest) != proof.get("manifest_hash")
+        or not ready_receipt_matches(
+            status.get("receipt"),
+            revision=revision,
+            manifest_hash=proof["manifest_hash"],
+            version=version,
+        )
+    ):
+        raise StorageError("DS_RECIBO_DIVERGENTE")
+
+
+def _pending(info):
+    from ds_backend.contract import StorageError
+
+    pending = info.get("pending") if isinstance(info, dict) else None
+    if not isinstance(pending, list) or not all(
+        isinstance(row, dict)
+        and isinstance(row.get("id"), str) and row["id"]
+        and isinstance(row.get("purpose"), str) and row["purpose"]
+        for row in pending
+    ):
+        raise StorageError("DS_RESPOSTA_NAO_CONFIRMADA_RETOMAR")
+    if not pending and (type(info.get("version")) is not int or info["version"] < 1):
+        raise StorageError("DS_RESPOSTA_NAO_CONFIRMADA_RETOMAR")
+    return [{"id": row["id"], "purpose": row["purpose"]} for row in pending]
+
+
+def pending_publications(publication: Path | None = None, *, purpose: str = ""):
     from ds_backend.client import Client
     from ds_backend.contract import StorageError
     from project_paths import load_private_settings
 
     client = Client.from_settings(load_private_settings())
     try:
-        pending = client.info.get("pending")
-        if not isinstance(pending, list) or not all(
-            isinstance(row, dict)
-            and isinstance(row.get("id"), str) and row["id"]
-            and isinstance(row.get("purpose"), str) and row["purpose"]
-            for row in pending
-        ):
-            raise StorageError("DS_RESPOSTA_NAO_CONFIRMADA_RETOMAR")
-        return [{"id": row["id"], "purpose": row["purpose"]} for row in pending]
+        pending = _pending(client.info)
+        if pending or publication is None:
+            return pending
+        version = client.info["version"]
+        _verify_publication(client, publication, version, purpose)
+        # Uma READY antiga permanece consultável após a troca da versão ativa.
+        current = client.verify()
+        pending = _pending(current)
+        if not pending and current["version"] != version:
+            raise StorageError("DS_VERSAO_ALTERADA_DURANTE_LEITURA")
+        return pending
     finally:
         client.close()
 
 
 def run_step(
-    arguments: list[str], *, root: Path, log: Path, full_sync: bool = False
+    arguments: list[str],
+    *,
+    root: Path,
+    log: Path,
+    full_sync: bool = False,
+    publication: Path | None = None,
 ) -> int:
     env = dict(os.environ)
     # O modo escolhido prevalece sobre variáveis de cargas anteriores;
     # o Analytics final continua incremental mesmo na sequência completa.
     for name in ("FORCE_FULL_SYNC", "FULL_SYNC_QUARTER"):
         env.pop(name, None)
+    env.pop(NIGHTLY_PUBLICATION, None)
+    if publication is not None:
+        env[NIGHTLY_PUBLICATION] = f"{publication.parent.name}/{publication.name}"
     if full_sync:
         env["FORCE_FULL_SYNC"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
@@ -112,10 +195,25 @@ def execute(root: Path = ROOT, *, runner=run_step, full: bool = False, reservas_
 
     def step(name: str, arguments: list[str], *, full_sync: bool = False) -> int:
         print(f"\n[ETAPA] {name}", flush=True)
+        publication = None
+        purpose = ""
+        if postgres and (arguments[0] == "app/run_main.py" or "--apply" in arguments):
+            purpose = {
+                "app/run_main.py": "analytics",
+                "app/run_update_weni.py": "weni",
+                "app/run_recompra.py": "recompra",
+            }[arguments[0]]
+            publication = directory / f"publicacao_{len(summary['etapas']) + 1}.json"
         result = runner(
-            arguments, root=root, log=directory / "execucao.log", full_sync=full_sync
+            arguments,
+            root=root,
+            log=directory / "execucao.log",
+            full_sync=full_sync,
+            publication=publication,
         )
         record = {"etapa": name, "codigo": result}
+        if publication is not None and publication.is_file():
+            record["arquivo_publicacao"] = publication.name
         if arguments[0] == "app/run_recompra.py" and "--review-out" in arguments:
             review_path = Path(arguments[arguments.index("--review-out") + 1])
             if review_path.is_file():
@@ -128,17 +226,19 @@ def execute(root: Path = ROOT, *, runner=run_step, full: bool = False, reservas_
                         "Não foi possível conferir o diagnóstico; a validação da revisão continua obrigatória antes da aplicação."
                     )
         summary["etapas"].append(record)
-        if result == 3 and segment() == "FARMA" and postgres:
+        if result == 3 and postgres:
             from ds_backend.contract import StorageError
 
             try:
-                pending = pending_publications()
+                pending = pending_publications(publication, purpose=purpose)
                 if pending:
                     record["revisoes_pendentes"] = pending
                     for revision in pending:
                         print(f"[PENDÊNCIA] Revisão {revision['id']} ({revision['purpose']}).")
                     raise StorageError("DS_REVISAO_PENDENTE_RETOMAR")
-            except (OSError, ValueError) as exc:
+                if publication is not None:
+                    record["verificacao_publicacao"] = "READY"
+            except (ImportError, OSError, ValueError) as exc:
                 record["verificacao_publicacao"] = (
                     str(exc) if isinstance(exc, StorageError) else "DS_DESTINO_INDISPONIVEL"
                 )

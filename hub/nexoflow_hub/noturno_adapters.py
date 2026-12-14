@@ -9,16 +9,25 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TypedDict
 from urllib.parse import urlsplit
 from uuid import uuid5
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 DB = "nexoflow_datastudio_homologacao"
 MARKER = "isolated_synthetic_only"
 GROUPS = {"g-in": "Opt-In LGPD", "g-out": "Opt-Out LGPD", "g-recompra": "Recompra D+25"}
+
+
+class ConsentGroups(TypedDict):
+    opt_in_group_name: str
+    opt_in_group_uuid: str
+    opt_out_group_name: str
+    opt_out_group_uuid: str
 
 
 def check_destination(conn):
@@ -97,8 +106,11 @@ class Adapters:
 
     def get_contact(self, *, uuid=None, urn=None):
         self.fence()
-        with self.pub.connect(readonly=True) as conn:
-            row = conn.execute(
+        with (
+            self.pub.connect(readonly=True) as conn,
+            conn.cursor(row_factory=dict_row) as cursor,
+        ):
+            row = cursor.execute(
                 "SELECT documento FROM ensaio.weni WHERE tarefa=%s AND contato=%s",
                 (self.task["id"], uuid),
             ).fetchone()
@@ -106,8 +118,8 @@ class Adapters:
 
     def mutate(self, uid, action, detail):
         self.fence()
-        with self.pub.connect() as conn:
-            row = conn.execute(
+        with self.pub.connect() as conn, conn.cursor(row_factory=dict_row) as cursor:
+            row = cursor.execute(
                 "SELECT documento FROM ensaio.weni WHERE tarefa=%s AND contato=%s FOR UPDATE",
                 (self.task["id"], uid),
             ).fetchone()
@@ -150,11 +162,17 @@ class Adapters:
         return {"ok": True}
 
     def count(self, uid, action):
-        with self.pub.connect(readonly=True) as conn:
-            return conn.execute(
+        with (
+            self.pub.connect(readonly=True) as conn,
+            conn.cursor(row_factory=dict_row) as cursor,
+        ):
+            row = cursor.execute(
                 "SELECT count(*) AS n FROM ensaio.acoes WHERE tarefa=%s AND contato=%s AND acao=%s",
                 (self.task["id"], uid, action),
-            ).fetchone()["n"]
+            ).fetchone()
+            if row is None:
+                raise RuntimeError("CONTAGEM_TESTE_AUSENTE")
+            return row["n"]
 
     def update(self):
         import weni_update as wu
@@ -173,7 +191,7 @@ class Adapters:
         reservations = Reservas(
             "synthetic", frozenset({uid}) if reserve else frozenset()
         )
-        kwargs = dict(
+        groups = ConsentGroups(
             opt_in_group_name=GROUPS["g-in"],
             opt_in_group_uuid="g-in",
             opt_out_group_name=GROUPS["g-out"],
@@ -185,14 +203,19 @@ class Adapters:
             candidate_message_ids=set(),
             farm_client=None,
             captured_at="2026-10-09T13:57:00-03:00",
-            **kwargs,
+            **groups,
         )
         wu.audit_plans(
             [plan], opt_out_group_available=True, opt_in_group_available=True
         )
         if not reservations.protege(uid):
+            current = self.get_contact(uuid=uid)
+            if current is None:
+                raise RuntimeError("CONTATO_TESTE_AUSENTE")
+            if not isinstance(current, dict) or current.get("uuid") != uid:
+                raise RuntimeError("CONTATO_TESTE_DIVERGENTE")
             pending, conflict = wu._prepare_frozen_plan_for_apply(
-                plan, self.get_contact(uuid=uid), **kwargs
+                plan, current, **groups
             )
             if pending is None:
                 raise RuntimeError("PLANO_TESTE_DIVERGENTE")

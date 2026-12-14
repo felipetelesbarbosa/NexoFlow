@@ -1,5 +1,17 @@
 # NexoFlow — Changelog
 
+## 1.5.66 — candidata para homologação
+
+- A simulação e a conferência da Weni e da Recompra preservam o estado comercial. As retiradas preventivas usam o grupo e o prazo do segmento.
+- O Analytics consolida pedidos repetidos, rejeita divergências e inclui os candidatos elegíveis pendentes na taxa de confirmação.
+- A homologação do Hub verifica o contrato do adaptador de contatos. O calendário diferencia o funcionamento do Delivery da cobertura das vendas.
+
+## 1.5.65 — 11/12/2026 às 00h52min23s de Belém
+
+[Release Windows](https://github.com/felipetelesbarbosa/NexoFlow/releases/tag/v1.5.65) · [Commit](https://github.com/felipetelesbarbosa/NexoFlow/commit/164f511f8c6d07cec19d889a66c25d84433c2099) · [CI](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/48706261771)
+
+FarmaLíder e Pets Líder usam PostgreSQL da VPS e NexoFlow Métricas. A integração com Sheets foi retirada. A importação local de XLSX da Weni foi preservada.
+
 ## 1.5.64 — 26/11/2026 às 20:11:29 (Fortaleza)
 
 [Release](https://github.com/felipetelesbarbosa/NexoFlow/releases/tag/v1.5.64) · [Commit](https://github.com/felipetelesbarbosa/NexoFlow/commit/d521d1371c515e93f1a1ae1045cc531ad19fd664) · [CI Windows e pacotes](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/45906986961) · [CodeQL](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/45906986985) · [Meta Ads](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/45906986994) · [Publicação](https://github.com/felipetelesbarbosa/NexoFlow/actions/runs/45909372087).

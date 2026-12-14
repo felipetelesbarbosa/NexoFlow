@@ -72,10 +72,10 @@ test("o cartão de pendências mantém o período e filtra Execuções", async (
   const parcial = { ...summary.tarefas[0], id: "70bdab33-7392-43ad-a669-bfe68ef99a3f", estado: "parcial" };
   await page.route("**/api/central/v1/resumo", (route) => route.fulfill({ json: { ...summary, tarefas: [...summary.tarefas, parcial] } }));
   await page.goto("/");
-  await page.getByLabel("Período").selectOption("1");
+  await page.getByRole("combobox", { name: "Período", exact: true }).selectOption("1");
   await page.getByRole("link", { name: "Concluídas com pendências 1" }).click();
   await expect(page).toHaveURL(/#execucoes\/pendencias$/);
-  await expect(page.getByLabel("Período")).toHaveValue("1");
+  await expect(page.getByRole("combobox", { name: "Período", exact: true })).toHaveValue("1");
   await expect(page.getByLabel("Estado da execução")).toHaveValue("parcial");
   await expect(page.getByRole("button", { name: /Detalhes da execução/ })).toHaveCount(1);
 });
@@ -421,7 +421,7 @@ test("infraestrutura em uma aba própria e uma coleta atrasada no celular", asyn
   await page.getByRole("link", { name: "Infraestrutura" }).click();
   await expect(page.getByRole("heading", { name: "Infraestrutura" })).toBeVisible();
   await expect(page.getByRole("status")).toContainText("Aguardando a primeira coleta");
-  await expect(page.getByLabel("Período")).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Período", exact: true })).toHaveCount(0);
   collected = true;
   await page.getByRole("button", { name: "Atualizar", exact: true }).click();
   await expect(page.getByText("Coleta atrasada", { exact: false })).toBeVisible();
@@ -641,6 +641,7 @@ test("só o Super Admin vê o cadastro de convites e o atalho para autorização
 
 test("Vendas FARMA abre em outra aba, mostra os indicadores e imprime no celular", async ({ page: central, context }) => {
   await central.setViewportSize({ width: 320, height: 740 });
+  await context.clock.setFixedTime(new Date("2026-12-01T15:00:00Z"));
   await context.route("**/api/central/v1/sessao", (route) => route.fulfill({
     json: { ambientes: ["homologacao"], metricas_farma: true },
   }));
@@ -659,6 +660,7 @@ test("Vendas FARMA abre em outra aba, mostra os indicadores e imprime no celular
       inicio, fim, segmento: "FARMA", fonte: "data_studio_producao",
       revisao: "f3f4cbfd-eb3d-4c37-973c-b17190c3fe27", versao: 61,
       totais: totals, dias: empty ? [] : [{ data: inicio, ...totals }],
+      cobertura: empty ? { dias: [inicio, fim].map(data => ({ data, situacao: "completo" })) } : undefined,
     } });
   });
   await central.goto("/#geral");

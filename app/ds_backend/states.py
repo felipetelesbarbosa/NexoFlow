@@ -69,11 +69,15 @@ def load(path, default, *, name=None) -> tuple[bool, dict[str, Any]]:
 
 
 def save(path, document, *, name=None):
+    from ds_backend.runtime import CURRENT_STORE
+
     path = Path(path)
     client = _client(path, name)
     if client is None:
         return False
     try:
+        if CURRENT_STORE is not None and CURRENT_STORE.readonly:
+            raise StorageError("DS_OPERACAO_SOMENTE_LEITURA")
         name = name or _ALIASES.get(path.resolve()) or NAMES[path.name]
         key = (client.expected_target, name)
         if key not in _VERSIONS:

@@ -5,12 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
-from business_identity import cpf_checksum_valid
+from business_identity import ContactIdentity, cpf_checksum_valid, cpf_for_link
 from pedido_utils import (
     business_order_datetime,
     is_order_cancelled,
@@ -408,42 +407,12 @@ def ltv(rows):
     return list(customers.values())
 
 
-def _name(value):
-    return " ".join(
-        re.sub(
-            r"[^a-z0-9 ]",
-            " ",
-            unicodedata.normalize("NFKD", str(value or ""))
-            .encode("ascii", "ignore")
-            .decode()
-            .lower(),
-        ).split()
-    )
-
-
-def _cpf(value):
-    text = re.sub(r"[.\-\s]", "", str(value or ""))
-    if not re.fullmatch(r"[0-9]{1,11}", text) or not text.strip("0"):
-        return ""
-    padded = text.zfill(11)
-    return padded if cpf_checksum_valid(padded) else text
-
-
-def _phone(value):
-    text = str(value or "").split(":")[-1]
-    if not re.fullmatch(r"[+0-9 ()-]+", text):
-        return ""
-    digits = re.sub(r"\D", "", text)
-    if len(digits) in (12, 13) and digits.startswith("55"):
-        digits = digits[2:]
-    return digits if len(digits) in (10, 11) else ""
-
-
 class IdentityIndex:
-    """O(n) para construir; cruzamento sem consultas individuais e sem fusões."""
+    """Índice de CPF e canais únicos dos contatos Weni, sem consultas individuais."""
 
     def __init__(self, contacts):
-        self.by_cpf, self.by_phone, self.by_email = {}, {}, {}
+        self.by_cpf: dict[str, dict[str, ContactIdentity]] = {}
+        self.by_channel: dict[str, str | None] = {}
         for contact in contacts:
             fields = contact.get("fields") or {}
             fields = {
@@ -453,49 +422,45 @@ class IdentityIndex:
             uid = str(contact.get("uuid") or "")
             if not uid:
                 continue
-            name = _name(fields.get("nome") or contact.get("name"))
-            phones = {
-                _phone(v)
-                for v in [
+            evidence = ContactIdentity.from_values(
+                fields.get("nome") or contact.get("name"),
+                [
                     fields.get("telefone"),
                     fields.get("celular"),
                     *(contact.get("urns") or []),
-                ]
-            } - {""}
-            email = str(fields.get("email") or "").strip().casefold()
-            entry = (uid, name, phones, email, _cpf(fields.get("cpf")))
-            if entry[4]:
-                self.by_cpf.setdefault(entry[4], {})[uid] = entry
-            for phone in phones:
-                self.by_phone.setdefault(phone, {})[uid] = entry
-            if "@" in email:
-                self.by_email.setdefault(email, {})[uid] = entry
+                ],
+                fields.get("email"),
+            )
+            if cpf := cpf_for_link(fields.get("cpf")):
+                self.by_cpf.setdefault(cpf, {})[uid] = evidence
+            # Telefone ou e-mail compartilhado não serve como prova independente.
+            for channel in evidence.channels():
+                if self.by_channel.setdefault(channel, uid) != uid:
+                    self.by_channel[channel] = None
 
     def match(self, customer):
-        cpf = _cpf(customer.get("cpf"))
+        cpf = cpf_for_link(customer.get("cpf"))
         if not cpf:
             return "", "CPF_AUSENTE_OU_MALFORMADO"
-        name, phone = _name(customer.get("nome")), _phone(customer.get("celular"))
-        email = str(customer.get("email") or "").strip().casefold()
-        candidates = dict(self.by_cpf.get(cpf, {}))
+        candidates = self.by_cpf.get(cpf, {})
         if cpf_checksum_valid(cpf):
             if len(candidates) == 1:
                 return next(iter(candidates)), "CPF_VALIDO_UNICO"
             return "", "AMBIGUO" if candidates else "SEM_CONTATO"
-        # CPF inválido: nome completo + telefone ou e-mail; divergência de CPF bloqueia.
-        candidates.update(self.by_phone.get(phone, {}))
-        candidates.update(self.by_email.get(email, {}))
-        matches = [
-            uid
-            for uid, n, phones, e, c in candidates.values()
-            if name
-            and n == name
-            and c == cpf
-            and ((phone and phone in phones) or ("@" in email and email == e))
-        ]
-        if len(matches) == 1:
-            return matches[0], "NOME_E_CANAL_CONFIRMADOS"
-        return "", "AMBIGUO" if matches else "IDENTIDADE_NAO_COMPROVADA"
+        evidence = ContactIdentity.from_values(
+            customer.get("nome"),
+            [customer.get("celular"), customer.get("telefone")],
+            customer.get("email"),
+        )
+        owners = {
+            self.by_channel[c] for c in evidence.channels() if c in self.by_channel
+        }
+        if None in owners or len(owners) > 1:
+            return "", "AMBIGUO"
+        uid = next(iter(owners), None)
+        if uid and uid in candidates and evidence.matches(candidates[uid]):
+            return uid, "NOME_E_CANAL_CONFIRMADOS"
+        return "", "IDENTIDADE_NAO_COMPROVADA"
 
 
 def attribute_history(order, events, *, window_days):
