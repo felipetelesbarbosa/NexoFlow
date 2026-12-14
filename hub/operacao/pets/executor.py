@@ -7,6 +7,7 @@ from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from time import sleep
 from urllib.parse import parse_qs, urlparse
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -524,6 +525,13 @@ def trava_pedidos(db, ocupado):
 
 def executar_pedidos(db, rotina, execucao):
     with trava_pedidos(db, HTTPException(409, "Rotina em execução")):
+        resultado = coletar_pedidos(db, rotina, execucao, permitir_espera=rotina == "incremental")
+    if not isinstance(resultado, timedelta):
+        return resultado
+    # Sem transação nem trava. Uma única espera, seguida de uma leitura nova
+    # do recibo, do prazo da fonte, das gerações e das prioridades consumidas.
+    sleep(resultado.total_seconds())
+    with trava_pedidos(db, HTTPException(409, "Rotina em execução")):
         return coletar_pedidos(db, rotina, execucao)
 
 
@@ -612,7 +620,7 @@ def verificar_posicoes_gravadas(db, fechamentos, controles):
             raise HTTPException(409, "Conteúdo comercial PET divergente na confirmação")
 
 
-def coletar_pedidos(db, rotina, execucao):
+def coletar_pedidos(db, rotina, execucao, *, permitir_espera=False):
     agora = datetime.now(ZONE)
     hoje = agora.date()
     noturno = rotina == "noturno"
@@ -664,7 +672,7 @@ def coletar_pedidos(db, rotina, execucao):
     fechamentos = {}
     encaminhadas, recebidas = [], []
     # A cota pertence à fonte pedidos/PET. Uma janela diferente também
-    # precisa aguardar. O agendador fornece um novo ID, sem espera local.
+    # precisa aguardar. O prazo sempre prevalece sobre a cadência.
     prazo = max(
         (
             datetime.fromisoformat(limite)
@@ -674,6 +682,8 @@ def coletar_pedidos(db, rotina, execucao):
         ),
         default=agora,
     )
+    if permitir_espera and agora < prazo <= agora + timedelta(seconds=1):
+        return prazo - agora
     bloqueado = prazo > agora
     motivo_espera = "http_429"
     if bloqueado and not any(c.get("espera") for c in controles.values()):

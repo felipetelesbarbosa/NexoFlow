@@ -468,7 +468,7 @@ def provas(db, mapa):
 
 
 def receber(db, mapa, envio, *, conservar_prioridade=False):
-    comprovante = dict(
+    comprovante: dict = dict(
         envio,
         rotina="incremental",
         execucao="consumo",
@@ -1222,3 +1222,109 @@ def test_cli_diagnostica_sem_mapa_e_bloqueia_estrutura_incompativel(
         migrar(db, legado)
     with pytest.raises(SystemExit):
         main([*args, "--mapa", "invalido"])
+
+
+def test_diagnostico_515_recibos_sem_presumir_envio_vazio(pet, legado):
+    from operacao.pets.migrar_repasses import diagnosticar
+
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=False)
+    db.execute("""INSERT INTO recibos SELECT t,x::text,jsonb_build_object(
+    'rotina',t,'segmento','PET','ambiente','homologacao','execucao',x::text,
+    'leitura','2026-12-10T00:10:00-03:00','dias',jsonb_build_object('2026-12-07','{}'::jsonb))
+    FROM generate_series(1,394) x CROSS JOIN LATERAL
+        (SELECT CASE WHEN x<=379 THEN 'incremental' ELSE 'noturno' END t) r""")
+    db.execute("""INSERT INTO recibos SELECT 'incremental',x::text,jsonb_build_object(
+    'rotina','incremental','segmento','PET','ambiente','homologacao','execucao',x::text,
+    'leitura','2026-12-10T00:10:00-03:00','dias','{}'::jsonb,'recebidas_do_noturno','[]'::jsonb)
+    FROM generate_series(395,514) x""")
+    db.execute("UPDATE janelas SET progresso=progresso-'geracao' WHERE NOT fechado")
+    antes = estado(db)
+    r = diagnosticar(db)
+    assert r["formatos_recibos"] == dict(
+        sem_lista_incremental=379, sem_lista_noturno=15, raiz=120, fila=1
+    )
+    assert r["janelas_sem_prova_de_repasses"] == 1 and not r["pronto_para_conferir"]
+    assert r["geracao_pendente"] == 7 and r["sem_identidade"] == 1
+    with pytest.raises(ValueError, match="sem lista"):
+        migrar(db, legado)
+    assert estado(db) == antes
+
+
+@pytest.mark.parametrize("delta", [0.215568, 0.337293, 0.201148, 1.0, 1.000001])
+def test_espera_curta_libera_trava_e_rele(pet, legado, clock, monkeypatch, delta):
+    import executor
+
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=False)
+    migrar(db, legado, aplicar=migrar(db, legado)["sha256"])
+    clock.elapsed = 90 - delta
+    esperas = []
+
+    def pausa(s):
+        pet.session.get.assert_not_called()
+        with executor.trava_pedidos(db, ValueError("trava retida")):
+            esperas.append(s)
+            clock.elapsed += s
+
+    monkeypatch.setattr(executor, "sleep", pausa)
+    pet.session.get.side_effect = lambda url, **kw: response(kw["params"], status=500)
+    r = pet.run("tempo")
+    if delta <= 1:
+        assert esperas == [delta] and r["recebidas_do_noturno"] == [
+            "legado-12",
+            "legado-7",
+        ]
+        assert pet.run("tempo") == r and esperas == [delta]
+    else:
+        assert not esperas and r["retomar_em"]
+        pet.session.get.assert_not_called()
+
+
+def test_lote_antigo_consumido_com_ordens_distintas(pet, legado):
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=True)
+    inverter_recebimento(db)
+    legado["conferir_ordem_legada"] = True
+    antes = estado(db)
+    r = migrar(db, legado)
+    assert r["lotes_invertidos"] == 1 and not r["repasses"]
+    migrar(db, legado, aplicar=r["sha256"])
+    ordens = db.execute("""SELECT controle_pet->'ordens_legadas' FROM janelas
+        WHERE controle_pet ? 'ordens_legadas' ORDER BY dia""").fetchall()
+    assert ordens == [({"envio": 1, "consumo": 0},), ({"envio": 0, "consumo": 1},)]
+    migrar(db, legado, reverter=r["sha256"])
+    assert estado(db) == antes
+
+
+def test_outro_executor_conclui_durante_espera(pet, legado, clock, monkeypatch):
+    import executor
+
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=False)
+    migrar(db, legado, aplicar=migrar(db, legado)["sha256"])
+    clock.elapsed = 89.5
+    provas = []
+    pet.session.get.side_effect = lambda url, **kw: response(kw["params"], status=500)
+
+    def concorrente(s):
+        clock.elapsed += s
+        resposta = pet.run("mesmo-id")
+        provas.append((resposta, pet.session.get.call_count))
+
+    monkeypatch.setattr(executor, "sleep", concorrente)
+    r = pet.run("mesmo-id")
+    assert provas == [(r, pet.session.get.call_count)]
+    assert len(r["recebidas_do_noturno"]) == 2
+
+
+def test_recibo_lista_nula_nao_e_legado(pet, legado):
+    from operacao.pets.migrar_repasses import diagnosticar
+
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=False)
+    db.execute(
+        """UPDATE recibos SET resultado=jsonb_set(resultado,'{fila,encaminhadas}', 'null')"""
+    )
+    with pytest.raises(ValueError, match="corrompida"):
+        diagnosticar(db)

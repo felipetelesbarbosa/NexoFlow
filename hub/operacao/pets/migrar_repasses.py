@@ -200,7 +200,34 @@ def eventos_do_recibo(rotina, execucao, recibo, agora):
         )
 
 
-def ler_recibos(db, dias):
+def formato_recibo(rotina, recibo):
+    if "fila" in recibo:
+        fila = recibo["fila"]
+        exigir(
+            isinstance(fila, dict)
+            and not {
+                "encaminhadas_ao_incremental",
+                "recebidas_do_noturno",
+            }.intersection(recibo),
+            "Formato da fila inválido",
+        )
+        chave = "encaminhadas" if rotina == "noturno" else "recebidas_do_noturno"
+        formato = "fila"
+    else:
+        fila = recibo
+        chave = (
+            "encaminhadas_ao_incremental"
+            if rotina == "noturno"
+            else "recebidas_do_noturno"
+        )
+        formato = "raiz"
+    if chave not in fila:
+        return "sem_lista_" + rotina
+    exigir(isinstance(fila[chave], list), "Lista de repasses corrompida")
+    return formato
+
+
+def ler_recibos(db, dias, *, diagnostico=None):
     historico = {dia: [] for dia in dias}
     # A revisão inclui também os adiamentos e as tentativas sem repasse.
     fontes = db.execute("""SELECT rotina,execucao,resultado FROM recibos
@@ -211,8 +238,34 @@ def ler_recibos(db, dias):
         .astimezone(ZONE)
         .isoformat()
     )
+    formatos = dict(sem_lista_incremental=0, sem_lista_noturno=0, raiz=0, fila=0)
+    afetadas = set()
     por_id = {}
     for rotina, execucao, recibo in fontes:
+        exigir(isinstance(recibo, dict), "Recibo inválido")
+        formato = formato_recibo(rotina, recibo)
+        formatos[formato] += 1
+        if formato.startswith("sem_lista_"):
+            # Falta de contrato nunca é evidência de ausência de repasse.
+            chaves = recibo.get("dias")
+            escopo = (
+                isinstance(chaves, dict)
+                and bool(chaves)
+                and all(
+                    isinstance(k, str) and len(k) == 10 and k[4] == k[7] == "-"
+                    for k in chaves
+                )
+            )
+            if escopo:
+                try:
+                    escopo = all(
+                        datetime.strptime(k, "%Y-%m-%d").date().isoformat() == k
+                        for k in chaves
+                    )
+                except ValueError:
+                    escopo = False
+            afetadas.update(dias.intersection(chaves) if escopo else dias)
+            continue
         exigir(isinstance(recibo.get("dias"), dict), "Recibo sem dias")
         for dia, evento in eventos_do_recibo(rotina, execucao, recibo, agora):
             oid = evento["dados"].get("id")
@@ -223,6 +276,12 @@ def ler_recibos(db, dias):
                 )
             if dia in historico:
                 historico[dia].append(evento)
+    if diagnostico is not None:
+        diagnostico.update(
+            formatos_recibos=formatos, janelas_sem_prova_de_repasses=len(afetadas)
+        )
+    else:
+        exigir(not afetadas, "Recibo sem lista afeta janela do mapa")
     return fontes, historico
 
 
@@ -501,7 +560,9 @@ def traduzir(dia, progresso, atualizado, entrada, eventos, recebimentos):
 
 def controles_legados(db, mapa):
     exigir(
-        set(mapa) == {"segmento", "ambiente", "repasses", "sem_repasse"}
+        type(mapa.get("conferir_ordem_legada", False)) is bool
+        and set(mapa) - {"conferir_ordem_legada"}
+        == {"segmento", "ambiente", "repasses", "sem_repasse"}
         and mapa["segmento"] == "PET"
         and mapa["ambiente"] == "homologacao",
         "Mapa de outro ambiente ou segmento",
@@ -557,12 +618,34 @@ def controles_legados(db, mapa):
             )
             contagens["posicoes_com_prioridade"] += len(progresso["fila"])
         previstos[dia] = controle
-    for grupo in recebimentos.values():
+    contagens["lotes_invertidos"] = 0
+    for (envio, recepcao), grupo in recebimentos.items():
         grupo.sort()
+        if all(a[1:] < b[1:] for a, b in pairwise(grupo)):
+            continue
         exigir(
-            all(a[1:] < b[1:] for a, b in pairwise(grupo)),
+            mapa.get("conferir_ordem_legada") is True,
             "Ordem de recebimento divergente do envio",
         )
+        originais = {(r, e): d.get("fila", {}) for r, e, d in fontes}
+        enviados = originais["noturno", envio].get("encaminhadas", [])
+        recebidos = originais["incremental", recepcao].get("recebidas_do_noturno", [])
+        exigir(
+            len(grupo) == len(enviados) == len(recebidos),
+            "Lote parcial ou sem comprovante",
+        )
+        for i, item in enumerate(recebidos):
+            c = previstos.get(item["dia"], {})
+            exigir(
+                item in enviados
+                and c.get("fila_instalada")
+                and c.get("id") == item["id"]
+                and c.get("noturno_consumido") == item["noturno"] == envio
+                and "repasse" not in c,
+                "Consumo legado não comprovado",
+            )
+            c["ordens_legadas"] = dict(envio=enviados.index(item), consumo=i)
+        contagens["lotes_invertidos"] += 1
     for grupo in ordens.values():
         # A data ocupa posição absoluta na rodada e relativa na lista filtrada.
         grupo.sort()
@@ -647,7 +730,7 @@ def diagnosticar(db):
                 "SELECT dia::text,progresso FROM janelas WHERE NOT fechado"
             ).fetchall()
         )
-        _, historico = ler_recibos(db, set(abertas))
+        _, historico = ler_recibos(db, set(abertas), diagnostico=resultado)
         comprovadas = pendentes = sem_id = 0
         for dia, valor in abertas.items():
             progresso = valor or {}
@@ -675,6 +758,7 @@ def diagnosticar(db):
             sem_identidade=sem_id,
             pronto_para_conferir=bool(abertas)
             and not pendentes
+            and not resultado["janelas_sem_prova_de_repasses"]
             and estado == "compativel",
         )
         return resultado
