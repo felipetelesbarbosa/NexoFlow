@@ -185,8 +185,10 @@ const moeda = (row: Anuncio) => row.investimento === null ? "Investimento penden
   dinheiro(Number(row.investimento) * 100, row.moeda);
 const contagem = (value: string | number | null, vazio: string) => value === null ? vazio : numeros.format(Number(value));
 
+const custoPendente = (row: Anuncio) => row.investimento === null || row.investimento_ambiguo;
+
 // Uma API antiga enviava cac_centavos sem compradores e usava primeiras compras.
-const cacPeriodo = (row: Anuncio) => row.investimento_ambiguo ? "Cálculo pendente" : row.compradores === 0 ? "Sem compradores"
+const cacPeriodo = (row: Anuncio) => custoPendente(row) ? "Cálculo pendente" : row.compradores === 0 ? "Sem compradores"
   : row.compradores != null && row.cac_centavos !== null ? dinheiro(row.cac_centavos) : "Cálculo pendente";
 
 export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
@@ -197,11 +199,12 @@ export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
     { titulo: "Receita atribuída", valor: totais.receita_centavos === null ? "Receita pendente" : dinheiro(totais.receita_centavos) },
     { titulo: "Pedidos atribuídos", valor: contagem(totais.pedidos, "Pedidos pendentes") },
     { titulo: "Conversas iniciadas", valor: contagem(totais.conversas, "Conversas pendentes") },
-    { titulo: "CPA", valor: totais.investimento_ambiguo ? "Cálculo pendente" : totais.cpa_centavos !== null ? dinheiro(totais.cpa_centavos) : totais.pedidos === 0 ? "Sem pedido" : "Cálculo pendente" },
-    { titulo: "ROAS", valor: totais.investimento_ambiguo ? "Cálculo pendente" : totais.roas !== null ? numeros.format(Number(totais.roas)) + "×" : Number(totais.investimento) === 0 && totais.investimento !== null ? "Sem investimento" : "Cálculo pendente" },
+    { titulo: "CPA", valor: custoPendente(totais) ? "Cálculo pendente" : totais.cpa_centavos !== null ? dinheiro(totais.cpa_centavos) : totais.pedidos === 0 ? "Sem pedido" : "Cálculo pendente" },
+    { titulo: "ROAS", valor: custoPendente(totais) ? "Cálculo pendente" : Number(totais.investimento) === 0 ? "Sem investimento"
+      : totais.roas !== null && totais.receita_centavos !== null ? numeros.format(Number(totais.roas)) + "×" : "Cálculo pendente" },
     { titulo: "Compradores distintos", valor: contagem(totais.compradores ?? null, "Contagem pendente") },
     { titulo: "CAC do período", valor: cacPeriodo(totais) },
-    { titulo: "CAC de novos clientes", valor: totais.investimento_ambiguo ? "Cálculo pendente" : totais.cac_historico_centavos != null ? dinheiro(totais.cac_historico_centavos)
+    { titulo: "CAC de novos clientes", valor: custoPendente(totais) ? "Cálculo pendente" : totais.cac_historico_centavos != null ? dinheiro(totais.cac_historico_centavos)
       : totais.novos_clientes_historicos === 0 ? "Sem novos clientes" : "Histórico de compras incompleto" },
   ] : ["Investimento", "Receita atribuída", "Pedidos atribuídos", "Conversas iniciadas", "CPA", "ROAS", "Compradores distintos", "CAC do período", "CAC de novos clientes"]
     .map((titulo) => ({ titulo, valor: relatorio.situacao_midia === "sem_veiculacao"

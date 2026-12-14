@@ -64,3 +64,53 @@ for (const movimento of [false,true]) {
     }
   });
 }
+
+test("A4 conserva a linha, o intervalo sem leitura e o ponto avulso nos dois temas", async ({page}) => {
+  await page.clock.setFixedTime(new Date("2026-12-13T15:00:00-03:00"));
+  await page.route("**/api/central/v1/sessao", route => route.fulfill({json:{
+    ambientes:["homologacao"], papel:"convidado_metricas", hub_disponivel:false, metricas_farma:true,
+  }}));
+  await page.route("**/api/central/v1/metricas/vendas?*", route => {
+    const params=new URL(route.request().url()).searchParams;
+    const inicio=params.get("inicio"),fim=params.get("fim");
+    const venda={pedidos:1,produtos_centavos:9876543210000,frete_centavos:12,faturamento_centavos:9876543210012};
+    const totais=Object.fromEntries(Object.entries(venda).map(([k,v])=>[k,3*v]));
+    return route.fulfill({json:{inicio,fim,segmento:"FARMA",sintetico:true,fonte:"data_studio_producao",
+      revisao:"f3f4cbfd-eb3d-4c37-973c-b17190c3fe27",versao:61,totais,
+      dias:[inicio,"2026-12-02","2026-12-05"].map(data=>({data,...venda}))}});
+  });
+  await page.goto("/#metricas");
+  await expect(page.locator(".metricas-detail tbody tr")).toHaveCount(3);
+  await page.emulateMedia({media:"print"});
+  await page.addStyleTag({content:"@media print {html {width:186mm !important}}"});
+  await page.evaluate(()=>document.fonts.ready);
+  for (const [tema,width] of [["claro",1280],["grafite",390]]) {
+    await page.setViewportSize({width,height:844});
+    await page.evaluate(tema=>document.documentElement.dataset.tema=tema,tema);
+    // Dois grupos de colunas azuis. A linha liga 1 e 2, o ponto representa o dia 5.
+    await expect.poll(()=>page.locator("canvas.metricas-chart").evaluate(canvas=>{
+      const {width,height}=canvas;
+      const pixels=canvas.getContext("2d").getImageData(0,0,width,height).data;
+      const azul=new Set();
+      for(let i=0;i<pixels.length;i+=4)
+        if(pixels[i]===0 && pixels[i+1]===81 && pixels[i+2]===250 && pixels[i+3]>180)
+          azul.add(i/4%width);
+      const grupos=[];
+      for(const x of [...azul].sort((a,b)=>a-b)) {
+        if (!azul.has(x-1)) grupos.push(0);
+        grupos[grupos.length-1]++;
+      }
+      return grupos.map(n=>n>12 ? "linha" : "ponto");
+    })).toEqual(["linha","ponto"]);
+    const pdf=await page.pdf({preferCSSPageSize:true,printBackground:true});
+    const texto=execFileSync("pdftotext",["-layout","-","-"],{input:pdf,encoding:"utf8"});
+    expect(texto).not.toContain("Delivery fechado");
+    expect(texto).not.toContain("03/12/2026");
+    const diario=texto.split("Vendas por dia").at(-1);
+    for(const data of ["01","02","05"]) {
+      const linha=diario.split("\n").find(l=>l.includes(data+"/12/2026"));
+      expect(linha).toContain("R$ 98.765.432.100,00");
+      expect(linha).toContain("R$ 98.765.432.100,12");
+    }
+  }
+});

@@ -106,3 +106,42 @@ for (const marca of ["FARMA","PET"]) {
     }
   });
 }
+
+test("Investimento ausente impede índices antigos na tela e no PDF, sem apagar a receita", async ({page}) => {
+  await page.clock.setFixedTime(new Date("2026-12-13T15:00:00-03:00"));
+  await page.route("**/api/central/v1/sessao",route=>route.fulfill({json:{
+    ambientes:["homologacao"],papel:"convidado_metricas",hub_disponivel:false,metricas_farma:true,
+  }}));
+  let gasto=null;
+  await page.route("**/api/central/v1/metricas/**",route=>{
+    const p=new URL(route.request().url()).searchParams;
+    const grupo={
+      conta:"101",moeda:"BRL",fuso:"America/Belem",atribuicao:"7 dias",
+      investimento:gasto,conversas:null,pedidos:2,receita_centavos:31220,compradores:1,
+      primeiras_compras:1,novos_clientes_historicos:1,cpa_centavos:gasto===null?21693:0,
+      cac_centavos:gasto===null?43386:0,cac_historico_centavos:gasto===null?43386:0,
+      roas:"0.72",cobertura_parcial:true,conversas_parciais:true,
+    };
+    return route.fulfill({json:{
+      inicio:p.get("inicio"),fim:p.get("fim"),segmento:"FARMA",sintetico:true,fonte:"data_studio_producao",
+      revisao:"f3f4cbfd-eb3d-4c37-973c-b17190c3fe27",versao:15,anuncios_limitados:false,
+      totais:[{...grupo,anuncio:null,campanha:null}],anuncios:[{...grupo,anuncio:"11",campanha:"Exemplo"}],
+    }});
+  });
+  await page.goto("/#metricas/anuncios");
+  const cards=page.getByRole("region",{name:"Indicadores de anúncios"});
+  await expect(cards).toContainText("Investimento pendente");
+  await expect(cards.locator("article").filter({hasText:"Cálculo pendente"})).toHaveCount(4,{timeout:2000});
+  await expect(page.getByRole("row",{name:/Exemplo/})).toContainText("Cálculo pendente");
+  const imprimir=async()=>execFileSync("pdftotext",["-layout","-","-"],{
+    input:await page.pdf({preferCSSPageSize:true,printBackground:true}),encoding:"utf8",
+  });
+  const pendente=await imprimir();
+  expect(pendente).toContain("312,20");
+  expect(pendente).not.toMatch(/433,86|216,93|0,72×|R\$\s*0,00/);
+  gasto="0.00";
+  await page.reload();
+  await expect(cards).toContainText("Sem investimento");
+  await expect(cards.locator("article").filter({hasText:/R\$\s*0,00/})).toHaveCount(4);
+  expect(await imprimir()).not.toContain("0,72×");
+});
