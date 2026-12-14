@@ -297,3 +297,10 @@
     word-break: normal;
   }
 }
+
+@media print {
+  /* Faturamento e produtos podem ocupar mais de um quarto da largura A4. */
+  .metricas-kpis[aria-label="Indicadores de vendas"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
