@@ -106,17 +106,19 @@ function Tabela({ titulo, colunas, linhas = [], vazio, children, anuncios }: {
   titulo: string; colunas: readonly string[]; linhas?: readonly string[][]; vazio?: string;
   children?: React.ReactNode;
 }) {
+  const extensa = anuncios && linhas.some(row => row.slice(2).some(value => value.length > 13));
+  const estilo = extensa ? " metricas-ads metricas-ads-extensa" : anuncios ? " metricas-ads" : "";
   return (
     <section className="panel metricas-section metricas-detail">
       <h2>{titulo}</h2>
       {children}
       <div className="metricas-table-wrap" tabIndex={0} role="region" aria-label={titulo}>
-        <table className={"metricas-table metricas-report-table" + (anuncios ? " metricas-ads" : "")}>
+        <table className={"metricas-table metricas-report-table" + estilo}>
           <thead><tr>{colunas.map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead>
           <tbody>
             {linhas.map((row, index) => <tr key={index}>
-              <th scope="row">{row[0]}</th>
-              {row.slice(1).map((value, i) => <td key={i}
+              <th scope="row" data-campo={colunas[0]}>{row[0]}</th>
+              {row.slice(1).map((value, i) => <td key={i} data-campo={colunas[i + 1]}
                 className={anuncios && [1, 4, 6].includes(i) && /[0-9]/.test(value) ? "metricas-preco" : undefined}>{value}</td>)}
             </tr>)}
             {linhas.length === 0 && <tr><td colSpan={colunas.length} className="metricas-table-empty">

@@ -255,3 +255,22 @@
   .metricas-ads thead th { word-break: normal; overflow-wrap: normal; }
   .metricas-ads td.metricas-preco { white-space: nowrap; overflow-wrap: normal; }
 }
+
+@media print {
+  /* Valores maiores precisam de mais espaço do que oito colunas permitem. */
+  .metricas-ads-extensa, .metricas-ads-extensa tbody { display: block; }
+  .metricas-ads-extensa thead { display: none; }
+  .metricas-ads-extensa tbody tr {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    border-bottom: 1pt solid var(--line); break-inside: avoid;
+  }
+  .metricas-ads-extensa tbody tr > :is(th, td)[data-campo] {
+    display: block; width: auto; text-align: left; min-width: 0;
+    padding: 3px 6px; font-size: 9pt;
+  }
+  .metricas-ads-extensa tbody th { grid-column: span 2; }
+  .metricas-ads-extensa [data-campo]::before {
+    display: block; content: attr(data-campo); font-size: 8pt; font-weight: 600;
+    color: var(--muted);
+  }
+}
