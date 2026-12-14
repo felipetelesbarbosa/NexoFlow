@@ -275,3 +275,25 @@
     color: var(--muted);
   }
 }
+
+/* A versão instalada usa seis colunas para o resumo por anúncio. */
+@media print {
+  .metricas-kpis[aria-label="Indicadores de anúncios"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  [aria-label="Resultados por anúncio"] table:has(thead th:nth-child(6):last-child) {
+    width: 100%;
+    min-width: 0;
+    table-layout: auto;
+    font-size: 8pt;
+  }
+  [aria-label="Resultados por anúncio"] table:has(thead th:nth-child(6):last-child) :is(th, td) {
+    font-size: 8pt;
+    padding: 4px 2px;
+  }
+  [aria-label="Resultados por anúncio"] table:has(thead th:nth-child(6):last-child) tbody :is(th,td):is(:nth-child(3),:nth-child(6)) {
+    white-space: nowrap;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+}

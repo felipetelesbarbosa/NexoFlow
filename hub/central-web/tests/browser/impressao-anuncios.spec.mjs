@@ -74,3 +74,35 @@ for (const extenso of [false, true]) {
     }
   });
 }
+
+for (const marca of ["FARMA","PET"]) {
+  test("Impressão de seis colunas mantém os centavos de " + marca, async ({ page }) => {
+    test.setTimeout(90000);
+    await page.goto("/");
+    await page.emulateMedia({media:"print"});
+    await page.addStyleTag({content:"@media print {html {width:186mm !important}}"});
+    for (const [largura,linhas] of [...[320,390,430,740,844,932,1024,1280].map(w=>[w,1]),[390,48],[844,48]]) {
+      await page.setViewportSize({width:largura,height:844});
+      // Reproduz o contrato servido sem trocar a tabela de oito colunas da referência.
+      await page.evaluate(({marca,linhas})=>{
+        const corpo = "<tr><th>Campanha " + marca + "</th><td>Mensagem</td><td>R$ 123.456.789,12</td><td>93</td><td>2</td><td>R$ 987.654.321,00</td></tr>";
+        document.body.innerHTML = '<main class="metricas"><section aria-label="Resultados por anúncio"><table class="metricas-table metricas-report-table">' +
+          "<thead><tr><th>Anúncio</th><th>Canal</th><th>Investimento</th><th>Conversas</th><th>Pedidos</th><th>Receita</th></tr></thead>" +
+          "<tbody>" + corpo.repeat(linhas) + "</tbody></table></section></main>";
+      },{marca,linhas});
+      const resultado = await page.locator("table").evaluate(t => {
+        const moeda = Array.from(t.querySelectorAll("tbody td:nth-child(3),tbody td:nth-child(6)"));
+        return moeda.filter(c=>{
+          const r=document.createRange();
+          r.selectNodeContents(c);
+          return r.getClientRects().length === 1 && c.scrollWidth <= c.clientWidth+1 &&
+            getComputedStyle(c).whiteSpace==="nowrap" && t.scrollWidth<=t.parentElement.clientWidth+1;
+        }).length;
+      });
+      expect(resultado).toEqual(2*linhas);
+      const pdf=await page.pdf({preferCSSPageSize:true});
+      const texto=execFileSync("pdftotext",["-layout","-","-"],{input:pdf,encoding:"utf8"});
+      for (const valor of ["R$ 123.456.789,12","R$ 987.654.321,00"]) expect(texto.split(valor).length-1).toBe(linhas);
+    }
+  });
+}
