@@ -57,6 +57,25 @@ def _text(dt):
     return dt.isoformat(timespec="seconds")
 
 
+def _pagina_removida(payload, page, limit):
+    # Só evidencia mudança de paginação. Nunca vale como página lida.
+    if not isinstance(payload, dict) or payload.get("pedidos") != []:
+        return False
+    if any(
+        type(payload.get(key)) is not int
+        for key in ("pagina", "limite", "totalRegistros", "totalPaginas")
+    ):
+        return False
+    total, pages = payload["totalRegistros"], payload["totalPaginas"]
+    return (
+        payload["pagina"] == page
+        and payload["limite"] == limit
+        and total >= 0
+        and (pages == (total + limit - 1) // limit or (total == 0 and pages == 1))
+        and page > max(1, pages)
+    )
+
+
 class HistoryQueue:
     def __init__(self, db):
         self.db = db
@@ -219,7 +238,17 @@ class HistoryQueue:
             _,
         ) = row
         query = HistoryQuery("FARMA", a, b, limit)
-        rows, total, pages = page_envelope(payload, query, page)
+        if (
+            http == 200
+            and expected_pages is not None
+            and page <= expected_pages
+            and _pagina_removida(payload, page, limit)
+        ):
+            # A página antiga saiu do intervalo. Recomeçar pela primeira na
+            # nova geração, sob a mesma conferência transacional de deriva.
+            rows, total, pages = [], payload["totalRegistros"], payload["totalPaginas"]
+        else:
+            rows, total, pages = page_envelope(payload, query, page)
         if pages > 500:
             raise ProbePending("FILA_LIMITE_DE_PAGINAS")
         if expected_total is not None and (total, pages) != (

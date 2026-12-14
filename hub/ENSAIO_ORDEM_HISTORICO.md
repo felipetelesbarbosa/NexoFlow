@@ -18,3 +18,9 @@ O ensaio de sensibilidade usa a mesma fila inicial para as duas políticas de ca
 Cada execução fez 192 consultas, todas com resposta 500. A distribuição das tentativas é suficiente para reproduzir os dois pares de contagens. Para atribuir a causa no ambiente real, confronte também prazos, geração, páginas por janela, ordem de entrada, hora de corte e orçamento efetivo. Separe páginas consultadas, observadas e confirmadas pelo publicador.
 
 A seleção ignora gerações substituídas antes de consultar a origem. Um prazo alterado durante a leitura invalida a resposta mesmo quando a contagem de tentativas não muda. Uma geração antiga ainda marcada como pendente fica visível no saldo para conferência. Não há baixa retroativa. O teste de Retry-After reabre o banco com o prazo persistido e exige zero acessos externos. A variável opcional continua ausente por padrão.
+
+## Redução do número de páginas
+
+Se a página 2 estava pendente e a origem passou a informar apenas uma página, insistir na página 2 não comprova a primeira. A fila só abre outra geração ao receber HTTP 200 com lista vazia, página e limite exatos e totalizadores inteiros compatíveis com a redução. O executor verifica de novo a tentativa e o prazo na transação. Conserva pedidos e recibos anteriores, aguarda 30 minutos e volta à primeira página. A resposta fora do intervalo nunca dá baixa nem atesta cobertura financeira. Um 404 fora da primeira página continua pendente.
+
+O teste de redução usa SQLite reaberto, mistura respostas inválidas antes da redução e confere as duas gerações depois da releitura. Repita na cópia com as duas políticas, sem tocar na fila ativa. A mudança não requer migração nem altera a opção de reserva ou o contrato de publicação.
