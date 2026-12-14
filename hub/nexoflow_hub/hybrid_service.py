@@ -170,6 +170,24 @@ def read_chats_window(path, now, execution_id, *, ambiente="homologacao"):
         )
 
 
+def _incremental_hml(db, execution_id):
+    if not execution_id:
+        return None
+    rows = db.execute(
+        """SELECT r.id,r.resumo FROM recibos_n8n n JOIN recibos r ON r.id=n.recibo
+           WHERE n.execucao=? AND r.etapa='incremental' LIMIT 2""",
+        (execution_id,),
+    ).fetchall()
+    if not rows:
+        return None
+    ident, raw = rows[0]
+    result = json.loads(raw)
+    if (len(rows) != 1 or result.get("recibo") != ident or result.get("ambiente") != "homologacao"
+            or result.get("etapa") != "incremental" or result.get("publicado") is not False):
+        raise ValueError("Recibo de homologação divergente")
+    return result
+
+
 def create_app():
     require_scope()
     return _create_app("homologacao", STATE, REPORT)
@@ -254,6 +272,11 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
             from farmalider_client import FarmaliderError
             from weni_client import WeniError
 
+            if not production:
+                with closing(connect(path)) as db:
+                    previous = _incremental_hml(db, x_n8n_execution_id)
+                    if previous is not None:
+                        return previous
             farm = None
             status = None
             deadline = monotonic() + INCREMENTAL_BUDGET_SECONDS
@@ -291,6 +314,11 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
             except (requests.RequestException, StreamHTTPError, TimeoutError):
                 reason = "FONTE_INCREMENTAL_SEM_RESPOSTA"
 
+            if not production:
+                with closing(connect(path)) as db:
+                    previous = _incremental_hml(db, x_n8n_execution_id)
+                    if previous is not None:
+                        return previous
             metrics = farm.metrics_snapshot() if farm is not None else {}
             telemetry = {"farmalider_http": int(metrics.get("total_requests", 0))}
             if errors := int(metrics.get("server_errors", 0)):
