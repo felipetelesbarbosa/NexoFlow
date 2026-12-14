@@ -5,7 +5,7 @@ import { paginasMetricas, previas } from "./metricas-paginas";
 import type { PaginaMetricas } from "./metricas-paginas";
 import {
   Anuncios, PedidosAnuncios, PreviaMetricas, Produtos, conferirPublicacao, dataValida,
-  fixarPublicacao, lerAnuncios, lerProdutos, periodoValido, reiniciarLeitura,
+  fixarPublicacao, lerAnuncios, lerProdutos, periodoValido, procedencia, reiniciarLeitura,
 } from "./metricas-relatorios";
 import type { Periodo, Publicacao, Referencia, RelatorioAnuncios, RelatorioProdutos } from "./metricas-relatorios";
 import "./metricas.css";
@@ -285,7 +285,7 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
         <div>
           <p className="metricas-kicker"><span className="metricas-print-name">NexoFlow Métricas</span><span>FARMA</span></p>
           <h1>{paginasMetricas[pagina]}</h1>
-          <p>{previa ? previas[previa].escopo : "Homologação · Dados reais da VPS"}</p>
+          <p>{previa ? previas[previa].escopo : procedencia(atual?.dados)}</p>
         </div>
         {destino && <div className="metricas-export">
           <button className="metricas-secondary" disabled={!atual || carregando} onClick={() => window.print()}>
@@ -402,7 +402,7 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
 
         </>
       )}
-      {atual && <p className="metricas-foot">Fonte PostgreSQL da VPS · FARMA · Revisão {atual.dados.revisao}</p>}
+      {atual && <p className="metricas-foot">{procedencia(atual.dados)} · FarmaLíder · Revisão {atual.dados.revisao}</p>}
     </div>
   );
 }

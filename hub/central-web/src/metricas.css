@@ -246,3 +246,12 @@
   .metricas-detail h2 { break-after: avoid; }
   .metricas-table thead { display: table-header-group; }
 }
+
+@media print {
+  /* Somente o detalhamento de mídia tem oito colunas e três valores monetários. */
+  .metricas-table.metricas-ads { table-layout: auto; font-size: 8pt; }
+  .metricas-ads th, .metricas-ads td { padding: 4px 2px; }
+  .metricas-ads th:first-child { width: 18%; }
+  .metricas-ads thead th { word-break: normal; overflow-wrap: normal; }
+  .metricas-ads td.metricas-preco { white-space: nowrap; overflow-wrap: normal; }
+}

@@ -3,7 +3,11 @@ import { BarChart3, Search } from "lucide-react";
 import { previas } from "./metricas-paginas";
 
 export type Periodo = { inicio: string; fim: string };
-export type Publicacao = Periodo & { segmento: "FARMA"; fonte: "data_studio_producao"; revisao: string; versao: number };
+export type Publicacao = Periodo & { sintetico?: boolean; simulado?: boolean; segmento: "FARMA"; fonte: "data_studio_producao"; revisao: string; versao: number };
+export function procedencia(dados?: Publicacao) {
+  if (dados?.sintetico === true || dados?.simulado === true) return "Dados simulados";
+  return dados ? "Publicação v" + dados.versao : "Delivery";
+}
 export type Referencia = { current: Pick<Publicacao, "revisao" | "versao"> | null };
 export type Produto = { codigo: string | null; nome: string; unidades: string; receita_centavos: number };
 export type RelatorioProdutos = Publicacao & {
@@ -97,7 +101,8 @@ export function Cards({ dados, titulo }: { dados: readonly { titulo: string; val
   );
 }
 
-function Tabela({ titulo, colunas, linhas = [], vazio, children }: {
+function Tabela({ titulo, colunas, linhas = [], vazio, children, anuncios }: {
+  anuncios?: boolean;
   titulo: string; colunas: readonly string[]; linhas?: readonly string[][]; vazio?: string;
   children?: React.ReactNode;
 }) {
@@ -106,12 +111,13 @@ function Tabela({ titulo, colunas, linhas = [], vazio, children }: {
       <h2>{titulo}</h2>
       {children}
       <div className="metricas-table-wrap" tabIndex={0} role="region" aria-label={titulo}>
-        <table className="metricas-table metricas-report-table">
+        <table className={"metricas-table metricas-report-table" + (anuncios ? " metricas-ads" : "")}>
           <thead><tr>{colunas.map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead>
           <tbody>
             {linhas.map((row, index) => <tr key={index}>
               <th scope="row">{row[0]}</th>
-              {row.slice(1).map((value, i) => <td key={i}>{value}</td>)}
+              {row.slice(1).map((value, i) => <td key={i}
+                className={anuncios && [1, 4, 6].includes(i) && /[0-9]/.test(value) ? "metricas-preco" : undefined}>{value}</td>)}
             </tr>)}
             {linhas.length === 0 && <tr><td colSpan={colunas.length} className="metricas-table-empty">
               {vazio ?? "Aguardando validação da fonte"}
@@ -223,7 +229,7 @@ export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
     <Barras titulo="5 anúncios com maior investimento" itens={anuncios.filter((row) => row.investimento !== null)
       .slice(0, 5).map((row) => ({ nome: row.campanha ? row.campanha + " · " + row.anuncio : row.anuncio ?? "Anúncio", total: Number(row.investimento) }))}
       valor={(value) => dinheiro(value * 100, totais.moeda)} />
-    <Tabela titulo="Resultados por anúncio" colunas={["Campanha", "Identificação do anúncio", "Investimento", "Conversas", "Pedidos", "Receita", "Compradores distintos", "CAC do período"]}
+    <Tabela anuncios titulo="Resultados por anúncio" colunas={["Campanha", "Identificação do anúncio", "Investimento", "Conversas", "Pedidos", "Receita", "Compradores distintos", "CAC do período"]}
       linhas={anuncios.map((row) => [row.campanha ?? "Campanha não informada", row.anuncio ?? "Não informado", moeda(row),
         contagem(row.conversas, "Pendente"), contagem(row.pedidos, "Pendente"),
         row.receita_centavos === null ? "Pendente" : dinheiro(row.receita_centavos),
@@ -322,7 +328,7 @@ export function PedidosAnuncios({ periodo, referencia }: { periodo: Periodo; ref
           dataBr(row.emissao), vinculos[row.vinculo], dinheiro(row.receita_centavos)])}>
         {relatorio.limitado && <p className="metricas-unit">Até 100 resultados, começando pelas emissões mais recentes.</p>}
       </Tabela>
-      <p className="metricas-foot">Fonte PostgreSQL da VPS · FARMA · Revisão {relatorio.revisao}</p>
+      <p className="metricas-foot">{procedencia(relatorio)} · FarmaLíder · Revisão {relatorio.revisao}</p>
     </>}
   </>;
 }

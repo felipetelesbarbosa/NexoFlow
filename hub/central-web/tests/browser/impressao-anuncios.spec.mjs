@@ -1,0 +1,62 @@
+import { expect, test } from "@playwright/test";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+
+for (const extenso of [false, true]) {
+  test(`Anúncios em A4 preservam os centavos e a procedência ${extenso ? "em várias páginas" : "nas oito larguras"}`, async ({ page }) => {
+    test.setTimeout(120000);
+    const destino = process.env.NF_ADS_TEST_DIR;
+    if (destino) await mkdir(destino, { recursive: true });
+    const valor = {
+      conta: "101", moeda: extenso ? "KWD" : "BRL", fuso: "America/Noronha", atribuicao: "7 dias",
+      investimento: extenso ? "123456789.123" : "433.86", conversas: "93", pedidos: 2,
+      receita_centavos: extenso ? 98765432100 : 31220, compradores: 1, primeiras_compras: 0,
+      cpa_centavos: 21693, roas: "0.72", cac_centavos: extenso ? 12345678912 : 43386,
+      cobertura_parcial: true, conversas_parciais: false,
+    };
+    const anuncios = Array.from({length: extenso ? 48 : 1}, (_, i) => ({
+      ...valor, anuncio: String(100 + i).padEnd(25, "7"),
+      campanha: extenso ? "Campanha extensa " + "A".repeat(55) + " " + i : "Campanha de teste",
+    }));
+    await page.route("**/api/central/v1/sessao", route => route.fulfill({ json: {
+      ambientes: ["homologacao"], papel: "convidado_metricas", hub_disponivel: false, metricas_farma: true,
+    } }));
+    await page.route("**/api/central/v1/metricas/**", route => {
+      const p = new URL(route.request().url()).searchParams;
+      return route.fulfill({ json: {
+        inicio: p.get("inicio"), fim: p.get("fim"), segmento: "FARMA", sintetico: true,
+        fonte: "data_studio_producao", revisao: "f3f4cbfd-eb3d-4c37-973c-b17190c3fe27", versao: 15,
+        totais: [{ ...valor, anuncio: null, campanha: null }], anuncios, anuncios_limitados: false,
+      } });
+    });
+    await page.goto("/#metricas/anuncios");
+    const tabela = page.getByRole("region", { name: "Resultados por anúncio" }).locator("table");
+    await expect(tabela.locator("tbody tr")).toHaveCount(anuncios.length);
+    await page.emulateMedia({media:"print"});
+    // Área útil A4 após as duas margens de 12 mm.
+    await page.addStyleTag({content:"@media print {html {width:186mm !important}}"});
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of extenso ? [390] : [320,390,430,740,844,932,1024,1280]) {
+      await page.setViewportSize({width, height: 844});
+      const falhas = await tabela.evaluate(table => {
+        const problemas = [];
+        if (table.scrollWidth > table.parentElement.clientWidth + 1) problemas.push("largura");
+        for (const row of table.tBodies[0].rows) {
+          for (const indice of [2, 5, 7]) {
+            const cell = row.cells[indice], range = document.createRange();
+            range.selectNodeContents(cell);
+            if (range.getClientRects().length !== 1 || cell.scrollWidth > cell.clientWidth + 1)
+              problemas.push(cell.textContent);
+          }
+        }
+        return problemas;
+      });
+      expect(falhas).toEqual([]);
+      await expect(page.locator(".metricas-heading")).toContainText("Dados simulados");
+      await expect(page.locator(".metricas")).not.toContainText("Dados reais da VPS");
+      const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true,
+        path: destino ? join(destino, extenso ? "extenso.pdf" : `anuncios-${width}.pdf`) : undefined });
+      expect(pdf.length).toBeGreaterThan(5000);
+    }
+  });
+}
