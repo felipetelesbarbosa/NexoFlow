@@ -63,3 +63,9 @@ Data final civil é serializada com `23:59:59.999999`, enquanto data-hora explí
 Os GETs comerciais de evidência foram executados somente no diagnóstico privado Windows/FARMA, fora do worker. O Hub continua exclusivamente sintético, sem implantação na VPS. O Work deve homologar o SHA do release Windows 1.5.18 no ambiente isolado e só então preparar atualização dos serviços. Não ativar fontes comerciais.
 
 A regra aprovada de frete no histórico mantém a compra com divergência isolada: frete financeiro do cabeçalho e lançamentos técnicos divergentes apenas como aviso persistido/contabilizado. O Hub aplica o mesmo digest financeiro e não reabre fechamento por metadados de frete/avisos. Demais guardas financeiras e estados continuam preservados. Sem deploy ou escrita comercial.
+
+### Emissão e titular em conflito na mesma leitura
+
+Quando o mesmo pedido chega com outra emissão e outro cliente, o motivo persistido é `EMISSAO_CONFLITANTE+CLIENTE_OFICIAL_CONFLITANTE`. O recibo registra uma pendência e soma um caso a cada contador, `conflitos_emissao` e `conflitos_titular`. Não some os dois contadores para obter a fila. O titular e o valor originais ficam preservados. Uma emissão original fora da janela não compõe seu faturamento, mesmo na retomada. Uma leitura oficial coerente pode resolver a pendência sem duplicar o pedido.
+
+Manter o esquema 009. Não reclassificar automaticamente comprovantes antigos somente com conflito de titular. Se faltar prova íntegra, reler em nova tarefa desde a primeira página. Antes de reverter, comprovar em cópia que o leitor anterior respeita o motivo combinado e não reaproveita valores de outra janela.

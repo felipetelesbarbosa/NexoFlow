@@ -771,12 +771,13 @@ def test_recheck_inherited_ids_after_get_before_closing(store, segment):
 
 
 @pytest.mark.parametrize("segment", ["FARMA", "PET"])
+@pytest.mark.parametrize("owner", [10, 20])
 def test_resume_preserves_real_date_conflict_without_charging_another_window(
-    store, segment
+    store, segment, owner
 ):
 
     create(store, segment, dict(inicio="2026-11-07", fim="2026-11-07"))
-    run_history(store, store.claim(), source=CustomerSource(1, 10))
+    run_history(store, store.claim(), source=CustomerSource(1, owner))
     create(store, segment, dict(limite=1, quantidade_sintetica=2))
     active = store.claim()
     with pytest.raises(SystemExit):
@@ -789,5 +790,36 @@ def test_resume_preserves_real_date_conflict_without_charging_another_window(
     assert result["received"] == 2 and result["pendencias"] == 1
     assert result["pedidos_validos"] == 1
     assert result["faturamento_centavos"] == 8000
+    assert result["conflitos_emissao"] == 1
+    assert result["conflitos_titular"] == int(owner != 10)
+    assert result["saldo_segmento"]["faturamento_centavos"] == 16000
     after = store.checkpoints(active)
     assert before[1] == after[1] and after[2]["pagina"] == 2
+
+
+@pytest.mark.parametrize("segment", ["FARMA", "PET"])
+def test_two_conflicts_resolve_only_with_official_evidence(store, segment):
+    first = read_window(store, segment, "2026-11-07", CustomerSource(1, 20))
+    for _ in range(2):
+        task = create(store, segment, dict(limite=1, quantidade_sintetica=2))
+        run_history(store, store.claim())
+        final = store.get(segment, task["id"])
+        assert final["estado"] == "parcial"
+        result = final["resultado"]
+        assert result["conflitos_emissao"] == result["conflitos_titular"] == 1
+        assert result["pendencias"] == 1
+        assert result["faturamento_centavos"] == 8000
+        with store.connect() as db:
+            assert (
+                db.execute(
+                    "SELECT cliente_id FROM hub.historico_pedidos WHERE segmento=%s AND pedido_id='1'",
+                    (segment,),
+                ).fetchone()["cliente_id"]
+                == "20"
+            )
+    resolved = read_window(store, segment, "2026-11-07", CustomerSource(1, 20))
+    assert resolved["estado"] == "concluida"
+    balance = resolved["resultado"]["saldo_segmento"]
+    assert balance["pendencias"] == 0
+    assert balance["pedidos_validos"] == 2 and balance["faturamento_centavos"] == 16000
+    assert store.get(segment, first["id"]) == first

@@ -24,6 +24,10 @@ from order_history import (
 )
 from pedido_utils import business_order_datetime
 
+_EMISSAO = "EMISSAO_CONFLITANTE"
+_TITULAR = "CLIENTE_OFICIAL_CONFLITANTE"
+_AMBOS = f"{_EMISSAO}+{_TITULAR}"
+
 
 def validate_parameters(segment, parameters, *, reference=None):
     if set(parameters) != {
@@ -339,7 +343,10 @@ class PgHistory:
             if date and not query.contains(date):
                 # A leitura recebeu a chave, mas a emissão em conflito preserva
                 # o valor na janela original, mesmo após interromper a página.
-                if row["pendencia"] != "EMISSAO_CONFLITANTE":
+                if row["pendencia"] not in (
+                    _EMISSAO,
+                    _AMBOS,
+                ) or not business_order_datetime(date):
                     return None
                 if conflicts is not None:
                     conflicts.append(row["pedido_id"])
@@ -640,7 +647,7 @@ class PgHistory:
             else ""
         )
         if old and old["date"] and record["date"] and old["date"] != record["date"]:
-            reason = "EMISSAO_CONFLITANTE"
+            reason = _EMISSAO
         if (
             old
             and found
@@ -655,7 +662,7 @@ class PgHistory:
                 and old["reason"] == "CLIENTE_OFICIAL_AUSENTE"
             )
             if not missing:
-                reason = "CLIENTE_OFICIAL_CONFLITANTE"
+                reason = _AMBOS if reason == _EMISSAO else _TITULAR
         current = business_order_datetime(now)
         prior = business_order_datetime(old["date"]) if old else None
         if (
@@ -727,6 +734,8 @@ class PgHistory:
                    count(*) FILTER (WHERE p.registro->>'state'='valido') AS pedidos_validos,
                    count(DISTINCT p.cliente_id) FILTER (WHERE p.registro->>'state'='valido') AS clientes_oficiais,
                    count(f.pedido_id) AS pendencias,
+                   count(*) FILTER (WHERE f.motivo IN (%s,%s)) AS conflitos_emissao,
+                   count(*) FILTER (WHERE f.motivo IN (%s,%s)) AS conflitos_titular,
                    count(*) FILTER (WHERE p.registro->'warnings' @> '[{"reason":"FRETE_DIVERGENTE"}]'::jsonb) AS avisos_frete
                    FROM hub.historico_recebidos r
                    LEFT JOIN hub.historico_pendencias f USING (segmento,pedido_id)
@@ -734,7 +743,15 @@ class PgHistory:
                      ON p.segmento=r.segmento AND p.pedido_id=r.pedido_id AND r.pagina>0
                     AND r.pedido_id<>ALL(%s::text[])
                    WHERE r.segmento=%s AND r.janela=%s""",
-                (conflicts, self.segment, self.generation(query)),
+                (
+                    _EMISSAO,
+                    _AMBOS,
+                    _TITULAR,
+                    _AMBOS,
+                    conflicts,
+                    self.segment,
+                    self.generation(query),
+                ),
             ).fetchone()
             assert result is not None
             return result
