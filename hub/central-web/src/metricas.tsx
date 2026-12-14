@@ -26,10 +26,15 @@ type Vendas = Publicacao & {
 type Indicador = "faturamento_centavos" | "pedidos";
 
 const numeros = new Intl.NumberFormat("pt-BR");
-const reais = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const abreviado = new Intl.NumberFormat("pt-BR", { notation: "compact", maximumFractionDigits: 1 });
 const percentual = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 1 });
-const dinheiro = (centavos: number) => reais.format(centavos / 100);
+// Os totais validados são inteiros seguros. Dividi-los em ponto flutuante
+// antes da formatação pode alterar o último centavo.
+function dinheiro(centavos: number) {
+  const valor = BigInt(centavos);
+  const fracao = String(valor % 100n).padStart(2, "0");
+  return `R$\u00a0${numeros.format(valor / 100n)},${fracao}`;
+}
 const dataBr = (data: string) => data.split("-").reverse().join("/");
 const umDia = 86400000;
 const emissaoFutura = "Há pedidos com data de emissão futura em Belém. Confira a origem antes de consolidar as vendas.";
@@ -387,7 +392,8 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
             <section className="panel metricas-section metricas-detail" aria-labelledby="metricas-dias">
               <h2 id="metricas-dias">Vendas por dia</h2>
               <div className="metricas-table-wrap" tabIndex={0} role="region" aria-labelledby="metricas-dias">
-                <table className="metricas-table">
+                <table className={vendas.dias.some(dia => dia.faturamento_centavos >= 10_000_000_000_000)
+                  ? "metricas-table vendas-extensas" : "metricas-table"}>
                   <thead><tr><th scope="col">Data</th><th scope="col">Pedidos</th><th scope="col">Produtos</th>
                     <th scope="col">Frete</th><th scope="col">Faturamento</th></tr></thead>
                   <tbody>{vendas.dias.map((dia) => (

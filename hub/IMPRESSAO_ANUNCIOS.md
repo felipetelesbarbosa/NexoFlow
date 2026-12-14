@@ -21,3 +21,7 @@ Execute a suíte de impressão no Chromium com os utilitários Poppler. A regres
 Em Anúncios, o investimento ausente bloqueia CPA, ROAS e os dois CAC mesmo se uma resposta antiga trouxer índices numéricos. A receita comprovada permanece visível na tela e no PDF. O gasto zero explícito preserva os custos zero informados e não permite dividir a receita por zero. A API continua com o mesmo contrato.
 
 A referência Web tem nove entradas, incluindo prévias. Em cópia da aplicação integral, confronte os onze relatórios, os dois temas e as permissões por segmento. Um PDF das onze seções gerado com o leitor nativo PET não valida o seletor Web. Preserve a aplicação anterior com a API compatível para a reversão.
+
+## Precisão de Vendas no limite da API
+
+O teste no Chromium compara o detalhamento em tela com a extração de texto do A4 para o maior inteiro seguro em centavos. A divisão em ponto flutuante exibia R$ 90.071.992.547.409,90 em vez de R$ 90.071.992.547.409,91 e a tabela separava a fração na impressão. O leitor agora formata reais e centavos a partir do inteiro. A tabela diária usa colunas compactas no A4 a partir de doze algarismos na parte inteira em reais. Ao portar, confira também produtos terminados em ,87 e frete de R$ 0,04 na mesma linha do dia. O formato da API permanece intacto.

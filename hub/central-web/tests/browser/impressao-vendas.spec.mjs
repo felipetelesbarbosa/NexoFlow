@@ -114,3 +114,30 @@ test("A4 conserva a linha, o intervalo sem leitura e o ponto avulso nos dois tem
     }
   }
 });
+
+test("Vendas preserva o último centavo do maior inteiro seguro na tela e em A4", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-12-13T15:00:00-03:00"));
+  await page.route("**/api/central/v1/sessao", route => route.fulfill({ json: {
+    ambientes:["homologacao"], papel:"convidado_metricas", hub_disponivel:false, metricas_farma:true,
+  }}));
+  await page.route("**/api/central/v1/metricas/vendas?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const inicio = params.get("inicio"), fim = params.get("fim");
+    const totais = {pedidos: 3, produtos_centavos: 9007199254740987, frete_centavos: 4,
+      faturamento_centavos: Number.MAX_SAFE_INTEGER};
+    return route.fulfill({json: {
+      inicio, fim, segmento:"FARMA", sintetico:true, fonte:"data_studio_producao",
+      revisao:"f3f4cbfd-eb3d-4c37-973c-b17190c3fe27", versao:61, totais, dias:[{data:inicio,...totais}],
+    }});
+  });
+  await page.goto("/#metricas");
+  await expect(page.locator(".metricas-detail tbody tr")).toHaveCount(1);
+  await page.evaluate(() => document.fonts.ready);
+  const tabela = await page.locator(".metricas-detail").innerText();
+  const pdf = await page.pdf({preferCSSPageSize:true, printBackground:true});
+  const texto = execFileSync("pdftotext", ["-layout","-","-"], {input:pdf, encoding:"utf8"});
+  for (const valor of ["90.071.992.547.409,91","90.071.992.547.409,87"]) {
+    expect(tabela).toContain(valor);
+    expect(texto.split("Vendas por dia").at(-1)).toContain("R$ " + valor);
+  }
+});

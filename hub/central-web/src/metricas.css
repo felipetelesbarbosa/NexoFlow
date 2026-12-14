@@ -303,4 +303,11 @@
   .metricas-kpis[aria-label="Indicadores de vendas"] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .vendas-extensas :is(th, td) {
+    font-size: 7.5pt;
+    padding-inline: 2px;
+  }
+  .vendas-extensas td:nth-child(n+2) { white-space: nowrap; }
+  .vendas-extensas th:first-child { width: 12%; }
+  .vendas-extensas th:nth-child(n+3) { width: 25.33%; }
 }
