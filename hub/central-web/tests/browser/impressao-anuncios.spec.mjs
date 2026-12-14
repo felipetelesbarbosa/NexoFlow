@@ -1,10 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 
 for (const extenso of [false, true]) {
   test(`Anúncios em A4 preservam os centavos e a procedência ${extenso ? "em várias páginas" : "nas oito larguras"}`, async ({ page }) => {
     test.setTimeout(120000);
+    await page.clock.setFixedTime(new Date("2026-12-13T15:00:00-03:00"));
     const destino = process.env.NF_ADS_TEST_DIR;
     if (destino) await mkdir(destino, { recursive: true });
     const valor = {
@@ -57,6 +59,18 @@ for (const extenso of [false, true]) {
       const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true,
         path: destino ? join(destino, extenso ? "extenso.pdf" : `anuncios-${width}.pdf`) : undefined });
       expect(pdf.length).toBeGreaterThan(5000);
+      // Verificar os cartões no próprio PDF. Uma ocorrência na tabela não vale para o resumo.
+      const texto = execFileSync("pdftotext", ["-layout", "-", "-"], { input: pdf, encoding: "utf8" });
+      const cartoes = texto.split("Resultados por anúncio")[0].split("Apuração")[0];
+      const valores = extenso
+        ? ["KWD 123.456.789,123", "R$ 987.654.321,00", "R$ 123.456.789,12"]
+        : ["R$ 433,86", "R$ 312,20", "R$ 433,86"];
+      for (const valor of new Set(valores)) {
+        expect(cartoes.split(valor).length - 1, valor).toBe(valores.filter(v => v === valor).length);
+      }
+      const estouros = await page.locator(".metricas-kpis .metrica-card p").evaluateAll(valores =>
+        valores.filter(p => p.scrollWidth > p.clientWidth + 1).map(p => p.textContent));
+      expect(estouros).toEqual([]);
     }
   });
 }

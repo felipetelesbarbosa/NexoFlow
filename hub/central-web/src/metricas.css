@@ -239,6 +239,7 @@
   .metricas-report-table th:first-child { width: 27%; }
   .metricas > * { margin-bottom: 12px; }
   .metricas-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .metricas-kpis-anuncios { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .metricas-graphs { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
   .metricas-kpis, .metricas-graphs, .metricas-table tr { break-inside: avoid; }
   .metricas-chart { height: 160px; }

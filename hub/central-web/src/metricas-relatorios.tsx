@@ -87,9 +87,9 @@ export function dinheiro(centavos: number, moeda = "BRL") {
   return new Intl.NumberFormat("pt-BR", { style: "currency", currency: moeda }).format(centavos / 100);
 }
 
-export function Cards({ dados, titulo }: { dados: readonly { titulo: string; valor: string }[]; titulo: string }) {
+export function Cards({ dados, titulo, anuncios = false }: { anuncios?: boolean; dados: readonly { titulo: string; valor: string }[]; titulo: string }) {
   return (
-    <section className="metricas-kpis" aria-label={titulo}>
+    <section className={anuncios ? "metricas-kpis metricas-kpis-anuncios" : "metricas-kpis"} aria-label={titulo}>
       {dados.map(({ titulo: label, valor }, index) => (
         <article key={label} className={index === 0 ? "metrica-card metrica-primary" : "metrica-card"}>
           <span className="metrica-icon"><BarChart3 size={17} aria-hidden="true" /></span>
@@ -215,7 +215,7 @@ export function Anuncios({ relatorio }: { relatorio: RelatorioAnuncios }) {
         </option>)}
       </select>
     </label>}
-    <Cards titulo="Indicadores de anúncios" dados={dados} />
+    <Cards anuncios titulo="Indicadores de anúncios" dados={dados} />
     {!totais && <p className="metricas-empty" role="status">{relatorio.situacao_midia === "sem_veiculacao" ? "Sem veiculação registrada no período." : "Cobertura de mídia ainda incompleta."}</p>}
     {totais && <p className="metricas-unit">
       Apuração preliminar por data do clique no fuso da conta ({totais.fuso}). Cada comprador conta uma vez no
