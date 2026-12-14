@@ -31,6 +31,7 @@ from .hybrid_reconciliation import (
     reconcile_incremental,
     save_receipt,
 )
+from .hybrid_trace import IncrementalTrace, active_trace, incremental_stage
 from .real_read_probe import weni_client_from_worker
 from .real_read_transport import (
     ProbePending,
@@ -236,6 +237,17 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
         if value and not (value.isascii() and value.isdecimal() and len(value) <= 20):
             raise HTTPException(400, "EXECUCAO_N8N_INVALIDA")
 
+    def incremental_receipt_status(execution_id):
+        if not execution_id:
+            return None
+        try:
+            uri = path.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as db:
+                return _incremental_hml(db, execution_id) is not None
+        except (sqlite3.Error, ValueError, TypeError, AttributeError):
+            # Um erro de leitura não comprova ausência de recibo.
+            return None
+
     def run(phase, authorization, execution_id, job):
         authenticate(authorization)
         validate_execution_id(execution_id)
@@ -246,17 +258,32 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise HTTPException(409, "ETAPA_EM_ANDAMENTO") from None
+            trace = (
+                IncrementalTrace(execution_id, partial(incremental_receipt_status, execution_id))
+                if ambiente == "homologacao" and phase == "incremental"
+                else None
+            )
+            context = active_trace.set(trace)
             try:
                 now = datetime.now(BUSINESS_TIMEZONE)
                 result = job(now)
+                if trace is not None:
+                    trace.receipt = incremental_receipt_status(execution_id)
+                    trace.advance("exportacao_resumo")
                 # Cada fase é isolada da outra. Só a troca atômica do resumo
                 # compartilhado usa uma trava comum.
                 with (state_dir / "resumo.lock").open("a") as export_lock:
                     fcntl.flock(export_lock, fcntl.LOCK_EX)
                     export_summary(path, report_path)
+                if trace is not None:
+                    trace.emit()
                 return dict(result, execucao_n8n=execution_id or None)
-            except Exception:
+            except Exception as error:
+                if trace is not None:
+                    trace.emit(error)
                 raise HTTPException(503, "CONFERENCIA_NAO_CONFIRMADA") from None
+            finally:
+                active_trace.reset(context)
 
     def read_chats(authorization: str = Header(default=""), x_n8n_execution_id: str = Header(default="")):
         return run(
@@ -277,6 +304,7 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
                     previous = _incremental_hml(db, x_n8n_execution_id)
                     if previous is not None:
                         return previous
+            incremental_stage("consulta_origem")
             farm = None
             status = None
             deadline = monotonic() + INCREMENTAL_BUDGET_SECONDS
@@ -294,8 +322,10 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
                         deadline=deadline,
                     )
             except WeniError as exc:
+                error = exc
                 reason, status = "WENI_FLOWS_INDISPONIVEL", exc.status_code
             except ProbePending as exc:
+                error = exc
                 reason = str(exc) if str(exc) in {
                     "CADASTRO_OFICIAL_INDISPONIVEL",
                     "CADASTRO_OFICIAL_SEM_RESPOSTA",
@@ -309,12 +339,17 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
                     "LIMITE_AMOSTRA_EXCEDIDO",
                 } else "FONTE_INCREMENTAL_NAO_CONFIRMADA"
                 status = 429 if reason == "FARMALIDER_RETRY_AFTER" else exc.http
-            except FarmaliderError:
+            except FarmaliderError as exc:
+                error = exc
                 reason = "FARMALIDER_CONSULTA_INDISPONIVEL"
-            except (requests.RequestException, StreamHTTPError, TimeoutError):
+            except (requests.RequestException, StreamHTTPError, TimeoutError) as exc:
+                error = exc
                 reason = "FONTE_INCREMENTAL_SEM_RESPOSTA"
 
+            if trace := active_trace.get():
+                trace.emit(error)
             if not production:
+                incremental_stage("reconsulta_recibo")
                 with closing(connect(path)) as db:
                     previous = _incremental_hml(db, x_n8n_execution_id)
                     if previous is not None:
@@ -325,6 +360,7 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
                 telemetry["farmalider_5xx"] = errors
             # Uma falha de origem deixa o lote disponível para nova leitura.
             # Só os agregados operacionais entram no recibo.
+            incremental_stage("persistencia_recibo")
             with closing(connect(path)) as db, db:
                 return save_receipt(
                     db, "incremental", now,

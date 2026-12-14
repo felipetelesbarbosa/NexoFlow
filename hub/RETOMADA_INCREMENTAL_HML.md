@@ -7,3 +7,11 @@ Para o serviço antigo com SHA-256 de hybrid_service.py igual a 75d6c5d58bee6cda
 Execute os testes test_hybrid_receipt_hml.py e test_hybrid_reconciliation.py sem rede e com banco descartável. Prove consulta por ID, falha parcial sem baixa, repetição com UUID único e nova rodada com outro ID. Confirme a escrita do resumo no volume de homologação. Para reverter, volte à imagem reservada com a mesma fila e os recibos preservados. Não aplicar à Conciliação de produção ou ao Histórico.
 
 O teste de falha na exportação produz HTTP 503 depois do commit SQLite. Confere o único recibo via GET, reabre a aplicação no mesmo volume e repete o POST com o mesmo ID. O resumo deve reaparecer com o UUID original, sem outra consulta à fonte. Só o ID seguinte inicia nova leitura. Um 503 sem recibo confirmado exige diagnóstico separado. A resposta HTTP sozinha não comprova o commit nem a causa da ocorrência real.
+
+## Correlação técnica por execução
+
+O logger `uvicorn.error.nexoflow.hibrido.incremental` emite JSON apenas para o Incremental HML. Consulte pelo campo `execucao_n8n` e pelo evento `farma_incremental_hml`. O evento inclui etapa, duração monotônica em ms, classe de falha e presença do recibo na consulta SQLite. A ausência é `false`. Uma verificação indisponível ou execução sem ID resulta em `null`. A classe usa valores fixos e não inclui mensagem, cabeçalho, payload ou traceback. O contrato HTTP permanece igual.
+
+`consulta_origem`, `persistencia_recibo` e `exportacao_resumo` distinguem leitura, transação e geração do arquivo. A presença em uma falha usa consulta independente em modo somente leitura. Em 14/12, o volume HML ainda tinha zero recibos para #36963 e um parcial para #37107. A instrumentação não recupera a etapa exata da falha histórica. Consulte o recibo antes de decidir pelo reenvio após uma resposta perdida.
+
+O teste de persistência interrompe a inserção do vínculo n8n dentro da transação e exige que nem o recibo nem o vínculo sobrevivam. A reentrega após commit exige o mesmo UUID e resumo recuperado, sem abrir nova consulta. Não copie a árvore de manutenção sobre a imagem instalada. No ensaio da versão instalada, preserve o contrato e a lógica do módulo montado, aplique somente a adaptação específica e mantenha a rede desligada.

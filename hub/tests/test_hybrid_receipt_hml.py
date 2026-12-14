@@ -152,3 +152,59 @@ def test_503_depois_do_commit_reexporta_sem_repetir_fonte(api, monkeypatch, tmp_
         outra = nova.post(rota, headers={**HEADERS, "X-N8N-Execution-Id": "121"})
         assert outra.status_code == 200 and outra.json()["recibo"] != gravado["recibo"]
         assert consultas == ["120", "121"]
+
+
+def test_log_estruturado_distingue_origem_commit_e_exportacao(api, monkeypatch, caplog):
+    import json
+    import sqlite3
+
+    with caplog.at_level("INFO", logger="uvicorn.error.nexoflow.hibrido.incremental"):
+        with monkeypatch.context() as m:
+            def fonte(*args, **kwargs):
+                raise ReadTimeout("privado")
+
+            m.setattr(service, "reconcile_incremental", fonte)
+            resposta = api.post(BASE + "/incremental", headers=HEADERS)
+            assert resposta.status_code == 200
+        headers = HEADERS | {"X-N8N-Execution-Id": "121"}
+        with monkeypatch.context() as m:
+            def persistencia(*args, **kwargs):
+                raise sqlite3.OperationalError("privado")
+
+            m.setattr(service, "save_receipt", persistencia)
+            m.setattr(service, "reconcile_incremental", fonte)
+            assert api.post(BASE + "/incremental", headers=headers).status_code == 503
+            assert api.get(BASE + "/recibos/121", headers=headers).json() == []
+        with monkeypatch.context() as m:
+            def exportacao(*args, **kwargs):
+                raise OSError("privado")
+
+            m.setattr(service, "export_summary", exportacao)
+            assert api.post(BASE + "/incremental", headers=HEADERS).status_code == 503
+
+    eventos = [json.loads(r.getMessage()) for r in caplog.records]
+    assert "privado" not in caplog.text
+    falhas = {(e["execucao_n8n"], e["etapa"], e["classe_falha"], e["recibo_presente"])
+              for e in eventos if e["classe_falha"]}
+    assert ("120", "consulta_origem", "timeout", False) in falhas
+    assert ("121", "persistencia_recibo", "sqlite", False) in falhas
+    assert ("120", "exportacao_resumo", "io", True) in falhas
+    assert all(type(e["duracao_ms"]) is int and e["duracao_ms"] >= 0 for e in eventos)
+
+
+def test_sqlite_desfaz_recibo_sem_correlacao(api, tmp_path, caplog):
+    import sqlite3
+
+    path = tmp_path / "conciliacao.sqlite3"
+    with closing(service.connect(path)) as db, db:
+        db.execute("""CREATE TRIGGER falha_antes_commit
+                      BEFORE INSERT ON recibos_n8n
+                      BEGIN SELECT RAISE(ABORT, 'privado'); END""")
+    resposta = api.post(BASE + "/incremental", headers=HEADERS)
+    assert resposta.status_code == 503 and "privado" not in resposta.text
+    assert api.get(BASE + "/recibos/120", headers=HEADERS).json() == []
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT count(*) FROM recibos").fetchone() == (0,)
+    assert '"etapa": "persistencia_recibo"' in caplog.text
+    assert '"recibo_presente": false' in caplog.text
+    assert "privado" not in caplog.text
