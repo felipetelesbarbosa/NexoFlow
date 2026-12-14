@@ -62,7 +62,7 @@
   font-weight: 650;
 }
 .metricas-page-picker { display: none; }
-@media (max-width: 850px) {
+@media screen and (max-width: 850px) {
   .metricas-pages > a { display: none; }
   .metricas-page-picker {
     display: flex;
@@ -134,7 +134,7 @@
 .metricas-kpis, .metricas-graphs { display: grid; gap: 12px; min-width: 0; }
 .metricas-kpis { grid-template-columns: repeat(auto-fit, minmax(min(100%, 178px), 1fr)); }
 .metricas-graphs { grid-template-columns: minmax(0, 1fr); }
-@media (min-width: 1100px) {
+@media screen and (min-width: 1100px) {
   .metricas-graphs { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
 }
 .metrica-card {
@@ -231,7 +231,7 @@
   .metricas-breakdown > div { grid-template-columns: minmax(0, 1fr) minmax(0, auto); }
   .metricas-breakdown dd { overflow-wrap: anywhere; }
   .metricas-table { table-layout: fixed; font-size: 9pt; }
-  .metricas-table th, .metricas-table td { padding: 5px 4px; white-space: normal; overflow-wrap: anywhere; }
+  .metricas-table th, .metricas-table td { padding: 4px; white-space: normal; overflow-wrap: anywhere; }
   .metricas-table th:first-child { width: 18%; }
   .metricas-table th:nth-child(2) { width: 12%; }
   .metricas-table th:nth-child(n+3) { width: 23.333%; }
@@ -242,6 +242,8 @@
   .metricas-kpis-anuncios { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .metricas-graphs { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
   .metricas-kpis, .metricas-graphs, .metricas-table tr { break-inside: avoid; }
+  /* Evita que uma ou duas linhas da tabela acabem sozinhas na última folha. */
+  .metricas-table tbody tr:nth-last-child(-n+3):not(:last-child) { break-after: avoid-page; }
   .metricas-chart { height: 160px; }
   .metricas-table-wrap { overflow: visible; }
   .metricas-detail h2 { break-after: avoid; }
