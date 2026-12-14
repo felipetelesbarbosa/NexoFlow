@@ -3,6 +3,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -72,6 +73,78 @@ class QueueTests(unittest.TestCase):
         return process(
             self.q, reader, max_requests=n, clock=lambda: self.t, monotonic=lambda: 0
         )
+
+    def test_outro_executor_concluiu_durante_http(self):
+        for resposta in (200, 500):
+            with self.subTest(resposta=resposta):
+                self.add(limit=10)
+
+                def read(q, p, t, resposta=resposta):
+                    # Segundo acesso ao mesmo SQLite enquanto o primeiro espera a API.
+                    with closing(sqlite3.connect(self.path)) as db:
+                        outro = HistoryQueue(db)
+                        outro.accept(outro.due(self.t), payload(q, p, 1, [2]), NOW)
+                    return resposta, payload(q, p, 1, [1]) if resposta == 200 else None
+
+                s = self.run_tick(read, n=1)
+                self.assertEqual(s["respostas_superadas"], 1)
+                self.assertEqual(s["janelas"], {"observada": 1})
+                self.assertEqual(
+                    self.db.execute("SELECT pedido FROM fila_pedidos").fetchall(),
+                    [("2",)],
+                )
+                self.assertEqual(
+                    self.db.execute(
+                        "SELECT tentativas,http FROM fila_paginas"
+                    ).fetchall(),
+                    [(1, 200)],
+                )
+                self.db.close()
+                self.path.unlink()
+                self.db = sqlite3.connect(self.path)
+                self.q = HistoryQueue(self.db)
+
+    def test_geracao_anterior_nao_recebe_baixa(self):
+        self.add(limit=10)
+        row = self.q.due(self.t)
+        self.run_tick(lambda *args: (500, None))
+        self.q.accept(row, payload(HistoryQuery("FARMA", A, B, 10), 1, 1, [1]), NOW)
+        self.assertEqual(self.q.summary()["janelas"], {"subdividida": 1, "pendente": 1})
+        self.assertEqual(
+            self.db.execute("SELECT count(*) FROM fila_pedidos").fetchone()[0], 0
+        )
+
+    def test_recibo_e_pedido_da_pagina_anterior_sempre_conferidos(self):
+        self.add()
+
+        def ler(q, p, t):
+            return 200, payload(q, p, 2, [p])
+
+        self.run_tick(ler, n=1)
+        with self.db:
+            self.db.execute("UPDATE fila_pedidos SET registro='{}'")
+        s = self.run_tick(ler, n=1)
+        self.assertEqual(s["janelas"], {"revisao": 1, "pendente": 1})
+        self.assertFalse(s["cobertura_comercial_confirmada"])
+        self.t += 1801
+        self.assertEqual(self.run_tick(ler)["janelas"], {"revisao": 1, "observada": 1})
+
+    def test_resposta_curta_ou_sem_titular_nao_completa_janela(self):
+        self.add(limit=10)
+
+        def curta(q, p, t):
+            return 200, payload(q, p, 2, [1])
+
+        def sem_titular(q, p, t):
+            corpo = payload(q, p, 1, [1])
+            corpo["pedidos"][0]["capa"]["codCliente"] = None
+            return 200, corpo
+
+        for ler in (curta, sem_titular):
+            s = self.run_tick(ler, n=1)
+            self.assertEqual(s["janelas"], {"pendente": 1})
+            self.assertFalse(self.db.execute("SELECT 1 FROM fila_pedidos").fetchone())
+            self.t += 7200
 
     def test_fail_page_continues_later_page_and_persists_restart(self):
         self.add()
@@ -179,6 +252,51 @@ class QueueTests(unittest.TestCase):
         s = self.run_tick(read)
         self.assertEqual(s["janelas"], {"observada": 1, "pendente": 1})
         self.assertEqual(s["pendencias"], {"TIMEOUT": 1})
+
+    def test_agenda_faz_duas_leituras_sem_confundir_recibo_com_publicacao(self):
+        from nexoflow_hub import transfer_service as svc
+
+        raiz = Path(self.temp.name)
+        progress, pending = raiz / "dia", raiz / "pendente"
+        query = svc.scheduled_window(NOW.date(), progress, pending)
+        err = ProbePending("FALHA_NA_LEITURA_OU_CONCILIACAO")
+        err.etapa, err.http = "farmalider_historico", 500
+
+        def responder(_farm, q, p, _timeout):
+            return 404, empty_history_envelope(404, HISTORY_EMPTY_MESSAGE, p, q.limit)
+
+        with (
+            patch.object(svc, "STATE", raiz),
+            patch("nexoflow_hub.history_queue.farmalider_client_from_worker"),
+            patch("nexoflow_hub.history_queue._read_page", side_effect=responder),
+            patch.object(svc, "run", side_effect=err),
+            patch.dict("os.environ", {"HUB_FARMA_HISTORY_QUEUE_ENABLED": "true"}),
+        ):
+            rodadas = [
+                svc.run_scheduled(query, progress, pending, ex, NOW)
+                for ex in ("101", "102")
+            ]
+        self.assertFalse(progress.exists())
+        with closing(sqlite3.connect(raiz / "historico-fila.sqlite3")) as db:
+            for ex, resultado in zip(("101", "102"), rodadas, strict=True):
+                fila = resultado["fila_historico"]
+                self.assertFalse(fila["cobertura_comercial_confirmada"])
+                self.assertFalse(resultado["recorte_confirmado"])
+                self.assertEqual(resultado["estado"], "parcial")
+                self.assertNotEqual(resultado["recibo"], fila["recibo"])
+                self.assertEqual(
+                    db.execute(
+                        "SELECT execucao_n8n FROM fila_rodadas WHERE recibo=? AND fim IS NOT NULL",
+                        (fila["recibo"],),
+                    ).fetchone(),
+                    (ex,),
+                )
+            self.assertEqual(
+                db.execute(
+                    "SELECT count(*) FROM fila_paginas WHERE estado='observada'"
+                ).fetchone()[0],
+                16,
+            )
 
     def test_partial_receipt_keeps_original_conciliation_pending(self):
         from nexoflow_hub import transfer_service as svc
