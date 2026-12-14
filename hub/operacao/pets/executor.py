@@ -226,6 +226,9 @@ def prova_anterior(db, dia, controle, progresso, versoes):
     )
 
 
+LIMITE_EXTRAS = 2
+
+
 def corte_pedidos(db, hoje, noturno, recebidos=()):
     obrigatorios = [hoje - timedelta(days=1), hoje] if noturno else [hoje]
     # A prioridade de uma janela fora das duas vagas também pode mudar o corte.
@@ -252,7 +255,7 @@ def corte_pedidos(db, hoje, noturno, recebidos=()):
         return (2,)
 
     extras = [d for d in fila if d not in obrigatorios]
-    dias = obrigatorios + sorted(extras, key=prioridade)[:2]
+    dias = obrigatorios + sorted(extras, key=prioridade)[:LIMITE_EXTRAS]
     dias.sort(key=lambda d: not (d in fila and fila[d][1].get("espera")))
     progressos = dict(
         db.execute("SELECT dia,progresso FROM janelas WHERE dia=ANY(%s)", (dias,))
@@ -532,7 +535,7 @@ def executar_pedidos(db, rotina, execucao):
     # do recibo, do prazo da fonte, das gerações e das prioridades consumidas.
     sleep(resultado.total_seconds())
     with trava_pedidos(db, HTTPException(409, "Rotina em execução")):
-        return coletar_pedidos(db, rotina, execucao)
+        return coletar_pedidos(db, rotina, execucao, espera=resultado)
 
 
 def iniciar_controle(instante, rotina, execucao):
@@ -620,7 +623,8 @@ def verificar_posicoes_gravadas(db, fechamentos, controles):
             raise HTTPException(409, "Conteúdo comercial PET divergente na confirmação")
 
 
-def coletar_pedidos(db, rotina, execucao, *, permitir_espera=False):
+def coletar_pedidos(db, rotina, execucao, *, permitir_espera=False, espera=timedelta()):
+    espera_us = espera // timedelta(microseconds=1)
     agora = datetime.now(ZONE)
     hoje = agora.date()
     noturno = rotina == "noturno"
@@ -826,6 +830,13 @@ def coletar_pedidos(db, rotina, execucao, *, permitir_espera=False):
             execucao,
             {
                 "dias": resumos,
+                "selecao": {
+                    "instante_belem": agora.isoformat(),
+                    "limite_extras": LIMITE_EXTRAS,
+                    "janelas_selecionadas": len(dias),
+                    "janelas_lidas": len(resumos),
+                    "espera_planejada_us": espera_us,
+                },
                 "corte": agora.isoformat(),
                 "estado": "concluida" if completo else "parcial",
                 "encaminhadas_ao_incremental": encaminhadas,

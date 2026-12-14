@@ -1270,6 +1270,11 @@ def test_espera_curta_libera_trava_e_rele(pet, legado, clock, monkeypatch, delta
     monkeypatch.setattr(executor, "sleep", pausa)
     pet.session.get.side_effect = lambda url, **kw: response(kw["params"], status=500)
     r = pet.run("tempo")
+    assert r["selecao"]["limite_extras"] == 2
+    assert r["selecao"]["instante_belem"] == r["corte"]
+    assert r["selecao"]["espera_planejada_us"] == (
+        round(delta * 1_000_000) if delta <= 1 else 0
+    )
     if delta <= 1:
         assert esperas == [delta] and r["recebidas_do_noturno"] == [
             "legado-12",
