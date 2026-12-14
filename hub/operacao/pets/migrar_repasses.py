@@ -121,7 +121,8 @@ def eventos_do_recibo(rotina, execucao, recibo, agora):
         "Formatos de recibo conflitantes",
     )
     lista = fonte.get(envio if noturno else retorno)
-    exigir(isinstance(lista, list), "Recibo sem identificação dos repasses")
+    if not isinstance(lista, list):
+        raise ValueError("Recibo sem identificação dos repasses")
     marcadas = {}
     ids = set()
     for ordem, item in enumerate(lista):
@@ -339,7 +340,9 @@ def traduzir(dia, progresso, atualizado, entrada, eventos, recebimentos):
     exigir(
         isinstance(fila, dict) and (not embutida or fila), "Controle legado inválido"
     )
-    controle = dict(atualizado_legado=atualizado, fila_embutida=embutida)
+    controle: dict[str, object] = dict(
+        atualizado_legado=atualizado, fila_embutida=embutida
+    )
     if "origem" in fila:
         exigir(fila["origem"] is None or texto(fila["origem"]), "Origem inválida")
         controle["origem_legada"] = fila["origem"]
@@ -372,6 +375,8 @@ def traduzir(dia, progresso, atualizado, entrada, eventos, recebimentos):
         return dict(controle, sem_identidade=True), None
 
     base = fila if embutida else entrada
+    if not isinstance(base, dict):
+        raise ValueError("Controle legado ausente")
     exigir(
         texto(base.get("id"))
         and type(base.get("tentativas")) is int
@@ -442,6 +447,8 @@ def traduzir(dia, progresso, atualizado, entrada, eventos, recebimentos):
         controle["origem_noturno"] = consumido
     ordem = None
     if pendente:
+        if not isinstance(entrada, dict):
+            raise ValueError("Repasse sem mapa")
         origem = pendente["execucao"]
         exigir(
             all(controle[k] == entrada[k] for k in ("id", "geracao", "tentativas"))
@@ -566,29 +573,122 @@ def controles_legados(db, mapa):
     return abertas, previstos, fontes, contagens
 
 
+def destino(db):
+    banco, esquema = db.execute(
+        "SELECT pg_catalog.current_database(),pg_catalog.current_schema()"
+    ).fetchone()
+    exigir(
+        (banco == "nexoflow_datastudio_homologacao" and esquema == "pet_coleta")
+        or (
+            banco == "nexoflow_hub_hml" and esquema and esquema.startswith("pet_test_")
+        ),
+        "Destino de homologação não confirmado",
+    )
+    db.execute(
+        sql.SQL("SET LOCAL search_path TO pg_catalog,{},pg_temp").format(
+            sql.Identifier(esquema)
+        )
+    )
+    # A prova precisa vir de tabelas persistentes do mesmo esquema. Uma cópia
+    # temporária na sessão ou linhas invisíveis invalidariam a assinatura.
+    for nome in ("janelas", "recibos", "pedidos"):
+        exigir(
+            db.execute(
+                """SELECT EXISTS(SELECT FROM pg_class c
+            JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname=%s AND c.relname=%s AND c.oid=to_regclass(%s)
+              AND c.relkind='r' AND c.relpersistence='p'
+              AND NOT row_security_active(c.oid)
+              AND NOT EXISTS(SELECT FROM pg_class t WHERE t.relnamespace=pg_my_temp_schema()
+                             AND t.relname=c.relname))""",
+                (esquema, nome, nome),
+            ).fetchone()[0],
+            "Tabela ausente, temporária ou com leitura parcial",
+        )
+    return banco, esquema
+
+
+def estado_coluna(db):
+    coluna = db.execute("""SELECT atttypid='jsonb'::regtype AND NOT attnotnull
+          AND attgenerated='' AND NOT atthasdef FROM pg_attribute
+          WHERE attrelid='janelas'::regclass AND attname='controle_pet'
+          AND NOT attisdropped""").fetchone()
+    return "ausente" if not coluna else ("compativel" if coluna[0] else "incompativel")
+
+
+def diagnosticar(db):
+    """Prévia em leitura antes do mapa e da criação de controle_pet na cópia."""
+    with db.transaction():
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        destino(db)
+        estado = estado_coluna(db)
+        faltam = []
+        for tabela, permissoes in (
+            ("janelas", ("SELECT", "INSERT", "UPDATE")),
+            ("pedidos", ("SELECT", "INSERT", "UPDATE")),
+            ("recibos", ("SELECT", "INSERT")),
+        ):
+            for permissao in permissoes:
+                if not db.execute(
+                    "SELECT has_table_privilege(%s::regclass,%s::text)",
+                    (tabela, permissao),
+                ).fetchone()[0]:
+                    faltam.append(tabela + "." + permissao)
+        resultado: dict[str, object] = dict(
+            controle_pet=estado,
+            permissoes_executor=not faltam,
+            permissoes_ausentes=faltam,
+            pronto_para_conferir=False,
+        )
+        if any(f.endswith(".SELECT") for f in faltam):
+            return resultado
+        abertas = dict(
+            db.execute(
+                "SELECT dia::text,progresso FROM janelas WHERE NOT fechado"
+            ).fetchall()
+        )
+        _, historico = ler_recibos(db, set(abertas))
+        comprovadas = pendentes = sem_id = 0
+        for dia, valor in abertas.items():
+            progresso = valor or {}
+            fila = progresso.get("_nf_fila", {})
+            oid = fila.get("id")
+            provas = [progresso, fila]
+            if not texto(oid):
+                sem_id += 1
+                # Uma janela com trabalho pendente não pode perder a identidade.
+                if progresso.get("fila") or fila:
+                    pendentes += 1
+                continue
+            provas.extend(
+                e["dados"] for e in historico[dia] if e["dados"].get("id") == oid
+            )
+            geracoes = [p["geracao"] for p in provas if "geracao" in p]
+            if geracoes and all(texto(g) and g == geracoes[0] for g in geracoes):
+                comprovadas += 1
+            else:
+                pendentes += 1
+        resultado.update(
+            janelas_abertas=len(abertas),
+            com_geracao_comprovada=comprovadas,
+            geracao_pendente=pendentes,
+            sem_identidade=sem_id,
+            pronto_para_conferir=bool(abertas)
+            and not pendentes
+            and estado == "compativel",
+        )
+        return resultado
+
+
 def migrar(db, mapa, *, aplicar=None, reverter=None):
     exigir(aplicar is None or reverter is None, "Operações incompatíveis")
     gravar = aplicar is not None or reverter is not None
     with db.transaction():
         if not gravar:
             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        banco, esquema = db.execute(
-            "SELECT current_database(),current_schema()"
-        ).fetchone()
+        banco, esquema = destino(db)
         exigir(
-            (banco == "nexoflow_datastudio_homologacao" and esquema == "pet_coleta")
-            or (banco == "nexoflow_hub_hml" and esquema.startswith("pet_test_")),
-            "Destino de homologação não confirmado",
-        )
-        db.execute(
-            sql.SQL("SET LOCAL search_path TO {},pg_catalog").format(
-                sql.Identifier(esquema)
-            )
-        )
-        exigir(
-            db.execute("""SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('janelas')
-               AND attname='controle_pet' AND atttypid='jsonb'::regtype
-               AND NOT attisdropped AND NOT attnotnull)""").fetchone()[0],
+            estado_coluna(db) == "compativel",
             "Coluna de controle ausente ou incompatível",
         )
         if gravar:
@@ -641,19 +741,31 @@ def migrar(db, mapa, *, aplicar=None, reverter=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dsn-arquivo", type=Path, required=True)
-    parser.add_argument("--mapa", type=Path, required=True)
+    parser.add_argument("--mapa", type=Path)
     modo = parser.add_mutually_exclusive_group(required=True)
+    modo.add_argument("--diagnosticar", action="store_true")
     modo.add_argument("--conferir", action="store_true")
     modo.add_argument("--aplicar", metavar="SHA256")
     modo.add_argument("--reverter", metavar="SHA256")
     args = parser.parse_args(argv)
+    if args.diagnosticar == (args.mapa is not None):
+        parser.error("Use --diagnosticar sem mapa ou forneça --mapa para a migração.")
     try:
-        mapa = json.loads(
-            args.mapa.read_text(encoding="utf-8"), object_pairs_hook=sem_duplicatas
-        )
         with psycopg.connect(
             args.dsn_arquivo.read_text().strip(), autocommit=True
         ) as db:
+            if args.diagnosticar:
+                resultado = diagnosticar(db)
+                print(json.dumps(resultado))
+                return (
+                    0
+                    if resultado["pronto_para_conferir"]
+                    and resultado["permissoes_executor"]
+                    else 2
+                )
+            mapa = json.loads(
+                args.mapa.read_text(encoding="utf-8"), object_pairs_hook=sem_duplicatas
+            )
             resultado = migrar(db, mapa, aplicar=args.aplicar, reverter=args.reverter)
         print(json.dumps(resultado))
         return 0

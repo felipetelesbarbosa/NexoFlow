@@ -1166,3 +1166,59 @@ def test_heranca_em_blocos_respeita_orcamento_e_mantem_a_fila(pet, clock):
     assert completo["estado"] == "concluida"
     assert completo["dias"][dia]["lidos"] == total
     assert db.execute("SELECT count(*) FROM pedidos").fetchone() == (total,)
+
+
+def test_diagnostico_na_fila_instalada_sem_alterar_as_tabelas(pet, legado):
+    from operacao.pets.migrar_repasses import diagnosticar
+
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=True)
+    db.execute("ALTER TABLE janelas DROP COLUMN controle_pet")
+    antes = estado(db)
+    resultado = diagnosticar(db)
+    assert resultado["janelas_abertas"] == 8
+    assert resultado["com_geracao_comprovada"] == 7
+    assert resultado["sem_identidade"] == 1
+    assert resultado["geracao_pendente"] == 0
+    assert resultado["controle_pet"] == "ausente"
+    assert resultado["permissoes_executor"]
+    assert not resultado["pronto_para_conferir"]
+    assert estado(db) == antes
+    assert "legado-" not in json.dumps(resultado)
+    db.execute("ALTER TABLE janelas ADD COLUMN controle_pet jsonb")
+    assert diagnosticar(db)["pronto_para_conferir"]
+    db.execute("UPDATE janelas SET progresso=progresso-'geracao' WHERE NOT fechado")
+    sem_provas = diagnosticar(db)
+    assert sem_provas["geracao_pendente"] == 7
+    assert not sem_provas["pronto_para_conferir"]
+
+
+def test_migracao_rejeita_tabela_temporaria_no_lugar_do_estado_real(pet, legado):
+    db = pet.observer
+    antes = estado(db)
+    db.execute("CREATE TEMP TABLE janelas AS TABLE janelas")
+    with pytest.raises(ValueError):
+        migrar(db, legado)
+    db.execute("DROP TABLE pg_temp.janelas")
+    assert antes == estado(db)
+
+
+def test_cli_diagnostica_sem_mapa_e_bloqueia_estrutura_incompativel(
+    pet, legado, tmp_path, capsys
+):
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=True)
+    dsn = tmp_path / "dsn"
+    dsn.write_text("temporario")
+    args = ["--diagnosticar", "--dsn-arquivo", str(dsn)]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["pronto_para_conferir"]
+    db.execute("ALTER TABLE janelas ALTER COLUMN controle_pet SET DEFAULT '{}'::jsonb")
+    assert main(args) == 2
+    resposta = json.loads(capsys.readouterr().out)
+    assert resposta["controle_pet"] == "incompativel"
+    assert not resposta["pronto_para_conferir"]
+    with pytest.raises(ValueError):
+        migrar(db, legado)
+    with pytest.raises(SystemExit):
+        main([*args, "--mapa", "invalido"])

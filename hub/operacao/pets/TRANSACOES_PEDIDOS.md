@@ -157,3 +157,15 @@ O script antigo pode ser chamado diretamente sem conhecer as novas regras. O rep
 A prova `pedido-integral-v2` inclui o hash canônico de cada registro normalizado, com o estado, frete, itens e receita. Uma prova antiga ou divergente exige reconferência das posições dentro do orçamento da janela. A espera após 429 continua valendo. Ao fechar uma leitura não vazia, o executor relê os pedidos gravados em ordem, com trava compartilhada até o commit, e compara a prova calculada em memória. Se um gatilho alterar o valor ou a elegibilidade, a transação da confirmação é revertida com código 409. Não há consulta HTTP durante essa trava.
 
 Em cópia privada, medir memória, duração e espera por travas em janela grande. O executor lê o JSON normalizado das datas escolhidas e executa mais uma consulta por data confirmada com pedidos. A assinatura não detecta por si só uma alteração silenciosa na API. Manter a reconferência histórica. Confirmar a geração por fonte independente antes de migrar e preservar os controles, filas e recibos ao retornar.
+
+### Diagnóstico de leitura antes do mapa
+
+Na cópia isolada do esquema PET, use o mesmo papel do executor da cópia. Este comando só consulta o PostgreSQL de homologação e funciona antes de adicionar a coluna de controle.
+
+```sh
+python3 -B hub/operacao/pets/migrar_repasses.py --dsn-arquivo "$DSN_ARQUIVO" --diagnosticar
+```
+
+A saída informa o estado de `controle_pet`, permissões de tabela ausentes, número de janelas abertas e quantas têm geração sustentada pelo progresso, fila ou recibos da mesma identidade. Uma janela sem identidade e com trabalho pendente entra também na contagem de geração pendente. A prévia considera o formato com fila embutida. Uma geração declarada só no futuro mapa não supre uma lacuna. O resultado 0 permite avançar à conferência do mapa. O resultado 2 indica pré-condição pendente. O resultado 1 indica falha de leitura ou contrato. Em qualquer pendência, conserve A e a fila. Registre apenas agregados.
+
+Confirme os privilégios na cópia sem ampliar acessos. A checagem das permissões de tabela é conservadora. As permissões de bloqueio do operador da migração e os privilégios efetivos nos leitores de Anúncios precisam de prova própria. A prévia não autoriza aplicar, não gera SHA de aplicação e não substitui o ensaio com concorrência, reversão e recebimentos. O aplicador segue restrito à homologação e recusa estado temporário, filtrado por política de linhas ou coluna de controle com valor padrão. Se a versão anterior não puder consumir o progresso gravado por B, suspenda o escritor afetado. Preserve as admissões e o consumo de prioridade. Nunca recrie a geração pela data ou pela contagem de tentativas.
