@@ -151,3 +151,9 @@ A base do PR 50 reutilizou página da geração invalidada e fez chamadas durant
 3. Exigir sessão ociosa durante HTTP, liberação da trava no encerramento e ausência de escrita sobre pedido alterado durante a consulta. Os testes em `hub/tests/test_pets_historico.py` verificam essas propriedades para a candidata. O serviço contínuo montado, o cadastro e o par anterior precisam repetir o ensaio isoladamente.
 
 O script antigo pode ser chamado diretamente sem conhecer as novas regras. O repositório não contém o acionador contínuo instalado. Manter esse acionador suspenso até haver evidência do teste do par de retorno.
+
+### Conferência financeira na retomada
+
+A prova `pedido-integral-v2` inclui o hash canônico de cada registro normalizado, com o estado, frete, itens e receita. Uma prova antiga ou divergente exige reconferência das posições dentro do orçamento da janela. A espera após 429 continua valendo. Ao fechar uma leitura não vazia, o executor relê os pedidos gravados em ordem, com trava compartilhada até o commit, e compara a prova calculada em memória. Se um gatilho alterar o valor ou a elegibilidade, a transação da confirmação é revertida com código 409. Não há consulta HTTP durante essa trava.
+
+Em cópia privada, medir memória, duração e espera por travas em janela grande. O executor lê o JSON normalizado das datas escolhidas e executa mais uma consulta por data confirmada com pedidos. A assinatura não detecta por si só uma alteração silenciosa na API. Manter a reconferência histórica. Confirmar a geração por fonte independente antes de migrar e preservar os controles, filas e recibos ao retornar.

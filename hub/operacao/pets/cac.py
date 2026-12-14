@@ -125,8 +125,11 @@ corte AS (
     WHERE (SELECT count(*) FROM corte) = 1
       AND revisao = %(revisao)s AND geracao = %(geracao)s
 ), veiculacao AS (
-    SELECT DISTINCT m.anuncio, m.campanha, m.conjunto, m.investimento_centavos
+    -- Só a identidade oficial permite tratar duas linhas iguais como reentrega.
+    SELECT CASE WHEN m.anuncio ~ {id_meta} THEN m.anuncio END AS anuncio,
+           m.campanha, m.conjunto, m.investimento_centavos, count(*) AS ocorrencias
     FROM midia m JOIN atual USING (segmento, revisao, geracao, inicio, fim)
+    GROUP BY 1, 2, 3, 4
 ), catalogo AS (
     SELECT m.*,
            (m.anuncio ~ {id_meta}
@@ -185,12 +188,14 @@ corte AS (
     ) IS TRUE AS integral
     FROM atual r CROSS JOIN relacoes
 ), verba AS (
-    -- Preserve gastos sem identificação e descarte o custo ambíguo de
-    -- anúncios com mais de uma versão na mesma mídia.
-    SELECT sum(investimento_centavos) FILTER (
-        WHERE investimento_centavos >= 0
-          AND (identificavel OR (anuncio ~ {id_meta}) IS NOT TRUE)
-    ) AS custo
+    SELECT sum(investimento_centavos) FILTER (WHERE identificavel
+               AND investimento_centavos >= 0) AS subtotal_identificado_centavos,
+           bool_or(NOT identificavel OR (investimento_centavos >= 0) IS NOT TRUE)
+               IS TRUE AS investimento_ambiguo,
+           CASE WHEN NOT bool_or((anuncio IS NULL AND ocorrencias > 1)
+                     OR (anuncio IS NOT NULL AND NOT identificavel)
+                     OR (investimento_centavos >= 0) IS NOT TRUE)
+                THEN sum(investimento_centavos) END AS custo
     FROM catalogo WHERE %(codigo)s::text IS NULL OR codigo = %(codigo)s
 ), vendas AS (
     SELECT * FROM validos WHERE %(codigo)s::text IS NULL OR codigo = %(codigo)s
@@ -202,13 +207,13 @@ corte AS (
 )
 SELECT revisao, geracao, dimensoes_pendentes,
        integral AND pessoas IS NOT NULL AND custo IS NOT NULL AS completa,
-       custo AS investimento_centavos,
+       custo AS investimento_centavos, subtotal_identificado_centavos, investimento_ambiguo,
        CASE WHEN n > 0 OR integral THEN n END AS pedidos,
        CASE WHEN n > 0 OR integral THEN pessoas END AS compradores,
        CASE WHEN n > 0 OR integral THEN coalesce(receita, 0) END AS receita_centavos,
-       round(custo / (100.0 * nullif(pessoas, 0)), 2) AS cac,
-       round(custo / (100.0 * nullif(n, 0)), 2) AS cpa,
-       CASE WHEN n > 0 OR integral THEN round(coalesce(receita, 0)::numeric / nullif(custo, 0), 2)
+       CASE WHEN NOT investimento_ambiguo THEN round(custo / (100.0 * nullif(pessoas, 0)), 2) END AS cac,
+       CASE WHEN NOT investimento_ambiguo THEN round(custo / (100.0 * nullif(n, 0)), 2) END AS cpa,
+       CASE WHEN NOT investimento_ambiguo AND (n > 0 OR integral) THEN round(coalesce(receita, 0)::numeric / nullif(custo, 0), 2)
             END AS roas,
        n > 100 AS truncado,
        ARRAY(

@@ -412,3 +412,35 @@ def test_guarda_exige_recibo():
         validar_origem(
             recibo=None, midia={"segmento": "PET"}, pedido={"segmento": "PET"}
         )
+
+
+@pytest.mark.parametrize(
+    "primeiro,segundo", [(None, None), ("000", "000"), ("0", None), (" ", "00")]
+)
+def test_verba_sem_identidade_nao_vira_custo_estimado(db, primeiro, segundo):
+    db.execute("DELETE FROM meta_atribuicoes WHERE pedido='p2'")
+    db.execute("UPDATE recibos_pet SET qtd_anuncios=3,qtd_pedidos=1")
+    db.execute("UPDATE midia_pet SET investimento_centavos=11693 WHERE anuncio='101'")
+    db.execute(
+        "UPDATE midia_pet SET anuncio=%s,investimento_centavos=5000 WHERE anuncio='102'",
+        (primeiro,),
+    )
+    db.execute(
+        """INSERT INTO midia_pet SELECT segmento,revisao,geracao,inicio,fim,
+               campanha,conjunto,%s,5000 FROM midia_pet WHERE anuncio='101'""",
+        (segundo,),
+    )
+    for filtro in ((), ("campanha", "10"), ("grupo", "20")):
+        r = ler(db, *filtro)
+        assert not r["completa"] and r["investimento_ambiguo"]
+        assert r["subtotal_identificado_centavos"] == 11693
+        assert r["investimento_centavos"] is r["cac"] is r["cpa"] is r["roas"] is None
+        assert r["pedidos"] == 1 and r["receita_centavos"] == 12000
+    individual = ler(db, "anuncio", "101")
+    assert not individual["investimento_ambiguo"] and individual["cac"] == Decimal(
+        "116.93"
+    )
+    db.execute("DELETE FROM midia_pet WHERE anuncio IS DISTINCT FROM '101'")
+    db.execute("UPDATE recibos_pet SET qtd_anuncios=1")
+    db.execute("INSERT INTO midia_pet SELECT * FROM midia_pet")
+    assert ler(db)["completa"] and ler(db)["investimento_centavos"] == 11693

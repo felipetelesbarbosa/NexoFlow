@@ -708,7 +708,9 @@ def test_prova_de_posicao_na_mesma_geracao_e_retomada_429(pet, clock, alterar):
             """UPDATE pedidos SET registro=jsonb_set(registro,'{id}','"999"') WHERE pedido='101'"""
         )
     elif alterar == "sem_execucao":
-        db.execute("UPDATE janelas SET controle_pet=controle_pet #- '{prova_posicoes,execucao}'")
+        db.execute(
+            "UPDATE janelas SET controle_pet=controle_pet #- '{prova_posicoes,execucao}'"
+        )
     elif alterar == "recibo":
         db.execute("""UPDATE recibos SET resultado=resultado #- '{dias,2026-12-13,prova_posicoes}'
                       WHERE execucao='parcial'""")
@@ -743,3 +745,68 @@ def test_so_404_oficial_sem_pedidos_confirma_janela_vazia(pet, clock, oficial):
     recibo = pet.run()
     assert (recibo["estado"] == "concluida") is oficial
     assert pet.session.get.call_count == (2 if oficial else 1)
+
+
+@pytest.mark.parametrize("posicao", [12, 13])
+@pytest.mark.parametrize(
+    "campo,valor",
+    [
+        ("revenue_cents", 15000),
+        ("state", "cancelado"),
+        ("items", []),
+        ("freight_cents", 0),
+        ("revenue_cents", None),
+    ],
+)
+def test_429_controle_final_exige_conteudo_integral(pet, clock, posicao, campo, valor):
+    from psycopg.types.json import Jsonb
+
+    dia = "2026-12-12"
+    chamadas = []
+
+    def obter(url, *, params, **kw):
+        if params["dataInicio"] != dia:
+            return response(params)
+        chamadas.append((params["limite"], params["pagina"]))
+        if len(chamadas) == 3:
+            return SimpleNamespace(status_code=429, headers={"Retry-After": "1"})
+        return page(params, total=2, base=12)
+
+    pet.session.get.side_effect = obter
+    db = pet.observer
+    anterior = pet.run("a", "noturno")
+    assert anterior["dias"][dia]["espera"]["pagina"] == 1
+    consulta = "SELECT pedido,registro FROM pedidos WHERE dia=%s ORDER BY pedido"
+    esperado = db.execute(consulta, (dia,)).fetchall()
+    assert len(esperado) == 2 and sum(x["revenue_cents"] for _, x in esperado) == 21000
+    db.execute(
+        "UPDATE pedidos SET registro=jsonb_set(registro,%s,%s) WHERE pedido=%s",
+        ([campo], Jsonb(valor), str(posicao)),
+    )
+    assert esperado != db.execute(consulta, (dia,)).fetchall()
+    clock.elapsed = 1.05
+    final = pet.run("b")["dias"][dia]
+    assert final["fechado"] and final["lidos"] == 2
+    assert db.execute(consulta, (dia,)).fetchall() == esperado
+    assert pet.run("a", "noturno") == anterior
+
+
+def test_pedido_alterado_na_gravacao_nao_fecha_nem_grava_recibo(pet):
+    db = pet.observer
+    db.execute("""
+        CREATE FUNCTION adulterar() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            NEW.registro := jsonb_set(NEW.registro, '{revenue_cents}', '123');
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER adulterar BEFORE INSERT ON pedidos
+            FOR EACH ROW EXECUTE FUNCTION adulterar()
+    """)
+    pet.session.get.side_effect = lambda url, *, params, **kw: response(params)
+    with pytest.raises(HTTPException) as erro:
+        pet.run()
+    assert erro.value.status_code == 409
+    assert db.execute("SELECT count(*) FROM pedidos").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM recibos").fetchone() == (0,)
+    db.execute("DROP TRIGGER adulterar ON pedidos")
+    assert pet.run()["estado"] == "concluida"

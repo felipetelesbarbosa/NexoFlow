@@ -157,20 +157,24 @@ def assinatura_posicoes(dia, controle, progresso, versoes, registros):
             return None
         if oid in registros:
             linha = registros[oid]
+            if not isinstance(linha, dict):
+                return None
             data = data_comprovada(
-                dia, oid, linha["id"], linha["segment"], linha["date"]
+                dia, oid, linha.get("id"), linha.get("segment"), linha.get("date")
             )
-            titular = linha["owner"]
+            titular = linha.get("owner")
+            conteudo = digest(linha)
         elif oid in versoes and versoes[oid][0] == dia:
-            titular, data = versoes[oid][2:]
+            titular, data, conteudo = versoes[oid][2:]
         else:
             return None
         if not data or not titular:
             return None
-        itens.append((pos, oid, titular, data))
+        itens.append((pos, oid, titular, data, conteudo))
     return digest(
         [
             "PET",
+            "pedido-integral-v2",
             AMBIENTE,
             str(dia),
             controle["id"],
@@ -254,20 +258,22 @@ def corte_pedidos(db, hoje, noturno, recebidos=()):
     )
     # xmin serve apenas para comparar versões durante esta coleta. Na segunda
     # leitura, inclua também IDs que possam já estar registrados em outra data.
-    versoes = {
-        pedido: (
+    # A mesma representação canônica cobre também valores, estado, itens e frete.
+    # Só a assinatura do conjunto é gravada no controle e no recibo.
+    versoes = {}
+    for pedido, dia, versao, registro in db.execute(
+        """SELECT pedido,dia,xmin::text,registro FROM pedidos
+           WHERE dia=ANY(%s) OR pedido=ANY(%s)""",
+        (dias, list(recebidos)),
+    ):
+        linha = registro if isinstance(registro, dict) else {}
+        versoes[pedido] = (
             dia,
             versao,
-            identity(titular),
-            data_comprovada(dia, pedido, oid, segmento, emissao),
+            identity(linha.get("owner")),
+            data_comprovada(dia, pedido, linha.get("id"), linha.get("segment"), linha.get("date")),
+            digest(linha),
         )
-        for pedido, dia, versao, titular, oid, segmento, emissao in db.execute(
-            """SELECT pedido,dia,xmin::text,registro->>'owner',registro->>'id',
-                      registro->>'segment',registro->>'date' FROM pedidos
-               WHERE dia=ANY(%s) OR pedido=ANY(%s)""",
-            (dias, list(recebidos)),
-        )
-    }
     comprovados = {
         dia
         for dia, progresso in progressos.items()
@@ -466,7 +472,7 @@ def ler_janela_pedidos(sess, dia, hoje, anteriores, versoes, *, comprovado=False
         and anteriores["total"] is not None
         and progresso is not anteriores
     )
-    return resumo, None if ok else progresso, registros, espera, mudou
+    return resumo, progresso, registros, espera, mudou
 
 
 def recibo(db, rotina, execucao):
@@ -588,6 +594,24 @@ def atualizar_fila_legada(progresso, anterior, controle):
     return progresso
 
 
+def verificar_posicoes_gravadas(db, fechamentos, controles):
+    for dia, progresso in sorted(fechamentos.items()):
+        if not progresso or not progresso["lidos"]:
+            continue
+        registros = dict(
+            db.execute(
+                """SELECT pedido,registro FROM pedidos
+                   WHERE dia=%s AND pedido=ANY(%s) ORDER BY pedido FOR SHARE""",
+                (dia, list(progresso["lidos"].values())),
+            )
+        )
+        controle = controles[dia]
+        prova = controle.get("prova_posicoes") or {}
+        assinatura = assinatura_posicoes(dia, controle, progresso, {}, registros)
+        if not assinatura or assinatura != prova.get("sha256"):
+            raise HTTPException(409, "Conteúdo comercial PET divergente na confirmação")
+
+
 def coletar_pedidos(db, rotina, execucao):
     agora = datetime.now(ZONE)
     hoje = agora.date()
@@ -637,6 +661,7 @@ def coletar_pedidos(db, rotina, execucao):
             dict(controle) if controle else iniciar_controle(agora, rotina, execucao)
         )
     resumos, progressos, pedidos = {}, {}, {}
+    fechamentos = {}
     encaminhadas, recebidas = [], []
     # A cota pertence à fonte pedidos/PET. Uma janela diferente também
     # precisa aguardar. O agendador fornece um novo ID, sem espera local.
@@ -713,6 +738,10 @@ def coletar_pedidos(db, rotina, execucao):
                 controle["prova_posicoes"] = dict(
                     rotina=rotina, execucao=execucao, sha256=assinatura
                 )
+            if resumo["conferido_ate_o_corte"]:
+                # O mapa final não vai para a fila, mas ainda é necessário para
+                # confirmar a persistência do último lote dentro da transação.
+                fechamentos[dia] = progresso
             progressos[dia] = atualizar_fila_legada(
                 progresso, anteriores.get(dia), controle
             )
@@ -753,6 +782,9 @@ def coletar_pedidos(db, rotina, execucao):
                    WHERE pedidos.registro IS DISTINCT FROM excluded.registro""",
                 (oid, dia, Jsonb(registro)),
             )
+        # Compare o conteúdo efetivamente persistido antes de fechar. Bloqueie só
+        # os pedidos comprovados e apenas até o commit, sem chamada HTTP sob trava.
+        verificar_posicoes_gravadas(db, fechamentos, controles)
         # Inscrição de datas sem identidade anterior. A inscrição não é tentativa
         # e não altera o horário usado para ordenar a fila.
         if resumos:
