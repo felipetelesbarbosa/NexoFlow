@@ -1,4 +1,4 @@
-"""Eventos operacionais do Incremental HML sem mensagens de exceção."""
+"""Eventos operacionais do Incremental FARMA sem mensagens de exceção."""
 
 import json
 import logging
@@ -32,8 +32,9 @@ def failure_class(error):
 
 
 class IncrementalTrace:
-    def __init__(self, execution_id, receipt_status):
+    def __init__(self, execution_id, receipt_status, *, ambiente="homologacao"):
         self.execution_id = execution_id
+        self.ambiente = ambiente
         self.receipt_status = receipt_status
         self.stage = "consulta_recibo"
         self.started = monotonic()
@@ -44,7 +45,8 @@ class IncrementalTrace:
         if error is not None:
             self.receipt = self.receipt_status()
         evento = {
-            "evento": "farma_incremental_hml",
+            "evento": "farma_incremental_hml" if self.ambiente == "homologacao" else "farma_incremental_prod",
+            "ambiente": self.ambiente,
             "execucao_n8n": self.execution_id or None,
             "etapa": self.stage,
             "duracao_ms": duracao_ms,
@@ -60,7 +62,7 @@ class IncrementalTrace:
 
 
 active_trace: ContextVar[IncrementalTrace | None] = ContextVar(
-    "farma_hml_incremental_trace", default=None
+    "farma_incremental_trace", default=None
 )
 
 

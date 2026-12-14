@@ -171,7 +171,7 @@ def read_chats_window(path, now, execution_id, *, ambiente="homologacao"):
         )
 
 
-def _incremental_hml(db, execution_id):
+def _incremental_receipt(db, execution_id, ambiente):
     if not execution_id:
         return None
     rows = db.execute(
@@ -183,9 +183,9 @@ def _incremental_hml(db, execution_id):
         return None
     ident, raw = rows[0]
     result = json.loads(raw)
-    if (len(rows) != 1 or result.get("recibo") != ident or result.get("ambiente") != "homologacao"
+    if (len(rows) != 1 or result.get("recibo") != ident or result.get("ambiente") != ambiente
             or result.get("etapa") != "incremental" or result.get("publicado") is not False):
-        raise ValueError("Recibo de homologação divergente")
+        raise ValueError("Recibo incremental divergente")
     return result
 
 
@@ -243,7 +243,7 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
         try:
             uri = path.resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as db:
-                return _incremental_hml(db, execution_id) is not None
+                return _incremental_receipt(db, execution_id, ambiente) is not None
         except (sqlite3.Error, ValueError, TypeError, AttributeError):
             # Um erro de leitura não comprova ausência de recibo.
             return None
@@ -259,8 +259,10 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
             except BlockingIOError:
                 raise HTTPException(409, "ETAPA_EM_ANDAMENTO") from None
             trace = (
-                IncrementalTrace(execution_id, partial(incremental_receipt_status, execution_id))
-                if ambiente == "homologacao" and phase == "incremental"
+                IncrementalTrace(
+                    execution_id, partial(incremental_receipt_status, execution_id), ambiente=ambiente,
+                )
+                if phase == "incremental"
                 else None
             )
             context = active_trace.set(trace)
@@ -299,11 +301,11 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
             from farmalider_client import FarmaliderError
             from weni_client import WeniError
 
-            if not production:
-                with closing(connect(path)) as db:
-                    previous = _incremental_hml(db, x_n8n_execution_id)
-                    if previous is not None:
-                        return previous
+            # Verifique antes de importar a coleta ou abrir as fontes.
+            with closing(connect(path)) as db:
+                previous = _incremental_receipt(db, x_n8n_execution_id, ambiente)
+                if previous is not None:
+                    return previous
             incremental_stage("consulta_origem")
             farm = None
             status = None
@@ -349,11 +351,11 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
             if trace := active_trace.get():
                 classe = "fonte" if isinstance(error, (WeniError, FarmaliderError)) else None
                 trace.advance("reconsulta_recibo", error, classe=classe)
-            if not production:
-                with closing(connect(path)) as db:
-                    previous = _incremental_hml(db, x_n8n_execution_id)
-                    if previous is not None:
-                        return previous
+            # Uma interrupção após o commit pode ocultar um recibo válido.
+            with closing(connect(path)) as db:
+                previous = _incremental_receipt(db, x_n8n_execution_id, ambiente)
+                if previous is not None:
+                    return previous
             metrics = farm.metrics_snapshot() if farm is not None else {}
             telemetry = {"farmalider_http": int(metrics.get("total_requests", 0))}
             if errors := int(metrics.get("server_errors", 0)):

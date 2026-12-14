@@ -209,3 +209,58 @@ def test_sqlite_desfaz_recibo_sem_correlacao(api, tmp_path, caplog):
     assert '"etapa": "persistencia_recibo"' in caplog.text
     assert '"recibo_presente": false' in caplog.text
     assert "privado" not in caplog.text
+
+
+def test_producao_reentrega_recibo_e_nao_repete_coleta_apos_503(
+    tmp_path, monkeypatch, caplog
+):
+    """A mesma garantia vale para o escritor produtivo, em SQLite descartável."""
+    import json
+    from contextlib import closing
+
+    monkeypatch.setitem(sys.modules, "secrets_config", synthetic_settings)
+    monkeypatch.setattr(service, "private_token", lambda _: TOKEN)
+    consultas = []
+
+    @contextmanager
+    def fonte(**kwargs):
+        assert kwargs["production"] is True
+        consultas.append("fonte")
+        yield None
+
+    monkeypatch.setattr(service, "weni_client_from_worker", fonte)
+    monkeypatch.setattr(service, "farmalider_client_from_worker", fonte)
+    monkeypatch.setattr(
+        service, "import_collected_tickets", lambda *_: consultas.append("coleta")
+    )
+    path = tmp_path / "conciliacao.sqlite3"
+    resumo = tmp_path / "resumo.json"
+    rota = BASE + "/incremental"
+    gravar = service.export_summary
+
+    def simular_fonte(path, *_args, **k):
+        assert k["ambiente"] == "producao"
+        with closing(service.connect(path)) as db, db:
+            return service.save_receipt(
+                db, "incremental", _args[-1], {"estado": "conferido"},
+                execution_id=k["execution_id"], ambiente="producao",
+            )
+
+    def interromper_exportacao(*_):
+        raise OSError("privado")
+
+    monkeypatch.setattr(service, "reconcile_incremental", simular_fonte)
+    monkeypatch.setattr(service, "export_summary", interromper_exportacao)
+    with TestClient(service._create_app("producao", tmp_path, resumo, collector=path)) as api:
+        assert api.post(rota, headers=HEADERS).status_code == 503
+        [primeiro] = api.get(BASE + "/recibos/120", headers=HEADERS).json()
+    monkeypatch.setattr(service, "export_summary", gravar)
+    with TestClient(service._create_app("producao", tmp_path, resumo, collector=path)) as api:
+        resposta = api.post(rota, headers=HEADERS)
+        assert resposta.status_code == 200 and resposta.json() == primeiro
+        assert api.get(BASE + "/recibos/120", headers=HEADERS).json() == [primeiro]
+    assert consultas == ["coleta", "fonte", "fonte"]
+    assert json.loads(resumo.read_text())["rodadas"]["incremental"]["recibo"] == primeiro["recibo"]
+    assert '"evento": "farma_incremental_prod"' in caplog.text
+    assert '"recibo_presente": true' in caplog.text
+    assert "privado" not in caplog.text
