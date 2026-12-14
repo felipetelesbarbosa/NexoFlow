@@ -39,21 +39,22 @@ class IncrementalTrace:
         self.started = monotonic()
         self.receipt = None
 
-    def emit(self, error=None):
+    def emit(self, error=None, *, classe=None):
+        duracao_ms = round((monotonic() - self.started) * 1000)
         if error is not None:
             self.receipt = self.receipt_status()
         evento = {
             "evento": "farma_incremental_hml",
             "execucao_n8n": self.execution_id or None,
             "etapa": self.stage,
-            "duracao_ms": round((monotonic() - self.started) * 1000),
-            "classe_falha": failure_class(error),
+            "duracao_ms": duracao_ms,
+            "classe_falha": classe or failure_class(error),
             "recibo_presente": self.receipt,
         }
         logger.log(logging.WARNING if error is not None else logging.INFO, json.dumps(evento))
 
-    def advance(self, stage):
-        self.emit()
+    def advance(self, stage, error=None, *, classe=None):
+        self.emit(error, classe=classe)
         self.stage = stage
         self.started = monotonic()
 

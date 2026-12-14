@@ -347,9 +347,9 @@ def _create_app(ambiente, state_dir, report_path, *, collector=None):
                 reason = "FONTE_INCREMENTAL_SEM_RESPOSTA"
 
             if trace := active_trace.get():
-                trace.emit(error)
+                classe = "fonte" if isinstance(error, (WeniError, FarmaliderError)) else None
+                trace.advance("reconsulta_recibo", error, classe=classe)
             if not production:
-                incremental_stage("reconsulta_recibo")
                 with closing(connect(path)) as db:
                     previous = _incremental_hml(db, x_n8n_execution_id)
                     if previous is not None:

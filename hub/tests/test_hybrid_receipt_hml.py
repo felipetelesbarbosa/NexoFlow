@@ -187,6 +187,7 @@ def test_log_estruturado_distingue_origem_commit_e_exportacao(api, monkeypatch, 
     falhas = {(e["execucao_n8n"], e["etapa"], e["classe_falha"], e["recibo_presente"])
               for e in eventos if e["classe_falha"]}
     assert ("120", "consulta_origem", "timeout", False) in falhas
+    assert len([e for e in eventos if e["execucao_n8n"] == "120" and e["etapa"] == "consulta_origem"]) == 1
     assert ("121", "persistencia_recibo", "sqlite", False) in falhas
     assert ("120", "exportacao_resumo", "io", True) in falhas
     assert all(type(e["duracao_ms"]) is int and e["duracao_ms"] >= 0 for e in eventos)
