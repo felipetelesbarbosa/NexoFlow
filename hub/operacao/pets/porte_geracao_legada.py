@@ -4,7 +4,6 @@ import argparse
 from hashlib import sha256
 from pathlib import Path
 
-
 SHA_INSTALADO = "0afe461e66d172f7bc85e79653848665145590da911a7a7d6577140a32f2321d"
 
 
