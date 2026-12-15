@@ -248,6 +248,10 @@ Codex mantém código, testes e documentação conforme a tarefa autorizada. Wor
 
 Na consolidação original de 10/11, o escopo foi documental, sem código, testes alterados, dependências, bancos, APIs comerciais, Sheets, Data Studio, Weni/agentes/Flows, anúncios, Jira, VPS, workflows ativados manualmente, versões, tags ou releases. O push documental pode disparar CI já existente com `[skip release]`; isso não autoriza novas automações comerciais.
 
+### Revisões do Jira
+
+Antes de atualizar um ticket do NexoFlow no Jira, confira o status atual. Tickets **Concluídos** ou **Cancelados** ficam somente para consulta. Nesses tickets, não edite campos, adicione comentários, altere o status nem reabra.
+
 ### Histórico desta base
 
 - **10/11/2026:** primeira consolidação; release Windows 1.5.31 comprovada no GitHub; contratos existentes reaproveitados; regras e hipóteses separados; referências Weni incorporadas; estado instalado/comercial/VPS não revalidado. Próximas alterações devem acrescentar data, decisão, evidência e pendências sem apagar a história anterior.

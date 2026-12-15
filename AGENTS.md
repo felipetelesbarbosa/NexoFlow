@@ -1,5 +1,9 @@
 # Operação atual do NexoFlow
 
+## Revisões do Jira
+
+Antes de atualizar um ticket do NexoFlow no Jira, confira o status atual. Tickets **Concluídos** ou **Cancelados** ficam somente para consulta. Nesses tickets, não edite campos, adicione comentários, altere o status nem reabra.
+
 ## Diretriz vigente desde 10/12/2026 (Belém)
 
 FarmaLíder e Pets Líder usam o NexoFlow Métricas e o PostgreSQL da VPS. Google Sheets está desativado como fonte, destino e opção de contingência. Os dois relatórios operacionais do Looker Studio foram retirados de circulação. Os guias antigos de Looker e Sheets servem como registro histórico. O importador de arquivos XLSX locais continua disponível.
