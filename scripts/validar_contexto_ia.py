@@ -105,6 +105,47 @@ def check_links(root, texts):
     return sorted(set(errors))
 
 
+ORIGEM = "569c51ff4a7403770b8d3a003c16b5a07157b162"
+# Índice das 147 linhas com conteúdo em ORIGEM:AGENTS.md. Funciona em clone raso.
+LINHAS_ORIGINAIS = {
+    *range(1, 192, 2),
+    *range(193, 202),
+    203, 205, 208,
+    *range(211, 220),
+    *range(221, 238, 2),
+    238, 239, 241, 243,
+    *range(244, 259, 2),
+    259, 260, 261, 263, 265, 266, 267, 269, 271,
+}
+
+
+def conferir_matriz(texto):
+    """Confere rastreabilidade, sem inferir equivalência semântica dos contratos."""
+    vistos = set()
+    erros = []
+    prefixo = f"https://github.com/felipetelesbarbosa/NexoFlow/blob/{ORIGEM}/AGENTS.md"
+    for linha in texto.splitlines():
+        if not linha.startswith("| [L"):
+            continue
+        match = re.match(r"^\| \[(L(\d+)(?:-L(\d+))?)\]\(([^)]+)\) \| ", linha)
+        if not match or match[4] != f"{prefixo}#{match[1]}":
+            erros.append("matriz: origem ou âncora inválida")
+            continue
+        inicio, fim = int(match[2]), int(match[3] or match[2])
+        if inicio not in LINHAS_ORIGINAIS or fim not in LINHAS_ORIGINAIS or fim < inicio:
+            erros.append(f"matriz: intervalo inválido {match[1]}")
+            continue
+        trecho = set(range(inicio, fim + 1)) & LINHAS_ORIGINAIS
+        if trecho & vistos:
+            erros.append(f"matriz: sobreposição em {match[1]}")
+        if not re.search(r"\| \[Abrir\]\([^)]+\) \| [^|]+ \|$", linha):
+            erros.append(f"matriz: destino ou justificativa ausente em {match[1]}")
+        vistos.update(trecho)
+    if faltam := LINHAS_ORIGINAIS - vistos:
+        erros.append(f"matriz: cobertura incompleta nas linhas {sorted(faltam)}")
+    return erros
+
+
 def validate(root):
     root = root.resolve()
     errors, warnings, texts, sizes = [], [], {}, {}
@@ -171,6 +212,7 @@ def validate(root):
             errors.append(f"{name}: {exc}")
 
     errors.extend(check_links(root, texts))
+    errors.extend(conferir_matriz(texts.get("docs/ai/MATRIZ_PRESERVACAO_AGENTS.md", "")))
 
     warnings.extend([
         "Não verifica configurações globais, overrides, confiança ou leitura real dos clientes.",

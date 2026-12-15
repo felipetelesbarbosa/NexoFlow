@@ -33,3 +33,9 @@ A regra de contribuição direta na main continua vigente. Qualquer migração p
 | [L235-L261](https://github.com/felipetelesbarbosa/NexoFlow/blob/569c51ff4a7403770b8d3a003c16b5a07157b162/AGENTS.md#L235-L261) | Perfis de segmento | Contrato | [Abrir](CONTRATOS_OPERACIONAIS.md#perfis-de-segmento) | Segmentos, locks, publicação, anúncios, Preserve e deduplicação |
 | [L263-L267](https://github.com/felipetelesbarbosa/NexoFlow/blob/569c51ff4a7403770b8d3a003c16b5a07157b162/AGENTS.md#L263-L267) | Histórico paginado autorizado | Contrato | [Abrir](CONTRATOS_OPERACIONAIS.md#histórico-paginado-e-compatibilidade) | Contrato histórico completo |
 | [L269-L271](https://github.com/felipetelesbarbosa/NexoFlow/blob/569c51ff4a7403770b8d3a003c16b5a07157b162/AGENTS.md#L269-L271) | Eficiência da publicação | Vigente | [Abrir](CONTRATOS_OPERACIONAIS.md#eficiência-da-publicação) | Release sujeita à validação no mesmo SHA |
+
+## Conferência automática
+
+Em 15/12/2026 a origem tinha 271 linhas, 147 com conteúdo. Para funcionar em checkouts rasos, o validador mantém o conjunto das posições não vazias da revisão imutável. Ao trocar a referência, compare a matriz completa com a fonte e atualize o índice no mesmo lote. Da raiz, execute `python scripts/validar_contexto_ia.py` e `python -m unittest discover -s tests -t . -p test_governanca_ia.py`. A revisão de escopo e significado continua humana.
+
+Para conferir as posições diretamente em um checkout com histórico, execute `git show 569c51ff4a7403770b8d3a003c16b5a07157b162:AGENTS.md | awk 'NF {print NR}'`. O teste exige cobertura única, origem e intervalo coerentes e destino resolvido. Em caso de falha, recupere o trecho e a justificativa a partir do original antes de atualizar o destino.

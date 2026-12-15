@@ -10,6 +10,7 @@ on:
       - '.windsurfrules'
       - 'docs/**'
       - 'scripts/validar_contexto_ia.py'
+      - 'tests/test_governanca_ia.py'
       - '.github/workflows/governanca.yml'
   pull_request:
     paths:
@@ -20,6 +21,7 @@ on:
       - '.windsurfrules'
       - 'docs/**'
       - 'scripts/validar_contexto_ia.py'
+      - 'tests/test_governanca_ia.py'
       - '.github/workflows/governanca.yml'
 permissions:
   contents: read
@@ -33,3 +35,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: python scripts/validar_contexto_ia.py
+      - run: python -m unittest discover -s tests -t . -p test_governanca_ia.py
