@@ -2,6 +2,14 @@
 
 Referência compartilhada para Codex, Work e futuros responsáveis. Consolidação inicial em **10/11/2026**, com estado operacional revisto em **03/12/2026**. Este documento reúne decisões e liga os contratos especializados. Mudanças de operação seguem o procedimento e a autorização do destino.
 
+## Diretriz vigente em 15/12/2026
+
+O PostgreSQL privado é o único destino de publicação e o NexoFlow Métricas é o painel oficial de FARMA e PET. Drive, Sheets e Data Studio/Looker ficam fora do fluxo operacional e do aceite. Preserve o importador XLSX local, os contratos privados e o histórico. Mudanças em APIs, serviços, ambientes e dados seguem reconciliação e autorização próprias. A decisão de escopo está registrada no Epic SIS0013-390.
+
+- [Catálogo de componentes](../ai/CATALOGO_COMPONENTES.md) para localizar código, contratos, execução e diagnóstico.
+- [Contexto comum](../ai/PROJECT_CONTEXT.md) e [contratos operacionais](../ai/CONTRATOS_OPERACIONAIS.md) para Codex, Work e demais agentes.
+- [Matriz de preservação do AGENTS](../ai/MATRIZ_PRESERVACAO_AGENTS.md) e [histórico das instruções](../ai/HISTORICO_DAS_INSTRUCOES.md) para rastrear regras e cortes.
+
 ## Auditoria operacional de 03/12/2026
 
 A distribuição Windows comprovada é a **1.5.64**. No corte de 03/12, os recibos confirmam Anúncios e Métricas FARMA em produção, a publicação READY v34 e a Recompra em nuvem com resultado parcial. A tarefa do fechamento de 00h10 e a trava entre o Windows instalado e o Hub ainda exigem comprovação operacional. [Auditoria de 03/12](../auditoria/2026-12-03/README.md)

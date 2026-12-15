@@ -1,4 +1,8 @@
-# NexoFlow 1.5.15 — Processo de mudanças
+# Processo de mudanças do NexoFlow
+
+Para tarefas atuais, consulte os [contratos operacionais vigentes](ai/CONTRATOS_OPERACIONAIS.md) e o [versionamento](VERSIONAMENTO.md). O registro abaixo preserva as verificações da versão 1.5.15.
+
+## Registro histórico da versão 1.5.15
 
 Este documento define como alterações devem ser feitas e validadas no NexoFlow 1.5.15. Ele documenta o processo atual do **NexoFlow 1.5.15**; o histórico público fica concentrado em `CHANGELOG.md`.
 

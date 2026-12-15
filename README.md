@@ -17,6 +17,7 @@ O publicador e o leitor PostgreSQL FARMA estão implantados na VPS. Consulte o g
 | Instalação, comandos e perfis do Windows | [Documentação dos aplicativos](docs/README.md#uso-dos-aplicativos) |
 | Responsáveis pelas rotinas, agendas e pendências confirmadas | [Auditorias](docs/auditoria/README.md) |
 | Regras de negócio e contratos que orientam mudanças | [Base Mestre](docs/planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md) |
+| Código, serviços e instruções para agentes | [Catálogo de componentes](docs/ai/CATALOGO_COMPONENTES.md) · [Contexto comum](docs/ai/PROJECT_CONTEXT.md) |
 | Releases e verificação dos pacotes | [Versionamento](docs/VERSIONAMENTO.md) |
 
 ## Operação com PostgreSQL na VPS

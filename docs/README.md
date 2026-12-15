@@ -4,9 +4,11 @@ O **NexoFlow Windows** atende **FarmaLíder e Pets Líder**, com aplicativos ope
 
 Comece pela [instalação](README%20INSTALACAO.md) e pelo [guia de operação](Documentacao%20NexoFlow.md).
 
-Para conferir o destino, a agenda e o responsável de uma rotina, abra o [índice de auditorias](auditoria/README.md). Para operar o caminho Windows → PostgreSQL → Looker, consulte o [guia do perfil FARMA](OPERACAO_WINDOWS_VPS.md).
+Para conferir o destino, a agenda e o responsável de uma rotina, abra o [índice de auditorias](auditoria/README.md). O PostgreSQL privado recebe as publicações e o [NexoFlow Métricas](https://central.nexoflowhub.com.br/) é o painel oficial. Use o [guia do perfil FARMA](OPERACAO_WINDOWS_VPS.md) com a [decisão vigente da Base Mestre](planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md#diretriz-vigente-em-15122026).
 
 [Base Mestre de conhecimento e diretrizes](planejamento/DIRETRIZES_E_CONHECIMENTO_NEXOFLOW.md): arquitetura, contratos, estados, pendências e passagem Codex/Work.
+
+O [catálogo de componentes](ai/CATALOGO_COMPONENTES.md) indica os pontos de entrada para Dev e TI. Para agentes, consulte o [contexto comum](ai/PROJECT_CONTEXT.md) e os [contratos operacionais](ai/CONTRATOS_OPERACIONAIS.md).
 
 ## Uso dos aplicativos
 
@@ -21,15 +23,19 @@ Para conferir o destino, a agenda e o responsável de uma rotina, abra o [índic
 
 ## Dados e integrações
 
+- [Pedidos](PEDIDOS.md), [campos Weni](PEDIDOS%20WENI.md), [API FarmaLíder](FARMALIDER%20API.md) e [cadastro](CADASTRO%20FARMA.md).
+- [Localização](geografia.md), [deduplicação Weni](deduplicacao_weni.md) e [Google Ads](GOOGLE%20ADS.md).
+
+## Referências históricas de Sheets e Looker
+
+Os guias abaixo documentam contratos e estados de suas versões. Para operação e aceite atuais, consulte Métricas e o PostgreSQL privado.
+
 - [Ritmo HTTP e retomada da publicação 1.5.30](COTAS%20SHEETS%20HISTORICO%201.5.30.md).
 
 - [Configuração do Google Sheets](GOOGLE%20SETUP.md) e [divisão em três arquivos](planilhas_separadas.md).
 - [Continuações automáticas e capacidade do Sheets](CONTINUACOES.md).
 - [Criação e retomada de continuações vazias](CORRECAO%20CRIACAO%20CONTINUACOES.md), incluindo a revisão pendente sob 1.5.25.
 - [Fontes e indicadores do Data Studio](DATA%20STUDIO.md).
-- [Regras de pedidos](PEDIDOS.md), [campos de pedido na Weni](PEDIDOS%20WENI.md) e [API FarmaLíder](FARMALIDER%20API.md).
-- [Cadastro por segmento](CADASTRO%20FARMA.md), [localização](geografia.md) e [contatos duplicados](deduplicacao_weni.md).
-- [Google Ads](GOOGLE%20ADS.md).
 
 [Relatório técnico da otimização 1.5.12](RELATORIO%20OTIMIZACAO%201.5.12.md) — causas, benchmarks e limites da validação.
 
@@ -63,7 +69,7 @@ A fonte do guia de operação é `docs/Documentacao NexoFlow.md`; seu [HTML](Doc
 
 - [Correção da visão API de doze campos, preservando Metabase](CORRECAO%20VISAO%20API%20BI%20ITENS.md).
 
-## Backend definitivo Data Studio
+## Histórico do backend PostgreSQL e do Data Studio
 
 - [Migração Windows/PostgreSQL e comandos](MIGRACAO%20WINDOWS%20POSTGRESQL%20DATA%20STUDIO.md)
 - [Catálogo de tabelas e fluxos](ESTRUTURA%20POSTGRESQL%20DATA%20STUDIO.md)
