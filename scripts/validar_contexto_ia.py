@@ -7,7 +7,6 @@ import re
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-
 REQUIRED = (
     "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".windsurfrules",
     "docs/ai/PROJECT_CONTEXT.md", "docs/ai/CONTRATOS_E_EXCECOES.md",

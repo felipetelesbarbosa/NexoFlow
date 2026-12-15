@@ -72,10 +72,10 @@ test("o cartão de pendências mantém o período e filtra Execuções", async (
   const parcial = { ...summary.tarefas[0], id: "70bdab33-7392-43ad-a669-bfe68ef99a3f", estado: "parcial" };
   await page.route("**/api/central/v1/resumo", (route) => route.fulfill({ json: { ...summary, tarefas: [...summary.tarefas, parcial] } }));
   await page.goto("/");
-  await page.getByLabel("Período").selectOption("1");
+  await page.getByRole("combobox", { name: "Período", exact: true }).selectOption("1");
   await page.getByRole("link", { name: "Concluídas com pendências 1" }).click();
   await expect(page).toHaveURL(/#execucoes\/pendencias$/);
-  await expect(page.getByLabel("Período")).toHaveValue("1");
+  await expect(page.getByRole("combobox", { name: "Período", exact: true })).toHaveValue("1");
   await expect(page.getByLabel("Estado da execução")).toHaveValue("parcial");
   await expect(page.getByRole("button", { name: /Detalhes da execução/ })).toHaveCount(1);
 });
