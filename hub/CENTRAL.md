@@ -208,6 +208,8 @@ O Métricas tem nove páginas, com abas no desktop e seletor no celular. O filtr
 - **Pedidos dos Anúncios** busca um ID exato de campanha, grupo ou anúncio e lista até 100 evidências por data de clique no fuso da conta Meta. A abertura e a emissão podem cair no mês seguinte. O produtor verifica o limite inclusivo de 168 horas desde o instante do clique, inclusive para a conversa original. A API só apresenta datas, campanha, anúncio, vínculo e receita.
 - **Meus clientes, Pedidos por cliente, Curva ABC e Base de clientes:** layouts em homologação, pendentes de fonte conciliada para este produto. Nenhum valor sintético aparece nessa navegação.
 
+Na impressão de Base de clientes, a coluna Receita histórica reserva largura para o valor em BRL com os centavos na mesma linha. Em Claro e Grafite, confira um valor extenso, as linhas perto da quebra de página e a última linha da tabela. Na versão implantada, repita o ensaio no PDF individual e no relatório de 11 seções com o mesmo perfil, período e revisão.
+
 Para validar Produtos e Anúncios na VPS, conferir primeiro as visões e funções do leitor FARMA. Aplicar a revisão de [provisionar-metricas-farma.sql](provisionar-metricas-farma.sql) pelo proprietário das visões para instalar a consulta restrita e conceder as leituras necessárias ao papel do Métricas. Confirmar com o papel efetivo que as consultas funcionam em uma revisão READY, enquanto as tabelas brutas, os campos de cliente e PET seguem fora do acesso. Conferir dois períodos sobrepostos, um vazio e um de cobertura parcial antes do aceite comercial.
 
 #### Dependências da atribuição por clique em homologação

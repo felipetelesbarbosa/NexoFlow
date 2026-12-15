@@ -226,6 +226,15 @@
   .metricas-table th:nth-child(n+3) { width: 23.333%; }
   .metricas-report-table th:nth-child(n) { width: auto; }
   .metricas-report-table th:first-child { width: 27%; }
+  /* Receita histórica é a penúltima coluna na prévia e na tabela instalada. */
+  .metricas [aria-label="Base de clientes"] .metricas-table thead th:is(:nth-child(3), :nth-child(5)):nth-last-child(2) {
+    width: 18ch;
+  }
+  .metricas [aria-label="Base de clientes"] .metricas-table tbody td:is(:nth-child(3), :nth-child(5)):nth-last-child(2) {
+    white-space: nowrap;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
   .metricas > * { margin-bottom: 12px; }
   .metricas-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .metricas-kpis-anuncios { grid-template-columns: repeat(3, minmax(0, 1fr)); }
