@@ -657,7 +657,7 @@ def test_diagnostico_do_controle_inicial_sem_conteudo_privado(
     assert ok["estado"] == "concluida" and ok["dias"]["2026-12-13"]["falhas"] == []
 
 
-@pytest.mark.parametrize("status", [429, 500])
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
 def test_leitor_rejeita_pagina_de_erro_mesmo_com_corpo_valido(pet, clock, status):
     from leitura_diaria import ler_dia
 
@@ -672,8 +672,8 @@ def test_leitor_rejeita_pagina_de_erro_mesmo_com_corpo_valido(pet, clock, status
     parcial, ok = ler_dia(
         "PET", "2026-12-12", None, ler, lambda oid, _: aceitos.append(oid), lambda: True
     )
-    assert not ok and (not aceitos if status == 429 else aceitos == ["12"])
-    assert parcial["fila"] == ([[8, 1]] if status == 429 else [[1, 2]])
+    assert not ok and (not aceitos if status != 500 else aceitos == ["12"])
+    assert parcial["fila"] == ([[8, 1]] if status != 500 else [[1, 2]])
 
 
 @pytest.mark.parametrize(

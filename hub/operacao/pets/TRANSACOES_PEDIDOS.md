@@ -203,3 +203,9 @@ Na cópia privada, confira separadamente o reinício da imagem com o mesmo volum
 O Incremental mantém hoje e até duas janelas adicionais. Primeiro entram os repasses não consumidos. Dentro de cada grupo, vale a ordem de atualização e dia da consulta. O Noturno conserva o envio anterior até o consumo, inclusive nos registros legados. Ao esgotar o orçamento com leitura parcial sem erro, o progresso fica elegível no ciclo seguinte. As falhas explícitas da fonte conservam a espera progressiva.
 
 Regressão em PostgreSQL descartável com origem simulada: criar ontem sem repasse e dois dias anteriores com repasses distintos, executar o Incremental, exigir os dois recebimentos e repetir com outra execução. A versão anterior adiou um repasse. O porte corrigido recebeu os dois e a repetição recebeu zero. Conferir também falha no commit, retomada, invalidação da âncora e retorno ao executor anterior. A implantação deste porte preserva a fila legada e não autoriza preencher gerações antigas.
+
+### Diagnóstico dos repasses e redução de tentativas
+
+Em transação somente leitura, executar conferir_repasses.sql com psycopg e os parâmetros (ambiente, ID do Noturno, ID do sucessor), todos como texto. A consulta lê o contrato instalado com fila e retorna somente contagens. Exigir origem válida, sucessor presente, listas presentes, IDs distintos e uma única recepção por janela. Conferir a geração separadamente antes de qualquer migração. Repasses sem geração podem demonstrar correspondência operacional, mas continuam sem prova para a migração.
+
+No Histórico e no leitor diário, 502, 503 e 504 conservam a página para a próxima tentativa. O Histórico também interrompe a leitura em falha de transporte. A divisão em posições individuais continua disponível para HTTP 500. A cobertura continua parcial até a validação completa. Verificar as versões montadas antes do porte.

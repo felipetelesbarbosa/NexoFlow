@@ -339,3 +339,23 @@ def test_primeira_posicao_errada_preserva_recibo_e_isola_geracao(
         (raiz + ".16.1",),
     ).fetchone() == (antigo,)
     ler.assert_called_once()
+
+
+@pytest.mark.parametrize("status", [502, 503, 504, None])
+def test_indisponibilidade_nao_multiplica_consultas(banco, historico, monkeypatch, status):
+    monkeypatch.setattr(historico, "ancora", lambda *_: ("1", 3))
+    chamadas = []
+
+    def consultar(sess, consulta, numero):
+        chamadas.append((consulta.limit, numero))
+        if len(chamadas) == 1:
+            raise historico.OrigemIndisponivel(status, "FALHA_TRANSPORTE" if status is None else "ORIGEM_HTTP")
+        return [pedido(i) for i in range(1, 4)], 3
+
+    monkeypatch.setattr(historico, "consultar", consultar)
+    inicial = rodada(historico)
+    assert chamadas == [(16, 1)]
+    assert not inicial["cobertura_completa"]
+    assert inicial["paginas_na_fila"] == 1
+    assert rodada(historico)["cobertura_completa"]
+    assert chamadas == [(16, 1), (16, 1)]

@@ -282,7 +282,7 @@ def conferir(inicio, fim, limite_segundos):
             try:
                 linhas, contagem = consultar(sess, consulta, numero)
             except OrigemIndisponivel as erro:
-                if tamanho > 1 and (erro.status is None or erro.status >= 500):
+                if tamanho > 1 and erro.status == 500:
                     # Persistir a divisão antes da primeira consulta filha. Na retomada,
                     # pular filhas confirmadas sem voltar a consultar a página maior.
                     db.execute(
@@ -293,7 +293,7 @@ def conferir(inicio, fim, limite_segundos):
                 else:
                     falha = erro
                     pendentes.append((tamanho, numero, erro.status))
-                if erro.status in (401, 403, 429):
+                if erro.status in (401, 403, 429, 502, 503, 504) or erro.motivo == "FALHA_TRANSPORTE":
                     break
                 continue
             if contagem != total:

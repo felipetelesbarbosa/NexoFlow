@@ -123,14 +123,14 @@ def ler_dia(
                 # A próxima rodada confere a âncora antes de retomar esta página.
                 fila.insert(0, [tamanho, numero])
                 break
-            if tamanho > 1 and 500 <= status < 600:
+            if tamanho > 1 and status == 500:
                 inicio = (numero - 1) * tamanho + 1
                 fila.extend(
                     [1, i] for i in range(inicio, min(total + 1, inicio + tamanho))
                 )
             else:
                 repetir.append([tamanho, numero])
-                if status in (401, 403):
+                if status in (401, 403, 502, 503, 504):
                     break
             continue
         registros, contagem = resposta
