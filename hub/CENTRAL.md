@@ -243,3 +243,11 @@ Na cópia privada, testar a perda de uma linha com a quantidade original do paco
 ### Gastos de anúncios sem identificação segura
 
 O leitor utiliza o campo `investimento_original` da função PostgreSQL `ds_veiculacao_meta_v4`. Quando a fonte mantém apenas o subtotal comprovado e indica dias parciais, a API sinaliza `investimento_ambiguo`. O painel conserva o subtotal, os pedidos e a receita comprovados. CPA, ROAS e os dois custos por comprador desse grupo ficam pendentes, mesmo quando um recibo anterior tem valores coincidentes. Consulte uma campanha, um grupo e um anúncio identificados na mesma revisão para verificar o valor e a cobertura. Os demais grupos continuam independentes. Na reversão do par, preserve o bloqueio de custos em grupos ambíguos até comprovar a compatibilidade entre fonte e leitor.
+
+### Cobertura na leitura de vendas e higiene de nomes
+
+O porte em `scripts/portar_cobertura_metricas.py` exige uma cópia da API compatível e uma pasta de saída nova. Confere os três arquivos de origem pelo SHA-256 antes de escrever a candidata. Não altera tabelas ou permissões. Em homologação, a projeção diária não comprova sozinha fechamento. Sem registro de venda, responda com a cobertura ausente. Preserve os valores disponíveis e as datas sem leitura. As respostas reutilizam os campos existentes de cobertura.
+
+A higiene de nomes remove marcadores delimitados de controles internos, preserva o texto seguinte e mantém sobrenomes como Quintana e Aguiar. A pesquisa aplica a mesma remoção. Sem identificação confiável, mantenha o nome em conferência. Perfis sem permissão continuam sem nomes.
+
+Na consulta agrupada de pedidos em produção, só o estouro do prazo da consulta de itens permite retornar os cabeçalhos com “Itens em conferência”. O ponto de restauração da transação preserva a mesma revisão, os filtros, a página, o total e os centavos. Outros erros e cancelamentos continuam visíveis. A próxima leitura volta a tentar os itens. Para retorno, restaure a imagem anterior da API e verifique a sessão, os volumes, a revisão entregue e os relatórios sem tocar na READY.

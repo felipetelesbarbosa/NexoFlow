@@ -59,3 +59,27 @@ def test_nao_inventa_nome(nome):
 def test_idempotente(nome):
     resultado = limpar_nome_cliente(nome)
     assert limpar_nome_cliente(resultado) == resultado
+
+
+@pytest.mark.parametrize(
+    "entrada,saida",
+    [
+        ("Ana-Quint---Silva", "Ana Silva"),
+        ("-Quint---Ana Silva", "Ana Silva"),
+        ("Ana --Quintrg-- Silva", "Ana Silva"),
+        ("Ana --Quint Rg Silva", "Ana Silva"),
+        ("Ana -Ag Silva", "Ana Silva"),
+        ("Ana -Ag -Quint---Silva", "Ana Silva"),
+        ("Ana -Quint---RG Silva", "Ana Silva"),
+        ("Ana-Quintana Silva", "Ana-Quintana Silva"),
+        ("Ana-Aguiar Silva", "Ana-Aguiar Silva"),
+        ("Ana Quint Silva", "Ana Quint Silva"),
+        ("Ana -Agatha", "Ana -Agatha"),
+        ("Ana --Quint-RGomes", "Ana RGomes"),
+        ("Nome desconhecido --Quint---", None),
+        ("-Quint---", None),
+    ],
+)
+def test_marcadores_internos(entrada, saida):
+    assert limpar_nome_cliente(entrada) == saida
+    assert limpar_nome_cliente(saida) == saida
