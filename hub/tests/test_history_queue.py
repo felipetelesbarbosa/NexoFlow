@@ -201,6 +201,67 @@ class QueueTests(unittest.TestCase):
         )
         self.assertEqual(self.q.summary()["janelas"], {"pendente": 1, "revisao": 2})
 
+    def test_reducao_elimina_pagina_e_reabre_primeira_sem_apagar_provas(self):
+        self.add()
+        self.run_tick(lambda q, p, t: (200, payload(q, p, 2, [1])), n=1)
+        anterior = self.db.execute(
+            "SELECT recibo FROM fila_paginas WHERE janela=1 AND pagina=1"
+        ).fetchone()
+        # Um erro, uma resposta incompleta ou outro cursor não provam redução.
+        for campo, valor in [
+            ("totalPaginas", 2),
+            ("limite", 2),
+            ("pagina", 1),
+            ("totalRegistros", True),
+            ("pedidos", [order(1)]),
+        ]:
+
+            def invalida(q, p, t, campo=campo, valor=valor):
+                return 200, payload(q, p, 1, []) | {campo: valor}
+
+            self.assertEqual(self.run_tick(invalida)["janelas"], {"pendente": 1})
+            self.t += 21601
+        s = self.run_tick(lambda q, p, t: (200, payload(q, p, 1, [])))
+        self.assertEqual(s["janelas"], {"revisao": 1, "pendente": 1})
+        self.assertFalse(s["cobertura_comercial_confirmada"])
+        self.assertIsNone(self.q.due(self.t + 1799))
+        self.db.close()
+        self.db = sqlite3.connect(self.path)
+        self.q = HistoryQueue(self.db)
+        self.t += 1800
+        proxima = self.q.due(self.t)
+        self.assertEqual((proxima[3], proxima[7]), (2, 1))
+        final = self.run_tick(lambda q, p, t: (200, payload(q, p, 1, [2])))
+        self.assertEqual(final["janelas"], {"revisao": 1, "observada": 1})
+        self.assertFalse(final["publicado"])
+        self.assertEqual(
+            anterior,
+            self.db.execute(
+                "SELECT recibo FROM fila_paginas WHERE janela=1 AND pagina=1"
+            ).fetchone(),
+        )
+        self.assertEqual(
+            self.db.execute(
+                "SELECT janela,pedido FROM fila_pedidos ORDER BY janela"
+            ).fetchall(),
+            [(1, "1"), (2, "2")],
+        )
+
+    def test_reducao_superada_por_outra_sessao_preserva_fechamento(self):
+        self.add()
+        self.run_tick(lambda q, p, t: (200, payload(q, p, 2, [1])), n=1)
+
+        def ler(q, p, t):
+            with closing(sqlite3.connect(self.path)) as db:
+                outra = HistoryQueue(db)
+                outra.accept(outra.due(self.t), payload(q, p, 2, [2]), NOW)
+            return 200, payload(q, p, 1, [])
+
+        s = self.run_tick(ler)
+        self.assertEqual(s["janelas"], {"observada": 1})
+        self.assertEqual(s["respostas_superadas"], 1)
+        self.assertFalse(s["publicado"])
+
     def test_404_only_official_empty_and_429_stop(self):
         self.add()
         self.add("2026-11-30T11:00:00", A)
@@ -236,6 +297,48 @@ class QueueTests(unittest.TestCase):
                 "SELECT 1 FROM fila_janelas WHERE fim=?", ("2026-11-30T15:00:00",)
             ).fetchone()
         )
+
+    def test_formato_milisegundos_mesmo_recorte(self):
+        self.add()
+        self.run_tick(lambda *args: (500, None))
+        self.t += 21601
+        consultas = []
+
+        def ler(q, p, t):
+            consultas.append((q.start, q.api_end))
+            return 200, payload(q, p, 1, [1])
+
+        saida = self.run_tick(ler, n=1)
+        self.assertEqual(consultas, [(A + ".000", B + ".000")])
+        self.assertEqual(saida["janelas"], {"observada": 1})
+        self.assertFalse(saida["cobertura_comercial_confirmada"])
+
+    def test_formato_nao_baixa_por_vazio_nem_troca_geracao(self):
+        self.add()
+        self.run_tick(lambda *args: (500, None))
+        self.t += 21601
+        saida = self.run_tick(
+            lambda q, p, t: (
+                404,
+                empty_history_envelope(404, HISTORY_EMPTY_MESSAGE, p, q.limit),
+            )
+        )
+        self.assertEqual(saida["janelas"], {"pendente": 1})
+        self.assertEqual(saida["pendencias"], {"HTTP_404": 1})
+
+    def test_gateway_preserva_pagina_e_geracao(self):
+        self.add(limit=10)
+        for code in (502, 503, 504):
+            with self.subTest(code=code):
+                resultado = self.run_tick(lambda *args, code=code: (code, None))
+                self.assertEqual(resultado["janelas"], {"pendente": 1})
+                self.assertEqual(resultado["consultas_rodada"], 1)
+                self.assertIsNone(self.q.due(self.t))
+                self.t += 21601
+                self.assertEqual(self.q.due(self.t)[3:5], (1, 10))
+        resultado = self.run_tick(lambda q, p, t: (200, payload(q, p, 1, [1])))
+        self.assertEqual(resultado["janelas"], {"observada": 1})
+        self.assertFalse(resultado["cobertura_comercial_confirmada"])
 
     def test_timeout_and_other_window(self):
         self.add()

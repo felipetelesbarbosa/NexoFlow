@@ -7,6 +7,7 @@ observações; mesmo com cardinalidade fechada não autorizam READY nem mutaçõ
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from contextlib import closing
@@ -56,6 +57,25 @@ def _text(dt):
     return dt.isoformat(timespec="seconds")
 
 
+def _pagina_removida(payload, page, limit):
+    # Só evidencia mudança de paginação. Nunca vale como página lida.
+    if not isinstance(payload, dict) or payload.get("pedidos") != []:
+        return False
+    if any(
+        type(payload.get(key)) is not int
+        for key in ("pagina", "limite", "totalRegistros", "totalPaginas")
+    ):
+        return False
+    total, pages = payload["totalRegistros"], payload["totalPaginas"]
+    return (
+        payload["pagina"] == page
+        and payload["limite"] == limit
+        and total >= 0
+        and (pages == (total + limit - 1) // limit or (total == 0 and pages == 1))
+        and page > max(1, pages)
+    )
+
+
 class HistoryQueue:
     def __init__(self, db):
         self.db = db
@@ -96,14 +116,20 @@ class HistoryQueue:
                         self._new(a, b, 1, 10)
                     first = second
 
-    def due(self, now):
+    def due(self, now, *, mais_antiga=False):
         return self.db.execute(
             """SELECT j.id,j.inicio,j.fim,j.geracao,j.limite,j.total,j.paginas,
-                                      p.pagina,p.tentativas
+                                      p.pagina,p.tentativas,p.retomar
             FROM fila_janelas j JOIN fila_paginas p ON p.janela=j.id
             WHERE j.estado='pendente' AND p.estado='pendente' AND p.retomar<=?
-            ORDER BY p.tentativas, j.fim DESC,p.pagina LIMIT 1""",
-            (now,),
+              AND NOT EXISTS (
+                SELECT 1 FROM fila_janelas nova
+                WHERE nova.inicio=j.inicio AND nova.fim=j.fim
+                  AND nova.geracao>j.geracao)
+            ORDER BY CASE WHEN ? THEN CASE WHEN p.tentativas>0 THEN 0 ELSE 1 END END,
+                     CASE WHEN ? AND p.tentativas>0 THEN p.retomar END,
+                     p.tentativas, j.fim DESC,p.pagina LIMIT 1""",
+            (now, mais_antiga, mais_antiga),
         ).fetchone()
 
     def _ainda_pendente(self, row):
@@ -112,7 +138,7 @@ class HistoryQueue:
         self.db.execute("BEGIN IMMEDIATE")
         atual = self.db.execute(
             """SELECT j.id,j.inicio,j.fim,j.geracao,j.limite,j.total,j.paginas,
-                      p.pagina,p.tentativas
+                      p.pagina,p.tentativas,p.retomar
                FROM fila_janelas j JOIN fila_paginas p ON p.janela=j.id
                WHERE j.id=? AND p.pagina=? AND j.estado='pendente'
                  AND p.estado='pendente' AND NOT EXISTS (
@@ -168,7 +194,7 @@ class HistoryQueue:
         return quantidade == max(1, pages) and len(vistas) == total
 
     def _fail(self, row, now, http, reason, *, split=False):
-        ident, a, b, generation, limit, _, _, page, attempts = row
+        ident, a, b, generation, limit, _, _, page, attempts, _ = row
         delay = min(6 * 3600, 1800 * 2 ** min(attempts, 4))
         with self.db:
             if not self._ainda_pendente(row):
@@ -208,10 +234,21 @@ class HistoryQueue:
             expected_total,
             expected_pages,
             page,
-            attempts,
+            _,
+            _,
         ) = row
         query = HistoryQuery("FARMA", a, b, limit)
-        rows, total, pages = page_envelope(payload, query, page)
+        if (
+            http == 200
+            and expected_pages is not None
+            and page <= expected_pages
+            and _pagina_removida(payload, page, limit)
+        ):
+            # A página antiga saiu do intervalo. Recomeçar pela primeira na
+            # nova geração, sob a mesma conferência transacional de deriva.
+            rows, total, pages = [], payload["totalRegistros"], payload["totalPaginas"]
+        else:
+            rows, total, pages = page_envelope(payload, query, page)
         if pages > 500:
             raise ProbePending("FILA_LIMITE_DE_PAGINAS")
         if expected_total is not None and (total, pages) != (
@@ -354,25 +391,59 @@ def process(
     max_seconds=120,
     clock=time.time,
     monotonic=time.monotonic,
+    reservar_antigas=False,
 ):
     queue.superadas = 0
     deadline = monotonic() + max_seconds
     requests = 0
     while requests < max_requests and monotonic() < deadline:
-        row = queue.due(clock())
+        # A primeira vaga continua na política atual. Intercalar protege a
+        # leitura recente mesmo se o orçamento de tempo acabar antes da oitava.
+        antiga = reservar_antigas and requests in (1, 3, 5, 7)
+        row = queue.due(clock(), mais_antiga=antiga)
         if row is None:
             break
-        _, a, b, _, limit, _, _, page, _ = row
+        _, a, b, _, limit, _, _, page, _, _ = row
         query = HistoryQuery("FARMA", a, b, limit)
+        # Alternar a representação no próprio orçamento após erro de origem.
+        # Não mudar a hora civil, a geração, o tamanho ou a posição.
+        alternar = (
+            limit == 1
+            and row[8] % 2 == 1
+            and len(a) == len(b) == 19
+            and queue.db.execute(
+                "SELECT http FROM fila_paginas WHERE janela=? AND pagina=?",
+                (row[0], page),
+            ).fetchone()
+            == (500,)
+        )
+        if alternar:
+            query = HistoryQuery("FARMA", a + ".000", b + ".000", limit)
         requests += 1
         try:
             code, payload = reader(query, page, max(1, deadline - monotonic()))
             now = clock()
-            if payload is not None and code in (200, 404):
+            if alternar and (
+                code == 404
+                or (
+                    code == 200
+                    and (
+                        not isinstance(payload, dict)
+                        or not payload.get("pedidos")
+                        or (
+                            row[5] is not None
+                            and payload.get("totalRegistros") != row[5]
+                        )
+                    )
+                )
+            ):
+                reason = "HTTP_404" if code == 404 else "FORMATO_NAO_CONFIRMADO"
+                queue._fail(row, now, code, reason)
+            elif payload is not None and code in (200, 404):
                 queue.accept(row, payload, datetime.fromtimestamp(now, UTC), http=code)
             else:
-                queue._fail(row, now, code, f"HTTP_{code}", split=500 <= code <= 599)
-                if code in (401, 403, 429):
+                queue._fail(row, now, code, f"HTTP_{code}", split=code == 500)
+                if code in (401, 403, 429, 502, 503, 504):
                     break
         except ProbePending as exc:
             # Só motivos internos predefinidos. Nunca colocar texto do fornecedor na fila.
@@ -410,7 +481,11 @@ def tick(path, query, cutoff, execution_id=None, *, production, cooldown=None):
         with farmalider_client_from_worker(
             production=production, cooldown=cooldown
         ) as farm:
-            summary = process(queue, lambda q, p, t: _read_page(farm, q, p, t))
+            summary = process(
+                queue,
+                lambda q, p, t: _read_page(farm, q, p, t),
+                reservar_antigas=os.getenv("HUB_FARMA_HISTORY_OLD_QUOTA") == "4",
+            )
         summary |= {"recibo": receipt}
         with db:
             db.execute(
