@@ -55,3 +55,25 @@ def portar(modulo: str, original: bytes) -> bytes:
         raise ValueError("Resultado divergente")
     compile(nova, modulo, "exec")
     return nova
+
+
+def portar_datas(original: bytes) -> bytes:
+    """Replica apenas a reconsulta no leitor instalado com interface legada."""
+    from pathlib import Path
+
+    esperado = "df05cc27d1b470314ab06b85e2593359d4f7dfc8a7394c7c1ccf59a9d50c61bc"
+    if sha256(original).hexdigest() == esperado:
+        return original
+    codigo = portar("diario", original).decode()
+    arquivo = Path(__file__).resolve().parents[1] / "pedidos" / "leitura_diaria.py"
+    fonte = arquivo.read_text(encoding="utf-8")
+    inicio = fonte.index("    # Um GET adicional")
+    fim = fonte.index("    repetir = []", inicio)
+    codigo = codigo.replace("    repetir = []", fonte[inicio:fim] + "    repetir = []", 1)
+    ponto = "            status, resposta = pagina(tamanho, numero)\n"
+    bloco = fonte.split(ponto, 1)[1].split("        except (ValueError", 1)[0]
+    resultado = codigo.replace(ponto, ponto + bloco, 1).encode()
+    if sha256(resultado).hexdigest() != esperado:
+        raise ValueError("Porte de datas divergente")
+    compile(resultado, "diario", "exec")
+    return resultado

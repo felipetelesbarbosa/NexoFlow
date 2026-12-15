@@ -217,3 +217,9 @@ Usar `porte_retomada.portar(modulo, bytes_originais)` sobre a cópia privada de 
 O próximo Incremental confere hoje e até duas janelas antigas elegíveis, priorizando repasses. Preservar o prazo de releitura e os recibos. Analytics segue o coletor horário, com até três recortes incompletos por rodada e validação da âncora. Falha de transporte conserva a página. A auditoria natural de Recompra consulta novamente os estados não terminais. Falhas terminais mantêm o recibo parcial, sem reenvio. A ausência de uma posição ou de confirmação de entrega não autoriza preencher valores.
 
 Para voltar, restaurar a composição anterior do serviço afetado e recriar somente esse serviço com a imagem preservada. Restaurar o leitor de Histórico daquele ambiente e apontar somente a entrada correspondente de D+30 ao auditor anterior. Conferir saúde, segmento, banco e saldo antes de liberar nova rodada. Nunca restaurar dados comerciais sobre recibos mais novos.
+
+### Conferência de datas da posição pendente
+
+O leitor diário PET tenta outra representação apenas para uma posição individual já pendente com primeira posição comprovada, sob o mesmo orçamento. Após um 500 ou um 404 sem conteúdo confirmado, pode efetuar um GET adicional por dia com a data inicial e a data seguinte, sem horários. Conferir o segmento, o dia de emissão, o total, a posição, a identidade e a âncora antes de fechar o dia. Não aceitar linha da meia-noite seguinte, duplicata ou total divergente. A leitura original de controle permanece obrigatória.
+
+Um pedido válido em 200 tem precedência. Um 404 representa ausência no intervalo exato consultado, sem apagar pedidos ou posições conhecidos. Um 500 conserva a pendência por erro da origem. Não usar o mesmo dia sem horas nas duas pontas para comprovar ausência no dia civil. Para o leitor legado, usar `porte_retomada.portar_datas` sobre a cópia de cada ambiente e conferir os hashes antes de tocar na montagem.

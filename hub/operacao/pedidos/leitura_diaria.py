@@ -111,11 +111,55 @@ def ler_dia(
         observar_ancora(primeiro, linhas[0], "0" in lidos)
     revalidar = anterior.get("revalidar", {})
     fila = list(anterior["fila"])
+    # Um GET adicional por dia e somente para uma posição pendente na entrada.
+    # A meia-noite seguinte pode ser inclusiva. Validar no período original.
+    alternativa_usada = False
+    pendentes_entrada = {n for t, n in fila if t == 1}
+
+    def consultar_posicao(n):
+        from datetime import date, timedelta
+
+        class DatasCivis(HistoryQuery):
+            @property
+            def api_end(self):
+                return (date.fromisoformat(dia) + timedelta(days=1)).isoformat()
+
+        status, dados = ler(DatasCivis("PET", dia, dia, 1), n)
+        if status != 200 or dados is None:
+            return status, None
+        original = HistoryQuery("PET", dia, dia, 1)
+        linhas, contagem, _ = page_envelope(dados, original, n)
+        if contagem != total or len(linhas) != 1:
+            return 0, None
+        capa = linhas[0]["capa"]
+        oid = identity(capa["id"])
+        if (
+            capa.get("segmento", "").upper() != "PET"
+            or not original.contains(capa.get("emissao"))
+            or (n == 1) != (oid == primeiro)
+            or any(k != str(n - 1) and v == oid for k, v in lidos.items())
+            or lidos.get(str(n - 1), oid) != oid
+        ):
+            return 0, None
+        return 200, (linhas, contagem)
+
     repetir = []
     while fila and disponivel():
         tamanho, numero = fila.pop(0)
         try:
             status, resposta = pagina(tamanho, numero)
+            if (
+                segmento == "PET"
+                and tamanho == 1
+                and numero in pendentes_entrada
+                and lidos.get("0") == primeiro
+                and status in (404, 500)
+                and resposta is None
+                and not alternativa_usada
+                and disponivel()
+            ):
+                alternativa_usada = True
+                status, resposta = consultar_posicao(numero)
         except (ValueError, TimeoutError, OSError):
             status, resposta = 0, None
         if resposta is None:
