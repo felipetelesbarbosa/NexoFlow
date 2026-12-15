@@ -205,7 +205,11 @@ def main():
                         "hub/tests/test_orders.py",
                         "hub/tests/test_weni_events.py",
                         "hub/tests/test_history.py",
-                        *(["hub/tests/test_central.py"] if args.central else []),
+                        "hub/tests/test_meta_recovery.py",
+                        *(
+                            ["hub/tests/test_central.py", "hub/tests/test_metricas.py"]
+                            if args.central else []
+                        ),
                         "-q",
                     ],
                     cwd=ROOT,

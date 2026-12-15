@@ -120,3 +120,12 @@ Valide com os ensaios `dados_incompletos` e `resposta_incerta` do Incremental. C
 ### Ensaio Meta FARMA (paridade 1.5.64)
 
 Os cenários manuais do Incremental `meta_recuperacao` e `meta_consulta_direta_falha` usam dados fictícios de 07 e 09/11/2026. O worker executa `app/meta_ads_recovery.py` (mesma rotina usada por `meta_ads_native.sync_native_meta`) com um cliente de fixture sem rede, e guarda os resultados no checkpoint Analytics do banco operacional de homologação. A resposta direta omite impressões e mantém CTR e CPM indisponíveis; a falha de leitura preserva o fato anterior e registra pendência de anúncios. As demais etapas e os recibos de publicação continuam sintéticos. Não ativa o cliente Meta comercial nem grava no destino oficial.
+
+### Alcance do avaliador sintético e da CI
+
+Em `nexoflow_hub/core.py`, a evidência sintética passa por `orders.evaluate_order`. A soma inclui todos os itens do pedido exceto o lançamento de frete, contado uma vez pelo cabeçalho. A elegibilidade por produto para Recompra exige algum item humano na FARMA. PET mantém seus itens. O teste `test_pedido_integral_e_elegibilidade_independente` cobre as três composições nos dois perfis. Este contrato do piloto não atesta a projeção comercial instalada.
+
+
+### Contratos da Central e do Noturno
+
+A sessão autenticada inclui ambientes, permissão de gestão, papel e disponibilidade do Hub. A prova HTTP compara os campos exatos de administrador e convidado. O resumo do Noturno parcial deve expor apenas os motivos previstos na migração 007. No adaptador sintético, a releitura antes da aplicação exige o UUID revisado. Ausência ou troca interrompe o ensaio antes da aplicação ou publicação. Referência de testes no commit 74429b6, adaptada à base 8f351bf.

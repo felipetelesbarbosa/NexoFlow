@@ -78,6 +78,19 @@ def local_phone(value):
     return number[2:] if len(number) in {10, 11} else ""
 
 
+def has_repurchase_product(products: list[Item], segment: str) -> bool:
+    """A elegibilidade não altera a soma do pedido integral no piloto."""
+    return bool(
+        products
+        if segment == "PET"
+        else [
+            i
+            for i in products
+            if not is_animal_product({"produto_nome": i.name, "produto_codigo": i.code})
+        ]
+    )
+
+
 def evaluate_order(order: OrderEvidence | None, segment: str, now: datetime):
     def decision(state, reason):
         return {"estado": state, "motivo": reason, "venda": False, "recompra": False}
@@ -159,15 +172,7 @@ def evaluate_order(order: OrderEvidence | None, segment: str, now: datetime):
     products = [i for i in order.items if i not in shipping]
     if not products:
         return decision("pendente", "PRODUTOS_AUSENTES")
-    eligible = (
-        products
-        if segment == "PET"
-        else [
-            i
-            for i in products
-            if not is_animal_product({"produto_nome": i.name, "produto_codigo": i.code})
-        ]
-    )
+    eligible = has_repurchase_product(products, segment)
     clock = timing(
         order.date.astimezone(BUSINESS_TIMEZONE),
         now.astimezone(BUSINESS_TIMEZONE),
@@ -186,7 +191,7 @@ def evaluate_order(order: OrderEvidence | None, segment: str, now: datetime):
         "alerta_total_divergente": value + order.freight != order.billed,
         "dias_recompra": DAYS[segment],
         "evento": clock["event_at"],
-        "recompra": bool(eligible)
+        "recompra": eligible
         and clock["due_today"]
         and clock["scheduled_future"]
         and not blocked,

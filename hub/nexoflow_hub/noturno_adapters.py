@@ -207,6 +207,8 @@ class Adapters:
             current = self.get_contact(uuid=uid)
             if current is None:
                 raise RuntimeError("CONTATO_TESTE_AUSENTE")
+            if current.get("uuid") != uid:
+                raise RuntimeError("CONTATO_TESTE_DIVERGENTE")
             pending, _conflict = wu._prepare_frozen_plan_for_apply(plan, current, **groups)
             if pending is None:
                 raise RuntimeError("PLANO_TESTE_DIVERGENTE")

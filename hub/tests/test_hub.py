@@ -517,6 +517,33 @@ def test_noturno_n8n_observes_all_worker_stages():
         assert outputs[2][0]["node"] == nodes[f"{stage}_aguardar"]["name"]
 
 
+@pytest.mark.parametrize("contact", [None, {}, {"uuid": "outro"}])
+def test_noturno_bloqueia_contato_ausente_ou_trocado_apos_revisao(monkeypatch, contact):
+    import sys
+    from unittest.mock import Mock
+
+    from nexoflow_hub.noturno_adapters import Adapters
+
+    # Simula apenas os limites do adaptador. A releitura é obrigatória antes
+    # de enviar o contato para a rotina Windows ou publicar o recibo.
+    weni = Mock()
+    weni._prepare_frozen_plan_for_apply.return_value = (None, "conflito")
+    monkeypatch.setitem(sys.modules, "weni_update", weni)
+    adapter = Adapters.__new__(Adapters)
+    adapter.task = {"id": uuid4()}
+    adapter.scenario = "normal"
+    adapter.seed = Mock()
+    adapter.get_contact = Mock(return_value=contact)
+    adapter.publish = Mock()
+
+    with pytest.raises(RuntimeError, match="CONTATO_TESTE_"):
+        adapter.update()
+    adapter.get_contact.assert_called_once_with(uuid=adapter.uid("update"))
+    weni._prepare_frozen_plan_for_apply.assert_not_called()
+    weni._execute_contact_plan.assert_not_called()
+    adapter.publish.assert_not_called()
+
+
 def test_telemetria_registra_tentativas_e_nunca_guarda_urls_ou_corpos_privados(store):
     from nexoflow_hub.api_observability import read_consumption
 

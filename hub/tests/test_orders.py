@@ -129,3 +129,22 @@ def test_marketing_recency_and_segment_product_scope(order, segment, days):
     assert evaluate_order(veterinary, segment, at_day(order, days))["recompra"] == (
         segment == "PET"
     )
+
+
+@pytest.mark.parametrize("segment,days", [("FARMA", 25), ("PET", 30)])
+@pytest.mark.parametrize("composicao", ["humano", "animal", "misto"])
+def test_pedido_integral_e_elegibilidade_independente(order, segment, days, composicao):
+    humano = Item("h1", "Produto", Decimal(1), Decimal("20.00"))
+    animal = Item("v1", "Ração para gatos", Decimal(1), Decimal("28.50"))
+    itens = {
+        "humano": (replace(humano, total=Decimal("48.50")),),
+        "animal": (replace(animal, total=Decimal("48.50")),),
+        "misto": (humano, animal),
+    }[composicao]
+    atual = replace(order, segment=segment, items=(*itens, order.items[-1]))
+    resultado = evaluate_order(atual, segment, at_day(order, days))
+    assert resultado["venda"] is True
+    assert resultado["produtos"] == "48.50"
+    assert resultado["frete"] == "7.25"
+    assert resultado["faturamento"] == "55.75"
+    assert resultado["recompra"] is (segment == "PET" or composicao != "animal")
