@@ -112,3 +112,9 @@ Valide com os ensaios `dados_incompletos` e `resposta_incerta` do Incremental. C
 ### Ensaio Meta FARMA (paridade 1.5.64)
 
 Os cenários manuais do Incremental `meta_recuperacao` e `meta_consulta_direta_falha` usam dados fictícios de 07 e 09/11/2026. O worker executa `app/meta_ads_recovery.py` (mesma rotina usada por `meta_ads_native.sync_native_meta`) com um cliente de fixture sem rede, e guarda os resultados no checkpoint Analytics do banco operacional de homologação. A resposta direta omite impressões e mantém CTR e CPM indisponíveis; a falha de leitura preserva o fato anterior e registra pendência de anúncios. As demais etapas e os recibos de publicação continuam sintéticos. Não ativa o cliente Meta comercial nem grava no destino oficial.
+
+### Nomes no Métricas
+
+Na Central com a árvore privada compatível, execute `python scripts/portar_nomes_metricas.py ORIGEM DESTINO` em cópia isolada do diretório de módulos. O porte confere os três hashes, exige destino novo e prepara somente os módulos da API. Construa sobre a mesma imagem. Para retorno, selecione a imagem anterior. Não substitua a árvore privada com um checkout incompleto.
+
+O leitor usa o cadastro autorizado do segmento e ambiente. Remova as anotações finais também na pesquisa, preservando o identificador do comprador e os valores. Se faltar nome nas linhas ou destaques da página, sinalize a conferência para os perfis autorizados. Perfis restritos continuam sem nomes. Confira pedidos, base, destaques e pesquisa, inclusive após mudança de página e de ambiente. Ausência de nome não cancela uma venda.

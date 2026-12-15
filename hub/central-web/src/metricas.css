@@ -62,7 +62,7 @@
   font-weight: 650;
 }
 .metricas-page-picker { display: none; }
-@media (max-width: 850px) {
+@media screen and (max-width: 850px) {
   .metricas-pages > a { display: none; }
   .metricas-page-picker {
     display: flex;
@@ -134,7 +134,7 @@
 .metricas-kpis, .metricas-graphs { display: grid; gap: 12px; min-width: 0; }
 .metricas-kpis { grid-template-columns: repeat(auto-fit, minmax(min(100%, 178px), 1fr)); }
 .metricas-graphs { grid-template-columns: minmax(0, 1fr); }
-@media (min-width: 1100px) {
+@media screen and (min-width: 1100px) {
   .metricas-graphs { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
 }
 .metrica-card {
@@ -197,32 +197,21 @@
 .metricas-table td.metricas-table-empty { text-align: left; color: var(--muted); white-space: normal; }
 
 @page { size: A4 portrait; margin: 12mm; }
-@page relatorio-vendas { size: A4 portrait; margin: 12mm; }
+@page relatorio-vendas { size: A4 portrait; margin: 12mm; background-color: var(--canvas); }
 @media print {
-  html:has(.metricas) { page: relatorio-vendas; color-scheme: light; background: #fff !important; }
-  :root:has(.metricas), :root[data-tema="grafite"]:has(.metricas) {
-    --canvas: #fff;
-    --panel: #fff;
-    --text: #1e2938;
-    --heading: #121c2a;
-    --soft: #344253;
-    --muted: #506074;
-    --line: #cfd7e2;
-    --thead: #eef2f7;
-    --blue: #0036d6;
-    --accent: #0051fa;
-    --active: #e6efff;
+  html:has(.metricas) {
+    page: relatorio-vendas;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
-  .metricas-page:has(.metricas) {
-    min-height: 0;
-    background: #fff;
-  }
+  :root:not([data-tema="grafite"]):has(.metricas) { --canvas: #fff; }
+  .metricas-page:has(.metricas) { min-height: 0; }
   .metricas-page:has(.metricas) > :is(.metricas-topbar, .skip),
   .metricas-export, .metricas-filter, .metricas-graph-controls, .metricas-search { display: none; }
-  html:has(.metricas) body, html:has(.metricas) #root { background: #fff; margin: 0; padding: 0; }
+  html:has(.metricas) body, html:has(.metricas) #root { margin: 0; padding: 0; }
   .metricas-page:has(.metricas) main { width: 100%; max-width: none; margin: 0; padding: 3mm 4mm; box-sizing: border-box; }
   .metricas-kicker .metricas-print-name { display: inline; padding: 0; font-size: inherit; background: none; }
-  .metricas { display: block; width: 100%; max-width: 100%; print-color-adjust: exact; }
+  .metricas { display: block; width: 100%; max-width: 100%; }
   .metricas-heading h1 { font-size: 24pt; }
   .metricas-source { overflow-wrap: anywhere; }
   .metrica-card { padding: 9px; }
@@ -231,18 +220,94 @@
   .metricas-breakdown > div { grid-template-columns: minmax(0, 1fr) minmax(0, auto); }
   .metricas-breakdown dd { overflow-wrap: anywhere; }
   .metricas-table { table-layout: fixed; font-size: 9pt; }
-  .metricas-table th, .metricas-table td { padding: 5px 4px; white-space: normal; overflow-wrap: anywhere; }
+  .metricas-table th, .metricas-table td { padding: 4px; white-space: normal; overflow-wrap: anywhere; }
   .metricas-table th:first-child { width: 18%; }
   .metricas-table th:nth-child(2) { width: 12%; }
   .metricas-table th:nth-child(n+3) { width: 23.333%; }
   .metricas-report-table th:nth-child(n) { width: auto; }
   .metricas-report-table th:first-child { width: 27%; }
+  /* Receita histórica é a penúltima coluna na prévia e na tabela instalada. */
+  .metricas [aria-label="Base de clientes"] .metricas-table thead th:is(:nth-child(3), :nth-child(5)):nth-last-child(2) {
+    width: 18ch;
+  }
+  .metricas [aria-label="Base de clientes"] .metricas-table tbody td:is(:nth-child(3), :nth-child(5)):nth-last-child(2) {
+    white-space: nowrap;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
   .metricas > * { margin-bottom: 12px; }
   .metricas-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .metricas-kpis-anuncios { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .metricas-graphs { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
   .metricas-kpis, .metricas-graphs, .metricas-table tr { break-inside: avoid; }
+  /* Evita que uma ou duas linhas da tabela acabem sozinhas na última folha. */
+  .metricas-table tbody tr:nth-last-child(-n+3):not(:last-child) { break-after: avoid-page; }
   .metricas-chart { height: 160px; }
   .metricas-table-wrap { overflow: visible; }
   .metricas-detail h2 { break-after: avoid; }
   .metricas-table thead { display: table-header-group; }
+}
+
+@media print {
+  /* Somente o detalhamento de mídia tem oito colunas e três valores monetários. */
+  .metricas-table.metricas-ads { table-layout: auto; font-size: 8pt; }
+  .metricas-ads th, .metricas-ads td { padding: 4px 2px; }
+  .metricas-ads th:first-child { width: 18%; }
+  .metricas-ads thead th { word-break: normal; overflow-wrap: normal; }
+  .metricas-ads td.metricas-preco { white-space: nowrap; overflow-wrap: normal; }
+}
+
+@media print {
+  /* Valores maiores precisam de mais espaço do que oito colunas permitem. */
+  .metricas-ads-extensa, .metricas-ads-extensa tbody { display: block; }
+  .metricas-ads-extensa thead { display: none; }
+  .metricas-ads-extensa tbody tr {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    border-bottom: 1pt solid var(--line); break-inside: avoid;
+  }
+  .metricas-ads-extensa tbody tr > :is(th, td)[data-campo] {
+    display: block; width: auto; text-align: left; min-width: 0;
+    padding: 3px 6px; font-size: 9pt;
+  }
+  .metricas-ads-extensa tbody th { grid-column: span 2; }
+  .metricas-ads-extensa [data-campo]::before {
+    display: block; content: attr(data-campo); font-size: 8pt; font-weight: 600;
+    color: var(--muted);
+  }
+}
+
+/* A versão instalada usa seis colunas para o resumo por anúncio. */
+@media print {
+  .metricas-kpis[aria-label="Indicadores de anúncios"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  [aria-label="Resultados por anúncio"] table:has(thead th:nth-child(6):last-child) {
+    width: 100%;
+    min-width: 0;
+    table-layout: auto;
+    font-size: 8pt;
+  }
+  [aria-label="Resultados por anúncio"] table:has(thead th:nth-child(6):last-child) :is(th, td) {
+    font-size: 8pt;
+    padding: 4px 2px;
+  }
+  [aria-label="Resultados por anúncio"] table:has(thead th:nth-child(6):last-child) tbody :is(th,td):is(:nth-child(3),:nth-child(6)) {
+    white-space: nowrap;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+}
+
+@media print {
+  /* Faturamento e produtos podem ocupar mais de um quarto da largura A4. */
+  .metricas-kpis[aria-label="Indicadores de vendas"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .vendas-extensas :is(th, td) {
+    font-size: 7.5pt;
+    padding-inline: 2px;
+  }
+  .vendas-extensas td:nth-child(n+2) { white-space: nowrap; }
+  .vendas-extensas th:first-child { width: 12%; }
+  .vendas-extensas th:nth-child(n+3) { width: 25.33%; }
 }

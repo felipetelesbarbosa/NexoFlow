@@ -589,7 +589,7 @@ test("Vendas FARMA abre em outra aba, mostra os indicadores e imprime no celular
   await context.route("**/api/central/v1/metricas/vendas?*", (route) => {
     const params = new URL(route.request().url()).searchParams;
     const inicio = params.get("inicio"), fim = params.get("fim");
-    const empty = inicio === "2025-01-01";
+    const empty = inicio === "2025-01-01" || inicio === "2026-12-06";
     const totals = {
       pedidos: empty ? 0 : 2,
       produtos_centavos: empty ? 0 : 10100,
@@ -599,7 +599,8 @@ test("Vendas FARMA abre em outra aba, mostra os indicadores e imprime no celular
     return route.fulfill({ json: {
       inicio, fim, segmento: "FARMA", fonte: "data_studio_producao",
       revisao: "f3f4cbfd-eb3d-4c37-973c-b17190c3fe27", versao: 61,
-      totais: totals, dias: empty ? [] : [{ data: inicio, ...totals }],
+      totais: totals, dias: empty && inicio === "2025-01-01" ? [] : [{ data: inicio, ...totals }],
+      cobertura: inicio === "2026-12-06" ? { dias: [{ data: inicio, situacao: "sem_cobertura" }] } : undefined,
     } });
   });
   await central.goto("/#geral");
@@ -649,8 +650,18 @@ test("Vendas FARMA abre em outra aba, mostra os indicadores e imprime no celular
   await page.getByLabel("Início", { exact: true }).fill("2025-01-01");
   await page.getByLabel("Fim", { exact: true }).fill("2025-01-02");
   await page.getByRole("button", { name: "Aplicar período" }).click();
-  await expect(page.getByText("Sem vendas registradas na revisão para este período.")).toBeVisible();
-  await expect(kpis).toContainText("0,00");
+  await expect(page.getByText("Sem cobertura de vendas confirmada no período.")).toBeVisible();
+  await expect(kpis).not.toContainText("0,00");
+  await page.getByLabel("Início", { exact: true }).fill("2026-12-06");
+  await page.getByLabel("Fim", { exact: true }).fill("2026-12-06");
+  await page.getByRole("button", { name: "Aplicar período" }).click();
+  await expect(page.getByText("06/12/2026 a 06/12/2026 · Belém")).toBeVisible();
+  await expect(kpis.getByText("Em análise")).toHaveCount(4);
+  await expect(page.locator(".metricas-chart")).toHaveCount(0);
+  await page.emulateMedia({ media: "print" });
+  await expect(page.getByText("Sem cobertura de vendas confirmada no período.")).toBeVisible();
+  await expect(kpis).not.toContainText("0,00");
+  await page.emulateMedia({ media: "screen" });
   await back.click();
   await expect(page).toHaveURL(/#geral$/);
   await expect(page.getByRole("heading", { name: "Visão geral" })).toBeVisible();
@@ -780,7 +791,7 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
   const valor = {
     conta: "101", moeda: "BRL", fuso: "America/Belem", atribuicao: "7 dias",
     investimento: "251.02", conversas: "70", pedidos: 3, receita_centavos: 46120,
-    primeiras_compras: 2, novos_clientes_historicos: 2, cac_historico_centavos: 12551, cpa_centavos: 8367, roas: "1.84", cac_centavos: 12551,
+    compradores: 3, primeiras_compras: 2, novos_clientes_historicos: 2, cac_historico_centavos: 12551, cpa_centavos: 8367, roas: "1.84", cac_centavos: 8367,
     cobertura_parcial: true, conversas_parciais: false,
   };
   const buscas = [];
@@ -792,10 +803,12 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
       revisao: "f3f4cbfd-eb3d-4c37-973c-b17190c3fe27", versao: 15,
     };
     if (pathname.endsWith("/pedidos-anuncios")) {
+      expect(searchParams.get("revisao")).toBe(report.revisao);
+      if (searchParams.get("identificador") === "999") return route.fulfill({ status: 409 });
       buscas.push([searchParams.get("tipo"), searchParams.get("identificador")]);
-      return route.fulfill({ json: { ...report, encontrado: true, cobertura: "parcial", limitado: false,
-        pedidos: [{ anuncio: "789", campanha: "Campanha de teste", conversa: report.inicio,
-          emissao: report.inicio, vinculo: "posterior", receita_centavos: 14900 }],
+      return route.fulfill({ json: { ...report, fonte_disponivel: true, encontrado: true, cobertura: "parcial", limitado: false,
+        pedidos: [{ anuncio: "789", campanha: "Campanha de teste", clique: report.fim, conversa: report.fim,
+          emissao: "2026-12-01", vinculo: "posterior", receita_centavos: 14900 }],
       } });
     }
     if (pathname.endsWith("/anuncios")) return route.fulfill({ json: {
@@ -818,15 +831,33 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
   await expect(menu.locator("option")).toHaveCount(9);
   const cards = page.getByRole("region", { name: "Indicadores de anúncios" });
   for (const [label, amount] of [["Investimento", "251,02"], ["Receita atribuída", "461,20"],
-    ["Pedidos atribuídos", "3"], ["Conversas iniciadas", "70"], ["CPA", "83,67"], ["ROAS", "1,84×"], ["CAC de novos clientes", "125,51"]]) {
+    ["Pedidos atribuídos", "3"], ["Conversas iniciadas", "70"], ["CPA", "83,67"], ["ROAS", "1,84×"],
+    ["Compradores distintos", "3"], ["CAC do período", "83,67"], ["CAC de novos clientes", "125,51"]]) {
     await expect(cards.locator("article").filter({ has: page.getByRole("heading", { name: label, exact: true }) })).toContainText(amount);
   }
   await expect(page.getByText(/Dados parciais/)).toBeVisible();
   await expect(page.getByRole("heading", { name: "5 anúncios com maior investimento" })).toBeVisible();
+  await expect(page.getByRole("row", { name: /Campanha de teste/ })).toContainText("83,67");
+  await expect(page.getByText(/Apuração preliminar por data do clique/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  // Mesmo se um retorno antigo incluir custos, a parte não identificada
+  // da mídia impede combinar o subtotal com os pedidos de todo o grupo.
+  valor.investimento_ambiguo = true;
+  await page.reload();
+  await expect(page.getByText(/Falta identificar alguns anúncios/)).toBeVisible();
+  await expect(cards.locator("article").filter({ hasText: "Investimento confirmado" })).toContainText("251,02");
+  await expect(cards.locator("article").filter({ hasText: "Cálculo pendente" })).toHaveCount(4);
+  await expect(cards.locator("article").filter({ hasText: "Receita atribuída" })).toContainText("461,20");
+  delete valor.investimento_ambiguo;
+  // A API anterior não expunha o divisor do CAC do período.
+  delete valor.compradores;
   await page.getByLabel("Início", { exact: true }).fill("2026-11-01");
   await page.getByLabel("Fim", { exact: true }).fill("2026-11-24");
   await page.getByRole("button", { name: "Aplicar período" }).click();
-  await expect(page.getByText("01/11/2026 a 24/11/2026 · Belém")).toBeVisible();
+  await expect(page.getByText("01/11/2026 a 24/11/2026 · Fuso da conta Meta")).toBeVisible();
+  await expect(cards.locator("article").filter({ hasText: "CAC do período" })).toContainText("Cálculo pendente");
+  await expect(page.getByText(/Falta identificar os compradores/)).toBeVisible();
+  await expect(cards.locator("article").filter({ hasText: "Receita atribuída" })).toContainText("461,20");
 
   await menu.selectOption("pedidos-dos-anuncios");
   await expect(page.getByRole("heading", { name: "Pedidos dos Anúncios" })).toBeVisible();
@@ -837,8 +868,13 @@ test("Métricas navega nas nove abas e filtra pedidos de anúncios por identific
     await page.getByRole("button", { name: "Buscar pedidos" }).click();
     await expect(page.getByText("01/11/2026 a 24/11/2026 · ID " + id)).toBeVisible();
     await expect(page.getByRole("cell", { name: /149,00/ })).toBeVisible();
+    await expect(page.getByRole("cell", { name: "01/12/2026" })).toBeVisible();
   }
   expect(buscas).toEqual([["campanha", "123"], ["grupo", "456"], ["anuncio", "789"]]);
+  await page.getByLabel("ID na Meta").fill("999");
+  await page.getByRole("button", { name: "Buscar pedidos" }).click();
+  await expect(page.getByText(/Volte a Anúncios e confira os novos totais/)).toBeVisible();
+  await expect(page.getByRole("cell", { name: /149,00/ })).toHaveCount(0);
 
   for (const [slug, titulo] of [["resumo", "Resumo"], ["vendas", "Vendas"], ["clientes", "Meus clientes"],
     ["pedidos-por-cliente", "Pedidos por cliente"], ["produtos", "Produtos mais vendidos"], ["abc", "Curva ABC"], ["base", "Base de clientes"]]) {

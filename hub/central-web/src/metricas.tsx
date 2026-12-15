@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Banknote, CalendarDays, Package, Printer, ShoppingBag, Truck } from "lucide-react";
 import { dataLocal } from "./resumo";
 import { paginasMetricas, previas } from "./metricas-paginas";
 import type { PaginaMetricas } from "./metricas-paginas";
-import { Anuncios, PedidosAnuncios, PreviaMetricas, Produtos, conferirPublicacao, lerAnuncios, lerProdutos } from "./metricas-relatorios";
-import type { RelatorioAnuncios, RelatorioProdutos } from "./metricas-relatorios";
+import {
+  Anuncios, PedidosAnuncios, PreviaMetricas, Produtos, conferirPublicacao, dataValida,
+  fixarPublicacao, lerAnuncios, lerProdutos, periodoValido, procedencia, reiniciarLeitura,
+} from "./metricas-relatorios";
+import type { Periodo, Publicacao, Referencia, RelatorioAnuncios, RelatorioProdutos } from "./metricas-relatorios";
 import "./metricas.css";
 
 type Totais = {
@@ -14,41 +17,98 @@ type Totais = {
   faturamento_centavos: number;
 };
 type Dia = Totais & { data: string };
-type Periodo = { inicio: string; fim: string };
-type Vendas = Periodo & {
-  segmento: "FARMA";
-  fonte: "data_studio_producao";
-  revisao: string;
-  versao: number;
+type Vendas = Publicacao & {
   totais: Totais;
   dias: Dia[];
+  cobertura?: { dias: { data: string; situacao: string; funcionamento?: "aberto" | "fechado" | "programado";
+    pedidos_pendentes?: number; vinculos_pendentes?: number; quantidade_desconhecida?: boolean }[] };
 };
 type Indicador = "faturamento_centavos" | "pedidos";
 
 const numeros = new Intl.NumberFormat("pt-BR");
-const reais = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const abreviado = new Intl.NumberFormat("pt-BR", { notation: "compact", maximumFractionDigits: 1 });
 const percentual = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 1 });
-const dinheiro = (centavos: number) => reais.format(centavos / 100);
+// Os totais validados são inteiros seguros. Dividi-los em ponto flutuante
+// antes da formatação pode alterar o último centavo.
+function dinheiro(centavos: number) {
+  const valor = BigInt(centavos);
+  const fracao = String(valor % 100n).padStart(2, "0");
+  return `R$\u00a0${numeros.format(valor / 100n)},${fracao}`;
+}
 const dataBr = (data: string) => data.split("-").reverse().join("/");
 const umDia = 86400000;
+const emissaoFutura = "Há pedidos com data de emissão futura em Belém. Confira a origem antes de consolidar as vendas.";
+
+function intervalos(dias: string[]) {
+  const grupos: { inicio: string; fim: string }[] = [];
+  for (const dia of dias) {
+    const anterior = grupos.at(-1);
+    if (anterior && Date.parse(dia) - Date.parse(anterior.fim) === umDia) {
+      anterior.fim = dia;
+    } else {
+      grupos.push({ inicio: dia, fim: dia });
+    }
+  }
+  return grupos.map(({ inicio, fim }) => inicio === fim
+    ? dataBr(inicio) : `${dataBr(inicio)} a ${dataBr(fim)}`).join(", ");
+}
 
 function lerVendas(data: Vendas, periodo: Periodo) {
+  conferirPublicacao(data, periodo);
   const valido = (row: Totais) =>
     Number.isSafeInteger(row?.pedidos) && row.pedidos >= 0 &&
-    Number.isSafeInteger(row.produtos_centavos) && Number.isSafeInteger(row.frete_centavos) &&
+    Number.isSafeInteger(row.produtos_centavos) && row.produtos_centavos >= 0 &&
+    Number.isSafeInteger(row.frete_centavos) && row.frete_centavos >= 0 &&
+    (row.pedidos > 0 || row.faturamento_centavos === 0) &&
     Number.isSafeInteger(row.faturamento_centavos) &&
     row.produtos_centavos + row.frete_centavos === row.faturamento_centavos;
-  if (data?.segmento !== "FARMA" || data.fonte !== "data_studio_producao" ||
-      data.inicio !== periodo.inicio || data.fim !== periodo.fim ||
-      typeof data.revisao !== "string" || !/^[\da-f-]{36}$/i.test(data.revisao) ||
-      !Number.isSafeInteger(data.versao) || data.versao < 1 ||
-      !valido(data.totais) || !Array.isArray(data.dias) || data.dias.length > 366 ||
-      data.dias.some((dia, i) => !valido(dia) || !/^\d{4}-\d{2}-\d{2}$/.test(dia.data) ||
+  if (!valido(data.totais) || !Array.isArray(data.dias) || data.dias.length > 366 ||
+      data.dias.some((dia, i) => !valido(dia) || !dataValida(dia.data) ||
         dia.data < data.inicio || dia.data > data.fim || (i > 0 && data.dias[i - 1].data >= dia.data))) {
     throw new Error("A fonte devolveu uma resposta incompatível.");
   }
-  return data;
+  for (const campo of ["pedidos", "produtos_centavos", "frete_centavos", "faturamento_centavos"] as const) {
+    const soma = data.dias.reduce((total, dia) => total + BigInt(dia[campo]), 0n);
+    if (soma !== BigInt(data.totais[campo])) throw new Error("O total diverge das vendas por dia.");
+  }
+  const leituras = data.cobertura?.dias ?? [];
+  if (!Array.isArray(leituras) || leituras.length > 366 ||
+      leituras.some(d => !d || !dataValida(d.data) || d.data < data.inicio || d.data > data.fim ||
+        typeof d.situacao !== "string" ||
+        (d.funcionamento != null && !["aberto", "fechado", "programado"].includes(d.funcionamento)) ||
+        (d.quantidade_desconhecida != null && typeof d.quantidade_desconhecida !== "boolean") ||
+        [d.pedidos_pendentes, d.vinculos_pendentes].some(n => n != null && (!Number.isSafeInteger(n) || n < 0))) ||
+      new Set(leituras.map(d => d.data)).size !== leituras.length) {
+    throw new Error("Não foi possível conferir a cobertura dos dias.");
+  }
+  const hoje = dataLocal(new Date());
+  if (data.dias.some(d => d.pedidos > 0 && d.data > hoje)) throw new Error(emissaoFutura);
+  // O zero diário depende da cobertura, mesmo quando a visão omite o dia.
+  // Preservar as vendas parciais e não transformar um fechamento em venda zero.
+  const porDia = new Map(data.dias.filter(d => d.pedidos > 0).map(d => [d.data, d]));
+  let completos = 0;
+  const fechados: string[] = [];
+  const situacoes = new Map(leituras.map(d => [d.data, d.situacao]));
+  const semCobertura: string[] = [];
+  for (let cursor = Date.parse(data.inicio); cursor <= Date.parse(data.fim); cursor += umDia) {
+    const dia = new Date(cursor).toISOString().slice(0, 10);
+    const situacao = situacoes.get(dia);
+    if (dia <= hoje && (!situacao || situacao === "sem_cobertura")) semCobertura.push(dia);
+  }
+  for (const d of leituras) {
+    if (d.situacao !== "completo" || d.data >= hoje || d.pedidos_pendentes ||
+        d.vinculos_pendentes || d.quantidade_desconhecida) continue;
+    const venda = porDia.has(d.data);
+    if (venda && d.funcionamento === "fechado") continue;
+    completos++;
+    if (d.funcionamento === "fechado") fechados.push(d.data);
+    if (!venda && d.funcionamento !== "fechado") {
+      porDia.set(d.data, { data: d.data, pedidos: 0, produtos_centavos: 0, frete_centavos: 0, faturamento_centavos: 0 });
+    }
+  }
+  const dias = Array.from(porDia.values()).sort((a, b) => a.data.localeCompare(b.data));
+  return { ...data, dias, semCobertura, fechados: fechados.sort(), futuro: data.fim > hoje,
+    integral: completos === 1 + (Date.parse(data.fim) - Date.parse(data.inicio)) / umDia };
 }
 
 function serie(report: Vendas, indicador: Indicador) {
@@ -87,10 +147,9 @@ function GraficoVendas({ report, indicador }: { report: Vendas; indicador: Indic
       node.height = Math.round(height * scale);
       ctx.scale(scale, scale);
       const vars = getComputedStyle(node);
-      const printing = window.matchMedia("print").matches;
-      const ink = printing ? "#344253" : vars.getPropertyValue("--muted").trim();
-      const grid = printing ? "#cbd4df" : vars.getPropertyValue("--chart-grid").trim();
-      const accent = printing ? "#0051fa" : vars.getPropertyValue("--accent").trim();
+      const ink = vars.getPropertyValue("--muted").trim();
+      const grid = vars.getPropertyValue("--chart-grid").trim();
+      const accent = vars.getPropertyValue("--accent").trim();
       const left = 50, right = width - 15, top = 16, bottom = height - 30;
       const min = Math.min(0, ...valores);
       const max = Math.max(1, ...valores);
@@ -174,7 +233,7 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
   });
   const [consulta, setConsulta] = useState<Periodo>(filtros);
   const [carregado, setCarregado] = useState<
-    { destino: "vendas"; dados: Vendas } |
+    { destino: "vendas"; dados: ReturnType<typeof lerVendas> } |
     { destino: "produtos"; dados: RelatorioProdutos } |
     { destino: "anuncios"; dados: RelatorioAnuncios }
   >();
@@ -183,29 +242,41 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
   const atual = carregado?.destino === destino &&
     carregado.dados.inicio === consulta.inicio && carregado.dados.fim === consulta.fim ? carregado : undefined;
   const vendas = atual?.destino === "vendas" ? atual.dados : undefined;
+  // Esta montagem atende somente FARMA em homologação. A primeira resposta
+  // válida fixa a publicação para todas as abas do período, inclusive buscas.
+  const referencia = useMemo<Referencia>(() => ({ current: null }), [consulta.inicio, consulta.fim]);
   const [indicador, setIndicador] = useState<Indicador>("faturamento_centavos");
   const [busy, setBusy] = useState(true);
   const [falha, setFalha] = useState<{ destino: string; periodo: Periodo; texto: string }>();
   const [filtroErro, setFiltroErro] = useState("");
   useEffect(() => {
+    setCarregado(undefined);
+    setFalha(undefined);
     if (destino === null) return;
     const controller = new AbortController();
     let active = true;
     const timer = setTimeout(() => controller.abort(), 58000);
     setBusy(true);
-    setFalha(undefined);
-    setCarregado(undefined);
-    fetch("/api/central/v1/metricas/" + destino + "?" + new URLSearchParams(consulta), {
+    const query = new URLSearchParams(consulta);
+    if (referencia.current) query.set("revisao", referencia.current.revisao);
+    fetch("/api/central/v1/metricas/" + destino + "?" + query, {
       credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
     }).then(async (response) => {
+      if (!active) return;
       if (response.status === 403) throw new Error("Sua conta não tem acesso a este relatório FARMA.");
+      if (response.status === 409) reiniciarLeitura(referencia);
+      if (response.status === 503 && (await response.json().catch(() => null))?.detail === "VENDAS_COM_EMISSAO_FUTURA") {
+        throw new Error(emissaoFutura);
+      }
       if (!response.ok) throw new Error("Não foi possível consultar a fonte na VPS. Tente novamente.");
       const report = await response.json();
-      conferirPublicacao(report, consulta);
       if (!active) return;
-      if (destino === "produtos") setCarregado({ destino, dados: lerProdutos(report) });
-      else if (destino === "anuncios") setCarregado({ destino, dados: lerAnuncios(report) });
-      else setCarregado({ destino, dados: lerVendas(report, consulta) });
+      if (destino !== "vendas") conferirPublicacao(report, consulta);
+      const relatorio = destino === "produtos" ? { destino, dados: lerProdutos(report) } as const
+        : destino === "anuncios" ? { destino, dados: lerAnuncios(report) } as const
+        : { destino, dados: lerVendas(report, consulta) } as const;
+      fixarPublicacao(referencia, relatorio.dados);
+      setCarregado(relatorio);
     }).catch((reason) => {
       if (active) setFalha({ destino, periodo: consulta,
         texto: controller.signal.aborted ? "A consulta à VPS excedeu o prazo." :
@@ -220,12 +291,13 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [consulta, destino]);
+  }, [consulta, destino, referencia]);
   const erro = falha?.destino === destino && falha.periodo === consulta ? falha.texto : "";
   const previa = Object.hasOwn(previas, pagina) ? pagina as keyof typeof previas : null;
   const carregando = destino !== null && (busy || (!atual && !erro));
 
   const totals = vendas?.totais;
+  const emAnalise = !vendas?.integral && !totals?.pedidos;
   const kpis = totals && [
     { title: "Faturamento", value: dinheiro(totals.faturamento_centavos), icon: Banknote, primary: true },
     { title: "Pedidos válidos", value: numeros.format(totals.pedidos), icon: ShoppingBag },
@@ -240,7 +312,7 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
         <div>
           <p className="metricas-kicker"><span className="metricas-print-name">NexoFlow Métricas</span><span>FARMA</span></p>
           <h1>{paginasMetricas[pagina]}</h1>
-          <p>{previa ? previas[previa].escopo : "Homologação · Dados reais da VPS"}</p>
+          <p>{previa ? previas[previa].escopo : procedencia(atual?.dados)}</p>
         </div>
         {destino && <div className="metricas-export">
           <button className="metricas-secondary" disabled={!atual || carregando} onClick={() => window.print()}>
@@ -254,12 +326,12 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
       </header>
       {pagina !== "base" && <form className="metricas-filter" onSubmit={(event) => {
         event.preventDefault();
-        const intervalo = Date.parse(filtros.fim) - Date.parse(filtros.inicio);
-        if (!Number.isFinite(intervalo) || intervalo < 0 || intervalo >= 366 * umDia) {
+        if (!periodoValido(filtros)) {
           setFiltroErro("Escolha um período de até 366 dias, com início anterior ou igual ao fim.");
           return;
         }
         setFiltroErro("");
+        setCarregado(undefined);
         setConsulta({ ...filtros });
       }}>
         <CalendarDays size={18} aria-hidden="true" />
@@ -273,12 +345,12 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
       {carregando && <p className="waiting" role="status">Consultando a publicação na VPS…</p>}
       {erro && <div className="error-panel" role="alert"><div><h2>Falha ao carregar o relatório</h2><p>{erro}</p></div></div>}
       {atual && <div className="metricas-source">
-        <span>{dataBr(atual.dados.inicio)} a {dataBr(atual.dados.fim)} · Belém</span>
+        <span>{dataBr(atual.dados.inicio)} a {dataBr(atual.dados.fim)} · {atual.destino === "anuncios" ? "Fuso da conta Meta" : "Belém"}</span>
         <span title={atual.dados.revisao}>Revisão publicada v{atual.dados.versao}</span>
       </div>}
       {previa && <PreviaMetricas key={previa} pagina={previa} periodo={pagina === "base" ? undefined :
         dataBr(consulta.inicio) + " a " + dataBr(consulta.fim)} />}
-      {pagina === "pedidos-dos-anuncios" && <PedidosAnuncios periodo={consulta} />}
+      {pagina === "pedidos-dos-anuncios" && <PedidosAnuncios periodo={consulta} referencia={referencia} />}
       {atual?.destino === "produtos" && <Produtos relatorio={atual.dados} />}
       {atual?.destino === "anuncios" && <Anuncios relatorio={atual.dados} />}
       {vendas && totals && kpis && (
@@ -288,14 +360,19 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
               <article key={title} className={primary ? "metrica-card metrica-primary" : "metrica-card"}>
                 <span className="metrica-icon"><Icon size={17} aria-hidden="true" /></span>
                 <h2>{title}</h2>
-                <p>{value}</p>
+                <p>{emAnalise ? "Em análise" : value}</p>
               </article>
             ))}
           </section>
-          {totals.pedidos === 0 && (
+          {!vendas.integral ? (
+            <p className="metricas-empty" role="status">{emAnalise
+              ? "Sem cobertura de vendas confirmada no período."
+              : "Dados parciais. Estes valores incluem as vendas já identificadas no período."}
+              {vendas.futuro && " Datas futuras estão sem cobertura."}</p>
+          ) : totals.pedidos === 0 && (
             <p className="metricas-empty" role="status">Sem vendas registradas na revisão para este período.</p>
           )}
-          {vendas.dias.length > 0 && (
+          {!emAnalise && vendas.dias.length > 0 && (
             <div className="metricas-graphs">
               <section className="panel metricas-section" aria-labelledby="metricas-evolucao">
                 <div className="metricas-graph-head">
@@ -337,7 +414,8 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
             <section className="panel metricas-section metricas-detail" aria-labelledby="metricas-dias">
               <h2 id="metricas-dias">Vendas por dia</h2>
               <div className="metricas-table-wrap" tabIndex={0} role="region" aria-labelledby="metricas-dias">
-                <table className="metricas-table">
+                <table className={vendas.dias.some(dia => dia.faturamento_centavos >= 10_000_000_000_000)
+                  ? "metricas-table vendas-extensas" : "metricas-table"}>
                   <thead><tr><th scope="col">Data</th><th scope="col">Pedidos</th><th scope="col">Produtos</th>
                     <th scope="col">Frete</th><th scope="col">Faturamento</th></tr></thead>
                   <tbody>{vendas.dias.map((dia) => (
@@ -349,10 +427,17 @@ export function Metricas({ pagina }: { pagina: PaginaMetricas }) {
               </div>
             </section>
           )}
+          {pagina === "vendas" && (vendas.semCobertura.length > 0 || vendas.fechados.length > 0) && (
+            <section className="panel metricas-section" aria-label="Cobertura por dia">
+              <h2>Cobertura por dia</h2>
+              {vendas.semCobertura.length > 0 && <p><strong>Sem cobertura</strong> · {intervalos(vendas.semCobertura)}</p>}
+              {vendas.fechados.length > 0 && <p><strong>Delivery fechado</strong> · {intervalos(vendas.fechados)}</p>}
+            </section>
+          )}
 
         </>
       )}
-      {atual && <p className="metricas-foot">Fonte PostgreSQL da VPS · FARMA · Revisão {atual.dados.revisao}</p>}
+      {atual && <p className="metricas-foot">{procedencia(atual.dados)} · FarmaLíder · Revisão {atual.dados.revisao}</p>}
     </div>
   );
 }

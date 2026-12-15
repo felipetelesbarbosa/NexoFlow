@@ -204,8 +204,50 @@ O Métricas tem nove páginas, com abas no desktop e seletor no celular. O filtr
 
 - **Resumo e Vendas:** usam os totais e a série da READY. O ticket do Resumo é a razão entre faturamento e pedidos do intervalo.
 - **Produtos mais vendidos:** lê cinco colunas de `farma.ds_bi_itens`. A receita e a quantidade consideram todo o período. Apenas o ranking e sua busca são limitados a 50 produtos.
-- **Anúncios:** usa as mesmas funções de veiculação e atribuição por período do leitor Looker. Mantém separados conta, moeda, fuso e configuração. Valores desconhecidos e cobertura parcial aparecem explicitamente. CPA e CAC usam investimento, e o ROAS usa receita dividida por investimento. Um período sem veiculação tem estado próprio.
-- **Pedidos dos Anúncios:** busca um ID exato de campanha, grupo ou anúncio e lista até 100 evidências de pedidos no recorte. O pacote de atribuição atual registra datas, vínculo e receita; não guarda o número oficial do pedido.
+- **Anúncios** mantém separados conta, moeda, fuso e configuração. O CAC do período divide o investimento comprovado em reais pelos compradores distintos dos pedidos atribuídos, inclusive recorrentes. Cada comprador conta uma vez no total, mesmo que apareça em vários anúncios. O CPA divide esse investimento pelos pedidos. O ROAS divide a receita atribuída pelo mesmo investimento. O CAC de novos clientes exige prova histórica separada.
+- **Pedidos dos Anúncios** busca um ID exato de campanha, grupo ou anúncio e lista até 100 evidências por data de clique no fuso da conta Meta. A abertura e a emissão podem cair no mês seguinte. O produtor verifica o limite inclusivo de 168 horas desde o instante do clique, inclusive para a conversa original. A API só apresenta datas, campanha, anúncio, vínculo e receita.
 - **Meus clientes, Pedidos por cliente, Curva ABC e Base de clientes:** layouts em homologação, pendentes de fonte conciliada para este produto. Nenhum valor sintético aparece nessa navegação.
 
+Na impressão de Base de clientes, a coluna Receita histórica reserva largura para o valor em BRL com os centavos na mesma linha. Em Claro e Grafite, confira um valor extenso, as linhas perto da quebra de página e a última linha da tabela. Na versão implantada, repita o ensaio no PDF individual e no relatório de 11 seções com o mesmo perfil, período e revisão.
+
 Para validar Produtos e Anúncios na VPS, conferir primeiro as visões e funções do leitor FARMA. Aplicar a revisão de [provisionar-metricas-farma.sql](provisionar-metricas-farma.sql) pelo proprietário das visões para instalar a consulta restrita e conceder as leituras necessárias ao papel do Métricas. Confirmar com o papel efetivo que as consultas funcionam em uma revisão READY, enquanto as tabelas brutas, os campos de cliente e PET seguem fora do acesso. Conferir dois períodos sobrepostos, um vazio e um de cobertura parcial antes do aceite comercial.
+
+#### Dependências da atribuição por clique em homologação
+
+A revisão do Hub depende do contrato da [PR 52](https://github.com/felipetelesbarbosa/NexoFlow/pull/52). Em ambiente isolado, conferir na mesma READY os seguintes componentes antes de avaliar o resultado.
+
+1. O produtor deve gerar `nf_pedidos_periodo_v1` com `criterio=clique_168h`, pedidos deduplicados, data `clique` e chave privada `comprador` consistente entre anúncios da revisão. As datas sem horário do pacote não permitem recalcular o prazo em segundos. O produtor legado desta árvore não fornece essa prova.
+2. O leitor usa `farma.ds_veiculacao_meta_v4` e `farma.ds_atribuicao_periodo_v2(date,date,boolean)` da PR 52. O script de provisionamento do Hub condiciona a permissão de execução à presença da função e inclui `farma.ds_metricas_pedidos_anuncios_v2` para o detalhe. A mudança de código não instala funções nem altera permissões em ambientes ativos.
+3. Sem acesso à v2, a API mantém a mídia disponível e a atribuição parcial. Um pacote antigo não confirma zero. O campo `compradores` nulo impede o CAC do período. Zero comprovado indica ausência de compradores e o CAC fica indefinido. O indicador `primeiras_compras` permanece separado. Recibos do processo histórico podem complementar apenas a informação de novos clientes, sem substituir a cobertura ou os valores da apuração por clique.
+
+Para o aceite, conferir dois pedidos de R$ 156,10 em anúncios distintos com investimento total de R$ 433,86. O CAC deve ser R$ 433,86 para um comprador e R$ 216,93 para dois, mesmo com compra orgânica anterior. Nos dois casos o CPA deve ser R$ 216,93 e o ROAS, 0,72×. Conferir ainda a virada do mês e o limite de 168 horas no produtor. O resultado é preliminar enquanto a janela ou a cobertura estiver aberta.
+
+#### Revalidação depois da rodada das 16h00 de 13/12
+
+O produtor e a pesquisa devem ser avaliados juntos em cópia isolada com PostgreSQL 16 ou posterior. Preservar as definições e os privilégios anteriores antes de preparar o ensaio. Não usar esta árvore de referência para substituir integralmente a Web instalada. A conferência dos indicadores Pets exige uma fonte própria.
+
+1. Instalar a função privada `farma.ds_atribuicao_linhas_v2` e o resumo do PR 52 pelo proprietário das visões. Cada coleta confere a mesma geração, instante, período e chaves locais de pedido e comprador entre anúncios. Não preencher chaves ausentes no histórico. O papel do painel não pode executar a função privada nem consultar as tabelas brutas.
+2. Aplicar o script desta revisão na cópia. A pesquisa `farma.ds_metricas_pedidos_anuncios_v3` filtra as mesmas linhas que o resumo, depois da validação. A v2 de pesquisa delega à v3 para compatibilidade. Enquanto faltar a nova pesquisa, a função compartilhada ou a execução dos dois contratos públicos pelo leitor, as métricas comerciais ficam pendentes. Na navegação de Anúncios para Pedidos dos Anúncios com as mesmas datas, a pesquisa fixa a revisão. Uma mudança da READY exige atualizar os totais.
+3. Repetir na mesma revisão duas cópias idênticas de um pedido, um conflito de receita, uma chave atribuída a dois anúncios, mistura de gerações e um pedido sem cada campo obrigatório. O pedido repetido aparece uma vez. O conflito fica pendente. Apenas os pedidos íntegros podem somar receita. Comparar total e buscas por campanha, grupo e anúncio e testar mais de 100 pedidos. A busca limitada é parcial.
+4. Em Vendas, um dia sem registro ou com zero da projeção não certifica fechamento. A API fornece `cobertura.dias` para cada data. Na fonte básica, o estado é parcial quando há movimento e sem cobertura quando não há prova. Comparar Resumo, Vendas e impressão no intervalo de 1 a 13/12 e em 06/12 isoladamente. Na ausência de cobertura, os cartões ficam em análise. Receita ou frete sem pedido exigem conferência da origem.
+5. Para confirmar mídia zerada, conferir dia a dia o cruzamento do período da leitura e do período comercial, incluindo versão e UUID. Um recibo de produção da FarmaLíder não serve para outro segmento ou ambiente. Uma leitura com atividade posterior reabre a conferência. A falta de mídia demonstrada no banco de homologação, por si só, não comprova ausência de gasto.
+
+Para reverter o ensaio, parar os leitores da cópia e restaurar as definições, permissões, produtor e consumidor compatíveis anteriores. Validar novamente a revisão e o acesso do papel restrito. Não apagar evidências nem regenerar uma publicação comercial.
+
+### Pedidos confirmados e identificação do comprador
+
+O resumo e a busca usam a mesma versão comercial e o mesmo conjunto de evidências. Um pedido com vínculo confirmado e comprador ainda não identificado mantém receita e pedido. A contagem de compradores e o CAC do período ficam em análise. Quando falta identificar a campanha ou o conjunto de um anúncio ativo, a pesquisa correspondente pode mostrar o subtotal identificado. A conferência da dimensão fica parcial. A pesquisa pelo anúncio continua disponível.
+
+Na cópia privada, testar a perda de uma linha com a quantidade original do pacote preservada, as chaves ausentes, campanhas conflitantes e a repetição de um pedido. A contagem de controle vale antes do filtro por data do clique. Um pacote sem contagem de origem ou com divergência não atesta cobertura integral. Uma resposta parcial não autoriza publicar zero. O produto operacional deve preservar as permissões e as telas da versão instalada.
+
+### Gastos de anúncios sem identificação segura
+
+O leitor utiliza o campo `investimento_original` da função PostgreSQL `ds_veiculacao_meta_v4`. Quando a fonte mantém apenas o subtotal comprovado e indica dias parciais, a API sinaliza `investimento_ambiguo`. O painel conserva o subtotal, os pedidos e a receita comprovados. CPA, ROAS e os dois custos por comprador desse grupo ficam pendentes, mesmo quando um recibo anterior tem valores coincidentes. Consulte uma campanha, um grupo e um anúncio identificados na mesma revisão para verificar o valor e a cobertura. Os demais grupos continuam independentes. Na reversão do par, preserve o bloqueio de custos em grupos ambíguos até comprovar a compatibilidade entre fonte e leitor.
+
+### Cobertura na leitura de vendas e higiene de nomes
+
+O porte em `scripts/portar_cobertura_metricas.py` exige uma cópia da API compatível e uma pasta de saída nova. Confere os três arquivos de origem pelo SHA-256 antes de escrever a candidata. Não altera tabelas ou permissões. Em homologação, a projeção diária não comprova sozinha fechamento. Sem registro de venda, responda com a cobertura ausente. Preserve os valores disponíveis e as datas sem leitura. As respostas reutilizam os campos existentes de cobertura.
+
+A higiene de nomes remove marcadores delimitados de controles internos, preserva o texto seguinte e mantém sobrenomes como Quintana e Aguiar. A pesquisa aplica a mesma remoção. Sem identificação confiável, mantenha o nome em conferência. Perfis sem permissão continuam sem nomes.
+
+Na consulta agrupada de pedidos em produção, só o estouro do prazo da consulta de itens permite retornar os cabeçalhos com “Itens em conferência”. O ponto de restauração da transação preserva a mesma revisão, os filtros, a página, o total e os centavos. Outros erros e cancelamentos continuam visíveis. A próxima leitura volta a tentar os itens. Para retorno, restaure a imagem anterior da API e verifique a sessão, os volumes, a revisão entregue e os relatórios sem tocar na READY.

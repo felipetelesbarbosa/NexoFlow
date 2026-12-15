@@ -38,72 +38,99 @@ GRANT SELECT (data, produto_codigo, produto_nome, quantidade, receita_item)
     ON farma.ds_bi_itens TO nf_metricas_farma_leitor;
 DO $$
 BEGIN
-    IF to_regprocedure('farma.ds_veiculacao_meta_v4(date,date,boolean)') IS NOT NULL
-       AND to_regprocedure('farma.ds_atribuicao_periodo_v1(date,date,boolean)') IS NOT NULL THEN
-        GRANT EXECUTE ON FUNCTION farma.ds_veiculacao_meta_v4(date,date,boolean),
-            farma.ds_atribuicao_periodo_v1(date,date,boolean) TO nf_metricas_farma_leitor;
+    IF to_regprocedure('farma.ds_veiculacao_meta_v4(date,date,boolean)') IS NOT NULL THEN
+        GRANT EXECUTE ON FUNCTION farma.ds_veiculacao_meta_v4(date,date,boolean) TO nf_metricas_farma_leitor;
+    END IF;
+    IF to_regprocedure('farma.ds_atribuicao_periodo_v2(date,date,boolean)') IS NOT NULL THEN
+        GRANT EXECUTE ON FUNCTION farma.ds_atribuicao_periodo_v2(date,date,boolean) TO nf_metricas_farma_leitor;
     END IF;
     IF to_regprocedure('farma.ds_aquisicao_historica_v1(date,date,boolean)') IS NOT NULL THEN
         GRANT EXECUTE ON FUNCTION
             farma.ds_aquisicao_historica_v1(date,date,boolean) TO nf_metricas_farma_leitor;
     END IF;
 END $$;
-CREATE OR REPLACE FUNCTION farma.ds_metricas_pedidos_anuncios(
+-- O leitor só recebe a projeção sanitizada. O produtor privado valida os
+-- pedidos na revisão inteira antes de filtrar o ID solicitado no painel.
+CREATE OR REPLACE FUNCTION farma.ds_metricas_pedidos_anuncios_v3(
     inicio date, fim date, tipo text, identificador text
 )
 RETURNS TABLE(anuncio text, campanha text, presente boolean, completa boolean,
-    conversa date, emissao date, vinculo text, receita numeric)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $sql$
-    WITH midia AS MATERIALIZED (
-        SELECT registro AS fato FROM farma.nf_atuais
-        WHERE tabela = 'Meta_Ads_Diario'
-          AND registro->>'segmento' = 'FARMA' AND registro->>'classificacao' = 'FARMA'
-          AND 0 <= fim - inicio AND fim - inicio < 366
-          AND identificador ~ '^[0-9]{1,25}$'
+    clique date, conversa date, emissao date, vinculo text, receita numeric)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $sql$
+BEGIN
+    IF inicio IS NULL OR fim IS NULL OR fim - inicio NOT BETWEEN 0 AND 365
+       OR identificador IS NULL OR identificador !~ '^[0-9]{1,25}$'
+       OR identificador !~ '[1-9]'
+       OR tipo IS NULL OR tipo NOT IN ('campanha','grupo','anuncio')
+       OR to_regprocedure('farma.ds_atribuicao_linhas_v2(date,date)') IS NULL THEN
+        RETURN;
+    END IF;
+    RETURN QUERY
+    WITH catalogo AS (
+        SELECT registro->>'conta_id' AS conta, registro->>'anuncio_id' AS ad,
+               registro->>'moeda' AS moeda, registro->>'fuso' AS fuso,
+               registro->>'politica_atribuicao' AS politica,
+               nullif(registro->>'campanha_nome','') AS nome,
+               CASE tipo WHEN 'campanha' THEN registro->>'campanha_id'
+                         WHEN 'grupo' THEN registro->>'conjunto_id'
+                         ELSE registro->>'anuncio_id' END AS codigo
+        FROM farma.nf_atuais
+        WHERE tabela='Meta_Ads_Diario'
+          AND registro->>'segmento'='FARMA' AND registro->>'classificacao'='FARMA'
+          AND registro->>'data' BETWEEN to_char(inicio,'YYYY-MM-DD') AND to_char(fim,'YYYY-MM-DD')
     ), alvos AS (
-        SELECT fato->>'conta_id' AS conta, fato->>'anuncio_id' AS ad,
-               fato->>'moeda' AS moeda, fato->>'fuso' AS fuso,
-               fato->>'politica_atribuicao' AS politica,
-               max(nullif(fato->>'campanha_nome', '')) AS nome
-        FROM midia
-        WHERE CASE tipo WHEN 'campanha' THEN fato->>'campanha_id'
-                        WHEN 'grupo' THEN fato->>'conjunto_id'
-                        WHEN 'anuncio' THEN fato->>'anuncio_id' END = identificador
-          AND fato->>'data' BETWEEN to_char(inicio, 'YYYY-MM-DD') AND to_char(fim, 'YYYY-MM-DD')
-          AND nullif(fato->>'anuncio_id', '') IS NOT NULL
-        GROUP BY 1, 2, 3, 4, 5
-    ), pacotes AS (
-        SELECT a.ad, a.nome, a.conta, a.moeda, a.fuso, a.politica, e.evidencia
-        FROM alvos a LEFT JOIN LATERAL (
-            SELECT k.evidencia
-            FROM midia m CROSS JOIN LATERAL (
-                SELECT nullif(m.fato->>'payload_api_json', '')::jsonb->'nf_pedidos_periodo_v1' AS evidencia
-            ) k
-            WHERE (m.fato->>'conta_id', m.fato->>'anuncio_id', m.fato->>'moeda',
-                   m.fato->>'fuso', m.fato->>'politica_atribuicao')
-                  = (a.conta, a.ad, a.moeda, a.fuso, a.politica)
-              AND k.evidencia IS NOT NULL
-            ORDER BY k.evidencia->>'coletado_em' DESC NULLS LAST, m.fato->>'data' DESC, m.fato->>'chave'
-            LIMIT 1
-        ) e ON true
+        -- Uma campanha/conjunto divergente não autoriza repetir a mesma venda.
+        SELECT conta,ad,moeda,fuso,politica,max(nome) AS nome,
+               -- Sem anúncio identificável, a linha impede cobertura integral
+               -- mesmo em pesquisas por grupo ou campanha. Mantenha as vendas
+               -- dos outros anúncios sem expor o vínculo inválido.
+               CASE WHEN ad ~ '^[0-9]{1,25}$' AND ad ~ '[1-9]'
+                    AND count(DISTINCT codigo)=1
+                    AND bool_and(coalesce(codigo ~ '^[0-9]{1,25}$' AND codigo ~ '[1-9]',false))
+                    THEN min(codigo) END AS codigo
+        FROM catalogo GROUP BY 1,2,3,4,5
+    ), base AS MATERIALIZED (
+        SELECT * FROM farma.ds_atribuicao_linhas_v2(inicio,fim)
+    ), classificados AS (
+        SELECT a.*, b.pedido, b.presente, b.completa,
+               bool_and(a.codigo IS NOT NULL) OVER (
+                   PARTITION BY b.conta_id,b.moeda,b.fuso,b.politica_atribuicao
+               ) AS catalogo_integro
+        FROM base b LEFT JOIN alvos a
+          ON (b.conta_id,b.moeda,b.fuso,b.politica_atribuicao,b.anuncio_id)
+           = (a.conta,a.moeda,a.fuso,a.politica,a.ad)
+    ), resultados AS (
+        SELECT c.*,
+               bool_or(c.presente) OVER () AS ha_evidencia,
+               bool_and(c.catalogo_integro AND c.completa AND
+                  (c.pedido IS NULL OR c.pedido->>'comprador' IS NOT NULL)) OVER () AS integral,
+               count(c.pedido) OVER () AS quantidade
+        FROM classificados c WHERE c.codigo=identificador
     )
-    SELECT a.ad, a.nome, a.evidencia IS NOT NULL,
-        coalesce(a.evidencia->>'cobertura' = 'conferida'
-            AND (a.evidencia->>'inicio')::date <= inicio AND (a.evidencia->>'fim')::date >= fim, false),
-        (p.item->>'abertura')::date, (p.item->>'emissao')::date, p.item->>'vinculo',
-        (p.item->>'receita')::numeric
-    FROM pacotes a LEFT JOIN LATERAL (
-        SELECT item FROM jsonb_array_elements(a.evidencia->'pedidos') AS pedido(item)
-        WHERE (item->>'abertura')::date BETWEEN inicio AND fim
-          AND (item->>'emissao')::date BETWEEN inicio AND fim
-          AND item->>'vinculo' IN ('direto', 'posterior', 'sem_vinculo_conversa')
-    ) p ON true
-    ORDER BY p.item->>'emissao' DESC NULLS LAST, a.ad, a.conta, a.moeda, a.fuso, a.politica,
-             p.item->>'abertura', p.item->>'vinculo', p.item->>'receita'
-    LIMIT 101
+    SELECT r.ad, r.nome, r.ha_evidencia, r.integral,
+           (r.pedido->>'clique')::date, (r.pedido->>'abertura')::date,
+           (r.pedido->>'emissao')::date, r.pedido->>'vinculo', (r.pedido->>'receita')::numeric
+    FROM resultados r
+    WHERE r.pedido IS NOT NULL OR r.quantidade=0
+    ORDER BY r.pedido->>'emissao' DESC NULLS LAST, r.ad, r.conta, r.moeda, r.fuso, r.politica,
+             r.pedido->>'pedido'
+    LIMIT 101;
+END
 $sql$;
-REVOKE ALL ON FUNCTION farma.ds_metricas_pedidos_anuncios(date,date,text,text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION farma.ds_metricas_pedidos_anuncios(date,date,text,text)
+REVOKE ALL ON FUNCTION farma.ds_metricas_pedidos_anuncios_v3(date,date,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION farma.ds_metricas_pedidos_anuncios_v3(date,date,text,text)
+    TO nf_metricas_farma_leitor;
+-- Consumidores v2 também passam pela mesma conferência, sem duplicar regras.
+CREATE OR REPLACE FUNCTION farma.ds_metricas_pedidos_anuncios_v2(
+    inicio date, fim date, tipo text, identificador text
+)
+RETURNS TABLE(anuncio text, campanha text, presente boolean, completa boolean,
+    clique date, conversa date, emissao date, vinculo text, receita numeric)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $sql$
+    SELECT * FROM farma.ds_metricas_pedidos_anuncios_v3(inicio,fim,tipo,identificador)
+$sql$;
+REVOKE ALL ON FUNCTION farma.ds_metricas_pedidos_anuncios_v2(date,date,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION farma.ds_metricas_pedidos_anuncios_v2(date,date,text,text)
     TO nf_metricas_farma_leitor;
 ALTER ROLE nf_metricas_farma_leitor IN DATABASE nexoflow_datastudio
     SET default_transaction_read_only = on;

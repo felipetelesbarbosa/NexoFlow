@@ -19,7 +19,6 @@ const awaiting = [
   { name: "PostgreSQL · Leitor", description: "Consultas de relatórios à API da VPS", origin: "Relatórios → VPS" },
   { name: "Meta Ads", description: "Anúncios, campanhas e Insights nos perfis com a integração habilitada", origin: "Windows · quando habilitada" },
   { name: "Weni Insights e Chats", description: "Totais de conversas no Insights e leitura de atendimentos no Chats quando essas rotinas estão configuradas", origin: "Windows · sob configuração" },
-  { name: "Google Sheets e Drive", description: "Integrações legadas, exportações e rotinas de migração", origin: "Windows · quando selecionado" },
 ];
 const errorDescriptions: Record<string, string> = {
   SEGMENTO_NAO_AUTORIZADO: "A credencial desta chamada não tinha acesso ao segmento solicitado.",

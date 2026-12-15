@@ -506,6 +506,8 @@ def create_app(settings: CentralSettings | None = None):
             return metricas.read_sales(config.metrics_dsn, inicio, fim, revisao)
         except metricas.RevisionChanged:
             raise HTTPException(409, "REVISAO_DE_VENDAS_ALTERADA") from None
+        except metricas.FutureSales:
+            raise HTTPException(503, "VENDAS_COM_EMISSAO_FUTURA") from None
         except (psycopg.Error, metricas.SourceUnavailable):
             raise HTTPException(503, "FONTE_DE_VENDAS_INDISPONIVEL") from None
         finally:
@@ -555,6 +557,8 @@ def create_app(settings: CentralSettings | None = None):
             return metricas.read_products(config.metrics_dsn, inicio, fim, revisao)
         except metricas.RevisionChanged:
             raise HTTPException(409, "REVISAO_DE_METRICAS_ALTERADA") from None
+        except metricas.FutureSales:
+            raise HTTPException(503, "VENDAS_COM_EMISSAO_FUTURA") from None
         except (psycopg.Error, metricas.SourceUnavailable):
             raise HTTPException(503, "FONTE_DE_METRICAS_INDISPONIVEL") from None
         finally:
