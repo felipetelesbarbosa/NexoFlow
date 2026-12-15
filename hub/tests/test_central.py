@@ -1048,3 +1048,47 @@ def test_upgrade_two_role_registry_preserves_rows_and_constraints(tmp_path):
         with pytest.raises(sqlite3.IntegrityError):
             db.execute("INSERT INTO central_roles VALUES ('not-allowed','super_admin')")
     assert central.access_management.assigned_role(path, "new") == "convidado_metricas"
+
+
+def test_base_propria_metricas_exige_instancia_e_host_hml(
+    setup, signing_key, tmp_path, monkeypatch
+):
+    from dataclasses import replace
+    from uuid import UUID
+
+    config, _ = setup
+    dsn = "dbname=nexoflow_datastudio_homologacao user=nf_metricas_farma_leitor"
+    config = replace(
+        config,
+        profiles_db=tmp_path / "perfis.sqlite3",
+        super_admin="operador-f",
+        metrics_dsn=dsn,
+        metrics_own_hml=True,
+    )
+    with pytest.raises(ValueError, match="DESTINO_METRICAS_FARMA_INVALIDO"):
+        replace(config, metrics_own_hml=False)
+    with pytest.raises(ValueError, match="METRICAS_BASE_PROPRIA_EXIGE_CENTRAL_ISOLADA"):
+        replace(config, production=central.ProductionReader(
+            "dbname=nexoflow_hub_prod user=hub_central_leitor", tmp_path / "prod.json"
+        ))
+
+    def ler(target, inicio, fim, revisao, *, hml):
+        assert target == dsn and hml
+        return central.metricas.SalesReport(
+            revisao=UUID(int=3), versao=3, inicio=inicio, fim=fim,
+            totais=central.metricas.SalesTotals(), dias=[],
+        )
+
+    monkeypatch.setattr(central.metricas, "read_sales", ler)
+    client = TestClient(central.create_app(config))
+    route = "/api/central/v1/metricas/vendas"
+    param = {"inicio": "2026-12-14", "fim": "2026-12-14"}
+    headers = assertion(token(signing_key))
+    assert client.get(route, params=param, headers=headers).status_code == 403
+    assert client.get(route, params=param, headers=headers | {
+        "x-central-host": central.PRODUCTION_HOST,
+    }).status_code == 403
+    response = client.get(route, params=param, headers=headers | {
+        "x-central-host": central.HML_HOST,
+    })
+    assert response.status_code == 200 and response.json()["versao"] == 3

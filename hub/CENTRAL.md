@@ -199,3 +199,25 @@ Inclua [compose.metricas-hml.yaml](compose.metricas-hml.yaml) depois dos complem
 **Aceite real.** Com a conta do Felipe, abra `/#metricas`, registre a versão e o UUID da publicação e compare Métricas, PostgreSQL e Vendas no Looker oficial. Use dois períodos sobrepostos (por exemplo, 01–24/11 e 10–24/11/2026) e um intervalo comprovadamente vazio. Para cada recorte, execute [conferir-metricas-farma.sql](conferir-metricas-farma.sql) com o UUID observado. A API também aceita `revisao=<UUID>` e responde 409 se a publicação mudar. Confirme o UUID ativo antes e depois de conferir os cartões do Looker. Se houver troca no meio, repita na mesma READY. Registre pedidos, produtos, frete, faturamento e diferenças em centavos. Confira o PDF, incluindo gráficos, datas, fonte, revisão e tabela. Valide um Admin FARMA ativo: Vendas deve abrir e a API de gestão de usuários deve responder 403; um Convidado · Hub FARMA e um Admin sem FARMA devem receber 403 em Vendas. Para Convidado · Métricas, Vendas deve abrir sem navegação do Hub, e todas as consultas do Hub e da gestão devem responder 403. Teste a redução de papel e a revogação, mantendo a fonte READY e Produção preservadas.
 
 **Reversão.** Retire o complemento da API e recrie os serviços da Central com as imagens anteriores. O acesso de leitura pode ser revogado separadamente. Preserve o volume de perfis e as revisões comerciais.
+
+### Leitor FARMA HML em instância separada
+
+A base própria usa `nexoflow_datastudio_homologacao`. Provisione a visão
+`farma.ds_metricas_publicacao` com `provisionar-metricas-farma.sql` e
+`-v banco_metricas=nexoflow_datastudio_homologacao`, depois de conferir que
+`farma.ds_bi_vendas` oferece a projeção financeira exigida. Use o papel
+`nf_metricas_farma_leitor` com transações somente leitura. Conserve o banco
+leitor da v20 como destino de retorno.
+
+Na instância própria, configure `CENTRAL_METRICAS_HML_BASE_PROPRIA=true` e
+aponte `CENTRAL_METRICAS_DSN_FILE` para a conexão HML. Preserve os controles
+de acesso da Central e deixe os vínculos da rota de produção fora dessa
+instância. Confira UUID, versão e período pela rota autenticada antes de
+trocar o destino no proxy.
+
+Encaminhe o caminho de vendas apenas no host
+`central-hml.nexoflowhub.com.br` para a nova instância. O proxy deve
+sobrescrever `X-Central-Host` com o host validado e preservar a asserção
+Cloudflare Access. Confira cada outra rota de Métricas exigida na Web
+instalada antes de incluí-la. O retorno consiste em repor o upstream HML
+anterior e reconferir a v20.
