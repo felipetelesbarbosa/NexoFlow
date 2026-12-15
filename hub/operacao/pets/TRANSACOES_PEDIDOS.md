@@ -209,3 +209,11 @@ Regressão em PostgreSQL descartável com origem simulada: criar ontem sem repas
 Em transação somente leitura, executar conferir_repasses.sql com psycopg e os parâmetros (ambiente, ID do Noturno, ID do sucessor), todos como texto. A consulta lê o contrato instalado com fila e retorna somente contagens. Exigir origem válida, sucessor presente, listas presentes, IDs distintos e uma única recepção por janela. Conferir a geração separadamente antes de qualquer migração. Repasses sem geração podem demonstrar correspondência operacional, mas continuam sem prova para a migração.
 
 No Histórico e no leitor diário, 502, 503 e 504 conservam a página para a próxima tentativa. O Histórico também interrompe a leitura em falha de transporte. A divisão em posições individuais continua disponível para HTTP 500. A cobertura continua parcial até a validação completa. Verificar as versões montadas antes do porte.
+
+### Retomada instalada em 15/12/2026
+
+Usar `porte_retomada.portar(modulo, bytes_originais)` sobre a cópia privada de cada ambiente. O porte verifica as duas revisões e aceita a reaplicação do mesmo resultado. A montagem de `leitura_diaria.py` é exclusiva e somente leitura por serviço. O Histórico e a auditoria D+30 escolhem os respectivos arquivos por ambiente. Manter o roteador de D+30 com a lista fechada hml/prod.
+
+O próximo Incremental confere hoje e até duas janelas antigas elegíveis, priorizando repasses. Preservar o prazo de releitura e os recibos. Analytics segue o coletor horário, com até três recortes incompletos por rodada e validação da âncora. Falha de transporte conserva a página. A auditoria natural de Recompra consulta novamente os estados não terminais. Falhas terminais mantêm o recibo parcial, sem reenvio. A ausência de uma posição ou de confirmação de entrega não autoriza preencher valores.
+
+Para voltar, restaurar a composição anterior do serviço afetado e recriar somente esse serviço com a imagem preservada. Restaurar o leitor de Histórico daquele ambiente e apontar somente a entrada correspondente de D+30 ao auditor anterior. Conferir saúde, segmento, banco e saldo antes de liberar nova rodada. Nunca restaurar dados comerciais sobre recibos mais novos.
