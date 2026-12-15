@@ -26,7 +26,7 @@ regexes = ['''^3200/farmalider/api/Delivery/$''', '''^3200/farmalider/api/Delive
 description = "Nome de cabeçalho HTTP em teste de correlação"
 condition = "AND"
 regexTarget = "secret"
-paths = ['''^hub/tests/test_cloud_source_checks\.py$''']
+paths = ['''^hub/tests/test_cloud_source_checks\.py$''', '''^hub/tests/test_hybrid_receipt_hml\.py$''']
 regexes = ['''^X-N8N-Execution-Id$''']
 
 [[allowlists]]

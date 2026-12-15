@@ -147,7 +147,10 @@ def verify(*, web_ip, api_ip, pg_ip, secret_dir, key, farma_id, pet_id, wait):
         host = "central.nexoflowhub.com.br"
         profile = {**farma, "Host": host, "Origin": "https://" + host}
         assert client.get(web + SESSION, headers=profile).json() == {
-            "ambientes": ["homologacao"], "gerencia_usuarios": True,
+            "ambientes": ["homologacao"],
+            "gerencia_usuarios": True,
+            "papel": "super_admin",
+            "hub_disponivel": True,
         }
         assert client.get(web + "/api/central/v1/usuarios", headers=pet).status_code == 403
         invites = web + "/api/central/v1/convites"
