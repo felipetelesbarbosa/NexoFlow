@@ -25,7 +25,7 @@ def portar(origem: bytes) -> str:
         invalidada = meta.get("geracao_invalidada")
         if anterior:
             anterior = {chave: valor for chave, valor in anterior.items() if chave != chave_fila} or None
-        if not geracao and anterior is None and not meta and not invalidada:
+        if not foi_enfileirado:
             geracao = uuid4().hex''',
     )
     trocar(
