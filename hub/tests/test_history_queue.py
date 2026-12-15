@@ -208,8 +208,14 @@ class QueueTests(unittest.TestCase):
             "SELECT recibo FROM fila_paginas WHERE janela=1 AND pagina=1"
         ).fetchone()
         # Um erro, uma resposta incompleta ou outro cursor não provam redução.
-        for campo, valor in [("totalPaginas", 2), ("limite", 2), ("pagina", 1),
-                             ("totalRegistros", True), ("pedidos", [order(1)])]:
+        for campo, valor in [
+            ("totalPaginas", 2),
+            ("limite", 2),
+            ("pagina", 1),
+            ("totalRegistros", True),
+            ("pedidos", [order(1)]),
+        ]:
+
             def invalida(q, p, t, campo=campo, valor=valor):
                 return 200, payload(q, p, 1, []) | {campo: valor}
 
@@ -228,12 +234,18 @@ class QueueTests(unittest.TestCase):
         final = self.run_tick(lambda q, p, t: (200, payload(q, p, 1, [2])))
         self.assertEqual(final["janelas"], {"revisao": 1, "observada": 1})
         self.assertFalse(final["publicado"])
-        self.assertEqual(anterior, self.db.execute(
-            "SELECT recibo FROM fila_paginas WHERE janela=1 AND pagina=1"
-        ).fetchone())
-        self.assertEqual(self.db.execute(
-            "SELECT janela,pedido FROM fila_pedidos ORDER BY janela"
-        ).fetchall(), [(1, "1"), (2, "2")])
+        self.assertEqual(
+            anterior,
+            self.db.execute(
+                "SELECT recibo FROM fila_paginas WHERE janela=1 AND pagina=1"
+            ).fetchone(),
+        )
+        self.assertEqual(
+            self.db.execute(
+                "SELECT janela,pedido FROM fila_pedidos ORDER BY janela"
+            ).fetchall(),
+            [(1, "1"), (2, "2")],
+        )
 
     def test_reducao_superada_por_outra_sessao_preserva_fechamento(self):
         self.add()
@@ -285,6 +297,34 @@ class QueueTests(unittest.TestCase):
                 "SELECT 1 FROM fila_janelas WHERE fim=?", ("2026-11-30T15:00:00",)
             ).fetchone()
         )
+
+    def test_formato_milisegundos_mesmo_recorte(self):
+        self.add()
+        self.run_tick(lambda *args: (500, None))
+        self.t += 21601
+        consultas = []
+
+        def ler(q, p, t):
+            consultas.append((q.start, q.api_end))
+            return 200, payload(q, p, 1, [1])
+
+        saida = self.run_tick(ler, n=1)
+        self.assertEqual(consultas, [(A + ".000", B + ".000")])
+        self.assertEqual(saida["janelas"], {"observada": 1})
+        self.assertFalse(saida["cobertura_comercial_confirmada"])
+
+    def test_formato_nao_baixa_por_vazio_nem_troca_geracao(self):
+        self.add()
+        self.run_tick(lambda *args: (500, None))
+        self.t += 21601
+        saida = self.run_tick(
+            lambda q, p, t: (
+                404,
+                empty_history_envelope(404, HISTORY_EMPTY_MESSAGE, p, q.limit),
+            )
+        )
+        self.assertEqual(saida["janelas"], {"pendente": 1})
+        self.assertEqual(saida["pendencias"], {"HTTP_404": 1})
 
     def test_gateway_preserva_pagina_e_geracao(self):
         self.add(limit=10)

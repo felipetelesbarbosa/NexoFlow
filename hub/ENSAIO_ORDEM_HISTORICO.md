@@ -28,3 +28,9 @@ O teste de redução usa SQLite reaberto, mistura respostas inválidas antes da 
 ## Indisponibilidade da origem
 
 HTTP 502, 503 e 504 encerram a rodada após registrar o prazo de retomada da página. A posição, o tamanho e a geração ficam preservados. A divisão de uma página em consultas unitárias continua disponível para HTTP 500. O ensaio de regressão exige uma chamada por rodada durante a indisponibilidade e a leitura da página original após a recuperação. O publicador ainda precisa confirmar a cobertura comercial.
+
+### Representação de data no Histórico FARMA
+
+Para uma posição unitária com HTTP 500, a próxima tentativa elegível alterna hora civil em segundos e em milissegundos, sem adicionar consultas às oito da rodada. As duas extremidades conservam a mesma hora e a mesma janela. Não acrescentar offset automaticamente. O ensaio no serviço de origem encontrou pedidos diferentes ao fazê-lo.
+
+Priorizar a resposta 200 com conteúdo válido. Uma resposta 404 indica ausência no intervalo consultado. Na representação alternativa, uma página vazia ou com total divergente não substitui o cursor anterior. Manter a posição para conferência pelo formato original. HTTP 500 indica falha da API e conserva a pendência. Somente o recibo da mesma posição e geração autoriza a baixa, independentemente da forma de representar a data.

@@ -405,11 +405,41 @@ def process(
             break
         _, a, b, _, limit, _, _, page, _, _ = row
         query = HistoryQuery("FARMA", a, b, limit)
+        # Alternar a representação no próprio orçamento após erro de origem.
+        # Não mudar a hora civil, a geração, o tamanho ou a posição.
+        alternar = (
+            limit == 1
+            and row[8] % 2 == 1
+            and len(a) == len(b) == 19
+            and queue.db.execute(
+                "SELECT http FROM fila_paginas WHERE janela=? AND pagina=?",
+                (row[0], page),
+            ).fetchone()
+            == (500,)
+        )
+        if alternar:
+            query = HistoryQuery("FARMA", a + ".000", b + ".000", limit)
         requests += 1
         try:
             code, payload = reader(query, page, max(1, deadline - monotonic()))
             now = clock()
-            if payload is not None and code in (200, 404):
+            if alternar and (
+                code == 404
+                or (
+                    code == 200
+                    and (
+                        not isinstance(payload, dict)
+                        or not payload.get("pedidos")
+                        or (
+                            row[5] is not None
+                            and payload.get("totalRegistros") != row[5]
+                        )
+                    )
+                )
+            ):
+                reason = "HTTP_404" if code == 404 else "FORMATO_NAO_CONFIRMADO"
+                queue._fail(row, now, code, reason)
+            elif payload is not None and code in (200, 404):
                 queue.accept(row, payload, datetime.fromtimestamp(now, UTC), http=code)
             else:
                 queue._fail(row, now, code, f"HTTP_{code}", split=code == 500)
@@ -452,7 +482,8 @@ def tick(path, query, cutoff, execution_id=None, *, production, cooldown=None):
             production=production, cooldown=cooldown
         ) as farm:
             summary = process(
-                queue, lambda q, p, t: _read_page(farm, q, p, t),
+                queue,
+                lambda q, p, t: _read_page(farm, q, p, t),
                 reservar_antigas=os.getenv("HUB_FARMA_HISTORY_OLD_QUOTA") == "4",
             )
         summary |= {"recibo": receipt}
