@@ -1,4 +1,5 @@
 certifi==2026.10.23
+charset-normalizer==3.5.3
 httpcore==1.0.9
 httpx==0.28.1
 iniconfig==2.3.1
@@ -6,3 +7,5 @@ packaging==26.3
 pluggy==1.7.0
 Pygments==2.21.0
 pytest==9.2.0
+requests==2.34.2
+urllib3==2.8.0
