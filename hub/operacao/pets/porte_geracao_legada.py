@@ -47,7 +47,7 @@ def portar(origem: bytes) -> str:
             item.pop("geracao", None)
         if not ok:
             meta["tentativas"] += 1
-            if noturno and ((not geracao and not invalidada) or not aguarda_incremental(meta)):''',
+            if noturno and not aguarda_incremental(meta):''',
     )
     trocar(
         '            progresso_persistido = {**(progresso or {}), chave_fila: meta}',
@@ -69,6 +69,16 @@ def portar(origem: bytes) -> str:
         '            progresso=excluded.progresso,fechado=excluded.fechado,atualizado=now()',
         'insert into janelas values(%s,%s,%s,clock_timestamp()) on conflict(dia) do update set\n'
         '            progresso=excluded.progresso,fechado=excluded.fechado,atualizado=excluded.atualizado',
+    )
+    # A consulta já ordena por última tentativa e dia. A ordenação estável
+    # reserva as vagas do Incremental aos envios ainda não consumidos.
+    trocar(
+        "antigas.sort(key=lambda dia: (dia != ontem, not aguarda_incremental(metadados(dia))))",
+        "antigas.sort(key=lambda dia: not aguarda_incremental(metadados(dia)))",
+    )
+    trocar(
+        'minutos = 0 if noturno else min(120, 15 * 2 ** min(meta["tentativas"] - 1, 3))',
+        'minutos = 0 if noturno or not motivos else min(120, 15 * 2 ** min(meta["tentativas"] - 1, 3))',
     )
     compile(codigo, "executor_pet_candidato.py", "exec")
     return codigo

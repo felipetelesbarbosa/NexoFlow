@@ -197,3 +197,9 @@ Na cópia, compare a prévia com o estado inicial, aplique e reverta pela mesma 
 A regressão de reabertura também inicia outro interpretador com `spawn` para cada cenário. Ele abre uma conexão no esquema descartável do teste, sem acesso à sessão HTTP nem aos arquivos do serviço. A reentrega dos dois IDs originais, depois de uma rodada posterior, deve devolver os mesmos recibos em ordem inversa de solicitação. O teste confronta pedidos, progresso, recibos, controles e versões das linhas antes e depois. Inclui o lote novo e o legado já consumido em ordem inversa.
 
 Na cópia privada, confira separadamente o reinício da imagem com o mesmo volume e banco. O ensaio em processo novo não valida a imagem instalada. Antes de qualquer consumo, compare o estado completo na ida e na volta. Depois de progresso, exija que o retorno pela assinatura antiga seja recusado e que o leitor anterior reconheça o progresso mais recente.
+
+### Prioridade no porte do executor instalado em 15/12/2026
+
+O Incremental mantém hoje e até duas janelas adicionais. Primeiro entram os repasses não consumidos. Dentro de cada grupo, vale a ordem de atualização e dia da consulta. O Noturno conserva o envio anterior até o consumo, inclusive nos registros legados. Ao esgotar o orçamento com leitura parcial sem erro, o progresso fica elegível no ciclo seguinte. As falhas explícitas da fonte conservam a espera progressiva.
+
+Regressão em PostgreSQL descartável com origem simulada: criar ontem sem repasse e dois dias anteriores com repasses distintos, executar o Incremental, exigir os dois recebimentos e repetir com outra execução. A versão anterior adiou um repasse. O porte corrigido recebeu os dois e a repetição recebeu zero. Conferir também falha no commit, retomada, invalidação da âncora e retorno ao executor anterior. A implantação deste porte preserva a fila legada e não autoriza preencher gerações antigas.
