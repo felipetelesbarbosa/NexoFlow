@@ -24,3 +24,7 @@ A seleção ignora gerações substituídas antes de consultar a origem. Um praz
 Se a página 2 estava pendente e a origem passou a informar apenas uma página, insistir na página 2 não comprova a primeira. A fila só abre outra geração ao receber HTTP 200 com lista vazia, página e limite exatos e totalizadores inteiros compatíveis com a redução. O executor verifica de novo a tentativa e o prazo na transação. Conserva pedidos e recibos anteriores, aguarda 30 minutos e volta à primeira página. A resposta fora do intervalo nunca dá baixa nem atesta cobertura financeira. Um 404 fora da primeira página continua pendente.
 
 O teste de redução usa SQLite reaberto, mistura respostas inválidas antes da redução e confere as duas gerações depois da releitura. Repita na cópia com as duas políticas, sem tocar na fila ativa. A mudança não requer migração nem altera a opção de reserva ou o contrato de publicação.
+
+## Indisponibilidade da origem
+
+HTTP 502, 503 e 504 encerram a rodada após registrar o prazo de retomada da página. A posição, o tamanho e a geração ficam preservados. A divisão de uma página em consultas unitárias continua disponível para HTTP 500. O ensaio de regressão exige uma chamada por rodada durante a indisponibilidade e a leitura da página original após a recuperação. O publicador ainda precisa confirmar a cobertura comercial.

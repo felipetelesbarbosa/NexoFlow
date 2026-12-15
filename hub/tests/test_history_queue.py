@@ -286,6 +286,20 @@ class QueueTests(unittest.TestCase):
             ).fetchone()
         )
 
+    def test_gateway_preserva_pagina_e_geracao(self):
+        self.add(limit=10)
+        for code in (502, 503, 504):
+            with self.subTest(code=code):
+                resultado = self.run_tick(lambda *args, code=code: (code, None))
+                self.assertEqual(resultado["janelas"], {"pendente": 1})
+                self.assertEqual(resultado["consultas_rodada"], 1)
+                self.assertIsNone(self.q.due(self.t))
+                self.t += 21601
+                self.assertEqual(self.q.due(self.t)[3:5], (1, 10))
+        resultado = self.run_tick(lambda q, p, t: (200, payload(q, p, 1, [1])))
+        self.assertEqual(resultado["janelas"], {"observada": 1})
+        self.assertFalse(resultado["cobertura_comercial_confirmada"])
+
     def test_timeout_and_other_window(self):
         self.add()
         self.add("2026-11-30T11:00:00", A)

@@ -412,8 +412,8 @@ def process(
             if payload is not None and code in (200, 404):
                 queue.accept(row, payload, datetime.fromtimestamp(now, UTC), http=code)
             else:
-                queue._fail(row, now, code, f"HTTP_{code}", split=500 <= code <= 599)
-                if code in (401, 403, 429):
+                queue._fail(row, now, code, f"HTTP_{code}", split=code == 500)
+                if code in (401, 403, 429, 502, 503, 504):
                     break
         except ProbePending as exc:
             # Só motivos internos predefinidos. Nunca colocar texto do fornecedor na fila.
