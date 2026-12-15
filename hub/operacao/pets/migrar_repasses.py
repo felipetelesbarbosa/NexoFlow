@@ -392,13 +392,15 @@ def reconstruir(dia, eventos, controle, fila, recebimentos):
 
 
 def traduzir(dia, progresso, atualizado, entrada, eventos, recebimentos):
-    validar_posicoes(progresso)
+    original = progresso
     progresso = progresso or {}
     fila = progresso.get("_nf_fila", {})
     embutida = "_nf_fila" in progresso
     exigir(
         isinstance(fila, dict) and (not embutida or fila), "Controle legado inválido"
     )
+    exigir("geracao_invalidada" not in fila, "Geração invalidada pela origem")
+    validar_posicoes(original)
     controle: dict[str, object] = dict(
         atualizado_legado=atualizado, fila_embutida=embutida
     )
@@ -747,7 +749,9 @@ def diagnosticar(db):
                 e["dados"] for e in historico[dia] if e["dados"].get("id") == oid
             )
             geracoes = [p["geracao"] for p in provas if "geracao" in p]
-            if geracoes and all(texto(g) and g == geracoes[0] for g in geracoes):
+            if "geracao_invalidada" not in fila and geracoes and all(
+                texto(g) and g == geracoes[0] for g in geracoes
+            ):
                 comprovadas += 1
             else:
                 pendentes += 1

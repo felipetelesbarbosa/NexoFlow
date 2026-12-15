@@ -4,6 +4,14 @@ Esta candidata do [PR 53](https://github.com/felipetelesbarbosa/NexoFlow/pull/53
 
 **Preservar o executor instalado.** Recuperar o código completo e os contratos privados do alvo antes de portar e homologar estas alterações. Os nomes de campos abaixo descrevem a candidata. Conferir a compatibilidade com o consumidor dos recibos, os IDs já encaminhados e a política do agendador. A coleta de pedidos tem escopo próprio. A investigação dos 85 atendimentos, da recuperação cadastral e dos escritores do histórico continua separada.
 
+### Porte da geração para o executor instalado
+
+Em 15/12/2026, o hash observado para o executor PET ainda era `0afe461e66d172f7bc85e79653848665145590da911a7a7d6577140a32f2321d`. Use `porte_geracao_legada.py ORIGEM DESTINO` para gerar a candidata em pasta privada. O script exige esse hash e um destino novo. Mantenha o leitor montado em `/pet/leitura_diaria.py` com SHA-256 `f363ec398a81b00b8999c7a23ea5ca5439d891d4525ab9cc444538464710c158`. O porte usa o esquema instalado e a transação do executor para gravar juntos o progresso e o recibo.
+
+Uma janela nova recebe `geracao` em `progresso._nf_fila`. O envio e o consumo registram a mesma geração nos elementos de `fila.encaminhadas` e `fila.recebidas_do_noturno`. O Noturno preserva a prioridade registrada até o primeiro consumo. Uma geração anterior à implantação continua pendente de prova. Se o leitor perder ou trocar a âncora de uma janela com geração, o porte conserva `geracao_invalidada` na fila e o migrador bloqueia a aplicação e o diagnóstico de prontidão. O recibo de consumo conserva a geração do envio que ele recebeu.
+
+No ensaio em PostgreSQL descartável com a imagem instalada, simule duas novas janelas e uma fila antiga. Confira a coincidência da geração nos dois recibos, o commit atômico, a reentrega sem consulta em processo novo, o retorno ao executor anterior sem rearmar o repasse e a invalidação ao mudar a âncora. Mantenha o executor e as agendas de HML compartilhada e produção durante essa conferência. A aplicação em cópia de janelas antigas continua condicionada à prova original ou a uma releitura integral com preservação explícita dos consumos anteriores.
+
 ## Contrato de execução
 
 O executor abre uma conexão PostgreSQL direta e exclusiva por requisição. A trava de sessão `pet-pedidos` usa a mesma chave do histórico. O Incremental, o Noturno e o Histórico desta revisão tentam obter a mesma trava antes de consultar a origem. Uma tentativa concorrente termina sem GET. A trava de sessão permanece durante a leitura, com a conexão ociosa entre transações curtas. A rotina libera a trava antes de responder e fecha a conexão mesmo em caso de erro. Ainda é preciso comprovar essa disciplina nos escritores instalados, inclusive no cadastro.

@@ -1203,6 +1203,32 @@ def test_migracao_rejeita_tabela_temporaria_no_lugar_do_estado_real(pet, legado)
     assert antes == estado(db)
 
 
+def test_geracao_invalidada_pelo_executor_legado_impede_migracao(pet, legado):
+    from operacao.pets.migrar_repasses import diagnosticar
+
+    db = pet.observer
+    instalar_formato_observado(db, legado, consumido=True)
+    db.execute("""
+        UPDATE janelas
+        SET progresso=jsonb_set(progresso,'{_nf_fila,geracao_invalidada}',progresso->'geracao')
+        WHERE dia='2026-12-12'
+    """)
+    antes = estado(db)
+    r = diagnosticar(db)
+    assert r["geracao_pendente"] == 1
+    assert not r["pronto_para_conferir"]
+    with pytest.raises(ValueError, match="Geração invalidada"):
+        migrar(db, legado)
+    assert estado(db) == antes
+
+
+def test_porte_de_geracao_recusa_executor_desconhecido():
+    from operacao.pets.porte_geracao_legada import portar
+
+    with pytest.raises(ValueError, match="diverge do inventário"):
+        portar(b"# Executor de outra revisao\n")
+
+
 def test_cli_diagnostica_sem_mapa_e_bloqueia_estrutura_incompativel(
     pet, legado, tmp_path, capsys
 ):
