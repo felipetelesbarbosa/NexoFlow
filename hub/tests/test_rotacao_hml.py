@@ -14,7 +14,7 @@ def test_falha_na_primeira_posicao_nao_bloqueia_as_demais():
                    [(n,) for n in range(16)])
     for etapa in range(2):
         primeiras = set()
-        for rodada in range(16):
+        for _ in range(16):
             lote = db.execute(SELECAO, ("2026-12-15", 2)).fetchall()
             assert len({item[0] for item in lote}) == 2
             primeiras.add(lote[0][0])

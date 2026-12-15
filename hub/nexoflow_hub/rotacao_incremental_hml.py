@@ -1,7 +1,7 @@
 """Adaptação exclusiva do seletor da fila legada de homologação."""
+import sys
 from hashlib import sha256
 from pathlib import Path
-import sys
 
 ORIGEM = "d58e15dfaf8321655c0a229f3e94e832a7c0da152f1180d5f543700d23e72438"
 SELECAO = '''WITH fila AS (
