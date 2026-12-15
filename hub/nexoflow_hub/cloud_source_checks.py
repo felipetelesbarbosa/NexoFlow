@@ -21,7 +21,7 @@ from order_history import HistoryError, HistoryQuery
 from order_history_store import HistoryStore, collect
 from pedido_utils import BUSINESS_TIMEZONE
 
-from . import commercial_feed, source_receipts
+from . import analytics_rotation, commercial_feed, source_receipts
 from .farma_read_probe import farmalider_client_from_worker
 from .meta_commercial_replay import checked_json, validate_commercial_replay
 from .meta_ready import check_media_ready, reference
@@ -318,6 +318,7 @@ def create_sources_prod_app():
                 now = datetime.fromisoformat(initial["corte_belem"])
                 scope = {}
                 recovery = False
+                rotating = False
                 try:
                     deadline = monotonic() + 12 * 60
                     if name == "analytics":
@@ -332,7 +333,13 @@ def create_sources_prod_app():
                                 waiting_reason = None
                             recovery = True
                         else:
-                            scope, waiting = schedule_analytics_scope(workdir, now, standby_period())
+                            hold = standby_period()
+                            scope, waiting = schedule_analytics_scope(workdir, now, hold)
+                            if not waiting:
+                                day = analytics_rotation.select_day(workdir, scope, now, hold, receipt)
+                                if day:
+                                    workdir, scope = day
+                                    rotating = True
                             waiting_reason = "RECORTE_ANALYTICS_EM_ESPERA" if waiting else None
                         if waiting_reason:
                             result = scope | {"estado": "parcial", "motivo": waiting_reason,
@@ -370,9 +377,17 @@ def create_sources_prod_app():
                 except Exception:
                     result = scope | {"estado": "parcial", "motivo": "FONTE_NAO_CONFIRMADA"}
                 report = initial | result | {"confirmado_em": datetime.now(BUSINESS_TIMEZONE).isoformat()}
+                if rotating:
+                    report["retomada_diaria"] = True
+                    report["recorte_principal_pendente"] = True
+                    report["dia_confirmado"] = report["estado"] == "leitura_concluida"
+                    if report["dia_confirmado"]:
+                        report.update(estado="parcial", motivo="RECORTE_PRINCIPAL_PENDENTE")
                 source_receipts.finish(directory, report)
+                if rotating and report["dia_confirmado"]:
+                    analytics_rotation.confirm_day(PRODUCTION_STATE, report, receipt)
                 receipt(report, PRODUCTION_STATE / (name + "-ultima-tentativa.json"))
-                if name == "analytics" and not recovery and report["estado"] == "leitura_concluida":
+                if name == "analytics" and not recovery and not rotating and report["estado"] == "leitura_concluida":
                     receipt(report, PRODUCTION_STATE / (name + "-ultima-leitura.json"))
                 return report
         except ProbePending as exc:
