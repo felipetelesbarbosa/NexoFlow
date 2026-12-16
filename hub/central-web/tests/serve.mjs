@@ -8,6 +8,9 @@ const mime = {
   ".css": "text/css",
   ".woff2": "font/woff2",
   ".ico": "image/x-icon",
+  ".mp4": "video/mp4",
+  ".vtt": "text/vtt",
+  ".jpg": "image/jpeg",
 };
 http
   .createServer(async (req, res) => {

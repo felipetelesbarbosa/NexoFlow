@@ -140,7 +140,7 @@ test("documentação abre o Swagger em outra aba no celular e no PC", async ({ p
   await page.goto("/");
   await page.getByRole("button", { name: "Abrir menu" }).click();
   await page.getByRole("link", { name: "Documentação", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Documentação da API" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Documentação do NexoFlow", exact: true })).toBeVisible();
   await expect(page.getByText("Authorization: Bearer SEU_TOKEN")).toBeVisible();
   await page.getByRole("textbox", { name: "Buscar rotas da API" }).fill("xyz");
   await expect(page.getByText("Nenhuma rota encontrada.")).toBeVisible();
@@ -159,7 +159,7 @@ test("documentação abre o Swagger em outra aba no celular e no PC", async ({ p
   await expect(swagger.getByRole("button", { name: "Try it out" })).toHaveCount(0);
   await expect(swagger.getByRole("button", { name: /authorize/i })).toHaveCount(0);
   await expect(page).toHaveURL(originalUrl);
-  await expect(page.getByRole("heading", { name: "Documentação da API" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Documentação do NexoFlow", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "API da Central" })).toHaveAttribute("aria-pressed", "true");
   await swagger.close();
 
@@ -173,7 +173,7 @@ test("documentação abre o Swagger em outra aba no celular e no PC", async ({ p
   await expect(hubSwagger).toHaveURL(/swagger\.html\?api=hub$/);
   await expect(hubSwagger.locator("#swagger-ui")).toContainText("Listar execuções do segmento");
   await expect(page).toHaveURL(originalUrl);
-  await expect(page.getByRole("heading", { name: "Documentação da API" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Documentação do NexoFlow", exact: true })).toBeVisible();
 });
 
 test("navegar, filtrar e atualizar com revogação de acesso", async ({
