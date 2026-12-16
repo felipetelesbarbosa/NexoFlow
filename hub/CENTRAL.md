@@ -137,6 +137,16 @@ central up -d --no-deps central-api central-web
 
 Confira **Infraestrutura** com o acesso autenticado da Central, a hora da coleta e as amostras mais recentes. O botão **Atualizar** relê o último snapshot gravado. Se a coleta falhar, o processo conserva o snapshot anterior. Para desligar a coleta, suspenda o agendamento e recrie a API da Central com os arquivos Compose anteriores.
 
+## Monitoramento operacional
+
+A aba **Monitoramento** fica entre Consumo de APIs e Infraestrutura na navegação do Super Admin. As rotinas são compartilhadas pelo Hub e o painel usa o ambiente selecionado. O histórico exibe até 120 execuções por rotina, o resultado registrado e o link direto ao n8n. Horários e previsões são apresentados em America/Belem. Em HML, as validações são manuais.
+
+A consulta autenticada é `GET /api/central/v1/monitoramento?ambiente=producao|homologacao` (escolha um dos dois valores). A resposta contém `ambiente`, `atualizado` (segundos Unix) e `rotinas`. A leitura usa `monitoramento.json` ao lado do arquivo configurado por `CENTRAL_INFRA_FILE`, conforme a API instalada `monitoramento-2a98f16372ae`. A projeção versionada filtra a lista autorizada no ambiente, expõe apenas campos agregados, limita o histórico e substitui destinatários desconhecidos por rótulos. A candidata também exige concessão de produção no host oficial para consultar esse ambiente. Sem projeção válida, responde 503. O proxy encaminha somente leitura.
+
+Cada rotina identifica agenda, estado, execuções e disponibilidade da consulta de entregas. Um recibo pode trazer hora, estado e modo da execução, resultado, contagem de erros, contagem de envios, tentativas anteriores com falha e estados por destinatário. Duração é exibida quando a projeção fornece `duracao_ms`. Contadores ausentes aparecem como sem registro. Um saldo de erros descreve seu próprio recibo e não é somado às rodadas anteriores. O recibo resumido da API instalada não fornece endpoint, método, paginação, duração nem códigos por ocorrência para o painel.
+
+Os estados por destinatário são **Envio aceito**, **Entrega confirmada**, **Pendente** e **Falha**. Confirme entrega pelo recibo do servidor de destino. HML e testes não entram no relatório de produção. O relatório mantém a agenda de 08h e 17h de Belém, a coleta mantém o minuto 24 de cada hora e a infraestrutura mantém verificações por minuto, alertas de mudança e lembretes de falha persistente a cada 12 horas. O painel não executa workflows nem modifica agendas ou a contingência externa.
+
 ## Consumo de APIs
 
 A Central tem uma aba própria para o tráfego autenticado recebido pela **API do Hub** e pelo **webhook Weni FARMA**. A página apresenta totais, gráficos por hora com tabela acessível e explicações para códigos técnicos conhecidos. O inventário abaixo dos gráficos identifica integrações que ainda precisam de instrumentação. A instrumentação cobre as rotas de execuções e de eventos instrumentadas. Tráfego externo ao Hub, como as chamadas do Analytics Windows, precisa de sua própria instrumentação para aparecer nesta tela.

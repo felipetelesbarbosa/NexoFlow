@@ -5,6 +5,7 @@ const chapters = [
   ["primeiros-passos", "Primeiros passos"],
   ["operacao", "Operação do Hub"],
   ["integracoes", "Integrações e acesso"],
+  ["monitoramento", "Monitoramento operacional"],
   ["falhas-api", "Monitoramento de erros e falhas de API"],
   ["delivery", "Filtros e cobertura do Delivery"],
   ["vendas", "Vendas, clientes e produtos"],
@@ -135,6 +136,17 @@ export function ManualNexoFlow() {
       </section>
 
       <section className="manual-chapter manual-api" aria-labelledby="manual-falhas-api">
+        <h3 id="manual-monitoramento" tabIndex={-1}>Monitoramento operacional</h3>
+        <p>Na navegação Operação, abra <a href="#monitoramento">Monitoramento</a> entre Consumo de APIs e Infraestrutura. A aba é exclusiva do Super Admin e organiza as rotinas compartilhadas por ambiente. Os horários são de Belém.</p>
+        <p>Em Rotinas, cada cartão mostra a agenda, a última execução, a próxima prevista e o resultado registrado. Abra Histórico e detalhes para consultar os contadores do recibo e o link para o n8n. Um contador sem recibo aparece como sem registro.</p>
+        <p>Em Envios de e-mail, confira o último recibo por destinatário e abra Histórico de disparos para ver registros anteriores. Entenda os estados explica o que cada selo significa.</p>
+        <GuideTable label="Estados dos recibos de e-mail" headers={["Estado", "O que foi comprovado"]} rows={[
+          ["Envio aceito", "O provedor aceitou a solicitação de envio."],
+          ["Entrega confirmada", "O servidor de destino aceitou o e-mail."],
+          ["Pendente", "Há estado pendente registrado para o destinatário."],
+          ["Falha", "O recibo registra uma falha para o destinatário."],
+        ]} />
+        <p>O relatório da API é programado para 08h e 17h e considera erros elegíveis de produção. HML possui ensaios manuais. A infraestrutura alerta falhas e recuperações e lembra falhas persistentes a cada 12 horas.</p>
         <h3 id="manual-falhas-api" tabIndex={-1}>Monitoramento de erros e falhas de API</h3>
         <p>Use o mesmo ambiente, segmento e horário de Belém em todas as consultas. No Consumo, confira a janela indicada no painel. No histórico, selecione um período que inclua a execução.</p>
         <ol className="manual-flow" aria-label="Sequência de investigação">

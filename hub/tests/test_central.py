@@ -93,6 +93,68 @@ def test_documentation_requires_operator_and_describes_each_authentication(
     assert client.get("/openapi.json", headers=signed).status_code == 404
 
 
+def test_monitoring_requires_super_admin_and_keeps_the_environment_separate(
+    setup, signing_key, tmp_path
+):
+    from dataclasses import replace
+
+    config, anonymous = setup
+    signed = assertion(token(signing_key))
+    route = "/api/central/v1/monitoramento"
+    assert anonymous.get(route, params={"ambiente": "homologacao"}).status_code == 401
+    assert anonymous.get(route, params={"ambiente": "homologacao"}, headers=signed).status_code == 403
+
+    source = tmp_path / "monitoramento.json"
+    source.write_text(json.dumps({
+        "atualizado": 1797445546,
+        "rotinas": [
+            {
+                "id": "NfInfraHmlTest01", "env": "hml", "ativa": False,
+                "execucoes": [{"id": 14, "erros": None}],
+            },
+            {
+                "id": "NfApiEnvio081700", "env": "prod", "ativa": True,
+                "execucoes": [{
+                    "id": 15, "erros": "0", "envios": "2", "payload": "segredo-omitido",
+                    "entregas": [
+                        {"destino": "TI", "estado": "entregue", "tentativas_falhas": 2},
+                        {"destino": "privado@example.invalid", "estado": "pendente"},
+                    ],
+                }],
+            },
+            {"id": "fora-do-catalogo", "env": "prod", "ativa": True, "execucoes": []},
+        ],
+    }))
+    prod_scopes = tmp_path / "producao.json"
+    prod_scopes.write_text(json.dumps({"operador-f": "FARMA"}))
+    client = TestClient(central.create_app(replace(
+        config, super_admin="operador-f", profiles_db=tmp_path / "perfis.sqlite",
+        infrastructure_file=tmp_path / "infraestrutura.json",
+        production=central.ProductionReader(
+            "dbname=nexoflow_hub_prod user=hub_central_leitor", prod_scopes,
+        ),
+    )))
+    other = assertion(token(signing_key, sub="operador-p"))
+    assert client.get(route + "?ambiente=homologacao", headers=other).status_code == 403
+    assert client.get(route + "?ambiente=producao", headers=signed).status_code == 403
+    assert client.get(route + "?ambiente=homologacao&segmento=FARMA", headers=signed).status_code == 422
+
+    hml = client.get(route + "?ambiente=homologacao", headers=signed)
+    assert hml.status_code == 200
+    assert hml.json()["ambiente"] == "homologacao"
+    assert [r["id"] for r in hml.json()["rotinas"]] == ["NfInfraHmlTest01"]
+    assert hml.json()["rotinas"][0]["execucoes"][0]["erros"] is None
+    prod = client.get(route + "?ambiente=producao", headers={
+        **signed, "X-Central-Host": central.PRODUCTION_HOST,
+    })
+    assert prod.status_code == 200 and prod.headers["Cache-Control"] == "no-store"
+    assert [r["id"] for r in prod.json()["rotinas"]] == ["NfApiEnvio081700"]
+    assert prod.json()["rotinas"][0]["execucoes"][0]["erros"] == 0
+    assert "privado@example.invalid" not in prod.text and "segredo-omitido" not in prod.text
+    source.unlink()
+    assert client.get(route + "?ambiente=homologacao", headers=signed).status_code == 503
+
+
 def test_real_signature_and_database_scope(setup, signing_key, monkeypatch):
     config, client = setup
     statements = []

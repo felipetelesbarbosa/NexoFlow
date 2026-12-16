@@ -8,6 +8,7 @@
 !hub/nexoflow_hub/access_management.py
 !hub/nexoflow_hub/metricas.py
 !hub/nexoflow_hub/infrastructure.py
+!hub/nexoflow_hub/monitoramento.py
 !hub/nexoflow_hub/api_observability.py
 !hub/nexoflow_hub/api.py
 !hub/nexoflow_hub/config.py
