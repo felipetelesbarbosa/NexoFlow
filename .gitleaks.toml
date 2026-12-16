@@ -35,3 +35,10 @@ condition = "AND"
 regexTarget = "secret"
 paths = ['''^hub/nexoflow_hub/financial_pilot\.py$''']
 regexes = ['''^plan=signature$''']
+
+[[allowlists]]
+description = "Identificador da rotina de resumo no n8n, sem credencial"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^hub/central-web/src/monitoramento\.tsx$''']
+regexes = ['''^NfApiEnvio081700$''']
