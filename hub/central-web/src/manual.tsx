@@ -138,7 +138,8 @@ export function ManualNexoFlow() {
       <section className="manual-chapter manual-api" aria-labelledby="manual-falhas-api">
         <h3 id="manual-monitoramento" tabIndex={-1}>Monitoramento operacional</h3>
         <p>Na navegação Operação, abra <a href="#monitoramento">Monitoramento</a> entre Execuções e Eventos Weni. A aba é exclusiva do Super Admin e organiza as rotinas compartilhadas por ambiente. Os horários são de Belém.</p>
-        <p>Em cada rotina, confira a última verificação e a próxima prevista. Expanda os detalhes para consultar o histórico, o resultado, os contadores registrados e o link para a execução no n8n. Um contador sem recibo aparece como sem registro.</p>
+        <p>Em Rotinas, cada cartão mostra a agenda, a última execução, a próxima prevista e o resultado registrado. Abra Histórico e detalhes para consultar os contadores do recibo e o link para o n8n. Um contador sem recibo aparece como sem registro.</p>
+        <p>Em Envios de e-mail, confira o último recibo por destinatário e abra Histórico de disparos para ver registros anteriores. Entenda os estados explica o que cada selo significa.</p>
         <GuideTable label="Estados dos recibos de e-mail" headers={["Estado", "O que foi comprovado"]} rows={[
           ["Envio aceito", "O provedor aceitou a solicitação de envio."],
           ["Entrega confirmada", "O servidor de destino aceitou o e-mail."],

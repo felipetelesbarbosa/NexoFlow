@@ -1,5 +1,8 @@
-import { useEffect, useState } from "react";
-import { ExternalLink, RefreshCw } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import {
+  Activity, ArrowUpRight, CalendarClock, ChevronDown, CircleAlert, CircleCheck, Clock3,
+  ExternalLink, History, Info, Mail, RefreshCw, Send, Server,
+} from "lucide-react";
 import { ambientes, type Ambiente } from "./resumo";
 import "./monitoramento.css";
 
@@ -35,11 +38,14 @@ const formatDate = new Intl.DateTimeFormat("pt-BR", {
 const clock = new Intl.DateTimeFormat("en-GB", {
   hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "America/Belem",
 });
+const calendar = new Intl.DateTimeFormat("pt-BR", {
+  dateStyle: "short", timeZone: "America/Belem",
+});
 const number = new Intl.NumberFormat("pt-BR");
 
 type Delivery = {
   destino: string;
-  estado: string | null;
+  estado: MailState | null;
   hora: number | null;
   tentativas_falhas: number | null;
 };
@@ -102,7 +108,7 @@ function parseSnapshot(payload: unknown, ambiente: Ambiente): Snapshot {
         const m = asObject(rawDelivery);
         return {
           destino: m.destino === "Responsável" || m.destino === "TI" ? m.destino : `Destinatário ${i + 1}`,
-          estado: typeof m.estado === "string" && Object.hasOwn(mailStates, m.estado) ? m.estado : null,
+          estado: label(mailStates, m.estado) ? m.estado as MailState : null,
           hora: readDate(m.hora), tentativas_falhas: readCount(m.tentativas_falhas),
         };
       }) : [];
@@ -138,21 +144,47 @@ function predicted(routine: Routine, reference: number | null) {
 const date = (value: number | null) => value === null ? "Sem registro" : formatDate.format(new Date(value * 1000));
 const metric = (value: number | null) => value === null ? "Sem registro" : number.format(value);
 
+const deliveryDetails = {
+  aceito: { Icon: Send, description: "O provedor aceitou a solicitação de envio." },
+  entregue: { Icon: CircleCheck, description: "O servidor de destino confirmou o recebimento." },
+  pendente: { Icon: Clock3, description: "O recibo ainda indica processamento pendente." },
+  falha: { Icon: CircleAlert, description: "O recibo registrou uma falha." },
+};
+type MailState = keyof typeof deliveryDetails;
+
+function ReceiptStatus({ status }: { status: MailState | null }) {
+  const Icon = status === null ? Info : deliveryDetails[status].Icon;
+  return <span className="monitor-status" data-status={status ?? "ausente"}>
+    <Icon size={14} aria-hidden="true" />
+    {status === null ? "Sem estado comprovado" : mailStates[status]}
+  </span>;
+}
+
 function Recipients({ deliveries }: { deliveries: Delivery[] }) {
-  if (!deliveries.length) return <p>Sem recibos por destinatário nesta execução.</p>;
+  if (!deliveries.length) return <p className="monitor-muted">Sem recibos por destinatário nesta execução.</p>;
   return <ul className="monitor-recipients">{deliveries.map((d, i) => (
     <li key={i}>
-      <strong>{d.destino}</strong>
-      <span className="monitor-status" data-status={d.estado ?? "ausente"}>{label(mailStates, d.estado) ?? "Sem estado comprovado"}</span>
-      <span>{date(d.hora)}</span>
-      {d.tentativas_falhas !== null && <small>Tentativas anteriores com falha · {metric(d.tentativas_falhas)}</small>}
+      <div className="monitor-recipient-heading">
+        <strong>{d.destino}</strong>
+        <ReceiptStatus status={d.estado} />
+      </div>
+      <span className="monitor-muted">{date(d.hora)}</span>
+      {d.tentativas_falhas !== null && d.tentativas_falhas > 0 &&
+        <small className="monitor-muted">Tentativas anteriores com falha · {metric(d.tentativas_falhas)}</small>}
     </li>
   ))}</ul>;
 }
 
+function Disclosure({ children }: { children: ReactNode }) {
+  return <summary>
+    <span className="monitor-summary-label">{children}</span>
+    <ChevronDown size={16} className="monitor-chevron" aria-hidden="true" />
+  </summary>;
+}
+
 function Details({ run, routine }: { run: Run; routine: Routine }) {
   return <details className="monitor-run">
-    <summary>{date(run.hora)} · {run.status ?? "Sem estado registrado"}</summary>
+    <Disclosure>{date(run.hora)} · {run.status ?? "Sem estado registrado"}</Disclosure>
     <dl className="monitor-facts">
       <div><dt>Disparo</dt><dd>{run.modo ?? "Sem registro"}</dd></div>
       <div><dt>Resultado</dt><dd>{run.resultado ?? "Sem resultado identificado"}</dd></div>
@@ -161,29 +193,62 @@ function Details({ run, routine }: { run: Run; routine: Routine }) {
       {run.duracao_ms !== null && <div><dt>Duração</dt><dd>{metric(run.duracao_ms)} ms</dd></div>}
     </dl>
     <Recipients deliveries={run.entregas} />
-    <a href={`https://n8n.nexoflowhub.com.br/workflow/${routine.id}/executions/${run.id}`} target="_blank" rel="noopener noreferrer">
-      Abrir execução no n8n <ExternalLink size={13} aria-hidden="true" />
+    <a className="monitor-execution-link" href={executionLink(routine, run)} target="_blank" rel="noopener noreferrer">
+      Abrir execução no n8n <ExternalLink size={14} aria-hidden="true" />
     </a>
   </details>;
 }
 
+function executionLink(routine: Routine, run: Run) {
+  return `https://n8n.nexoflowhub.com.br/workflow/${routine.id}/executions/${run.id}`;
+}
+
+function RoutineTime({ value, empty }: { value: number | null; empty: string }) {
+  if (value === null) return <span className="monitor-muted">{empty}</span>;
+  const instant = new Date(value * 1000);
+  return <time dateTime={instant.toISOString()} title={date(value)}>
+    <strong>{clock.format(instant)}</strong>
+    <span>{calendar.format(instant)}</span>
+  </time>;
+}
+
 function RoutineCard({ routine, reference }: { routine: Routine; reference: number | null }) {
   const [shown, setShown] = useState(10);
+  const isInfra = routine.id.toLowerCase().startsWith("nfinfra");
+  const Icon = isInfra ? Server : routine.agenda === "0 0 8,17 * * *" ? Mail : Activity;
+  const latest = routine.execucoes[0];
+  const failed = latest?.status === "Falha";
+  const outcome = failed ? latest.status : latest?.resultado ?? latest?.status ?? "Sem resultado registrado";
+  const automation = routine.ativa ? "Ativa" : routine.agenda ? "Inativa" : "Manual";
   return <article className="panel monitor-routine">
-    <h3>{routine.nome}</h3>
-    <dl className="monitor-facts">
-      <div><dt>Automação</dt><dd>{routine.ativa ? "Ativa" : routine.agenda ? "Inativa" : "Manual"}</dd></div>
-      <div><dt>Frequência</dt><dd>{label(schedules, routine.agenda) ?? "Sem agenda registrada"}</dd></div>
-      <div><dt>Última verificação</dt><dd>{date(routine.execucoes[0]?.hora ?? null)}</dd></div>
-      <div><dt>Próxima prevista</dt><dd>{date(predicted(routine, reference))}</dd></div>
+    <div className="monitor-routine-top">
+      <span className="monitor-icon" data-tone={isInfra ? "infra" : "api"}><Icon size={21} aria-hidden="true" /></span>
+      <span className="monitor-status" data-active={routine.ativa}>{automation}</span>
+    </div>
+    <div className="monitor-routine-title">
+      <h3>{routine.nome}</h3>
+      <p className="monitor-muted">{label(schedules, routine.agenda) ?? "Sem agenda automática"}</p>
+    </div>
+    <dl className="monitor-times">
+      <div><dt><Clock3 size={14} aria-hidden="true" /> Última execução</dt>
+        <dd><RoutineTime value={latest?.hora ?? null} empty="Sem registro" /></dd></div>
+      <div><dt><CalendarClock size={14} aria-hidden="true" /> Próxima prevista</dt>
+        <dd><RoutineTime value={predicted(routine, reference)} empty={routine.ativa && routine.agenda ? "Sem previsão disponível" : "Sem agenda"} /></dd></div>
     </dl>
-    <details>
-      <summary>Detalhes técnicos e histórico ({routine.execucoes.length})</summary>
-      <p>ID da rotina no n8n · <code>{routine.id}</code></p>
-      {routine.consulta_entregas === false && <p>Consulta de entregas indisponível.</p>}
-      {routine.execucoes.length === 0 && <p>Sem execuções disponíveis neste recorte.</p>}
-      {routine.execucoes.slice(0, shown).map((run) => <Details key={run.id} run={run} routine={routine} />)}
-      {routine.execucoes.length > shown && <button type="button" className="refresh" onClick={() => setShown(shown + 10)}>Ver mais execuções</button>}
+    <div className="monitor-outcome">
+      <span className="monitor-muted">Último resultado</span>
+      <strong data-error={failed}>{outcome}</strong>
+    </div>
+    <details className="monitor-disclosure">
+      <Disclosure><History size={16} aria-hidden="true" /> Histórico e detalhes ({routine.execucoes.length})</Disclosure>
+      <div className="monitor-disclosure-body">
+        <p className="monitor-muted">ID no n8n · <code>{routine.id}</code></p>
+        {routine.consulta_entregas === false && <p>Consulta de entregas indisponível.</p>}
+        {routine.execucoes.length === 0 && <p>Sem execuções disponíveis neste recorte.</p>}
+        {routine.execucoes.length === 120 && <p className="monitor-muted">O histórico mostra as últimas 120 execuções.</p>}
+        {routine.execucoes.slice(0, shown).map((run) => <Details key={run.id} run={run} routine={routine} />)}
+        {routine.execucoes.length > shown && <button type="button" className="refresh" onClick={() => setShown(shown + 10)}>Ver mais execuções</button>}
+      </div>
     </details>
   </article>;
 }
@@ -216,38 +281,69 @@ export function Monitoramento({ ambiente }: { ambiente: Ambiente }) {
     .filter(run => run.entregas.length > 0).map(run => ({ run, routine })))
     .sort((a, b) => (b.run.hora ?? 0) - (a.run.hora ?? 0) || b.run.id - a.run.id) ?? [];
   const latest = receipts[0];
-  return <section className="monitoramento">
-    <div className="title-row">
+  return <section className="monitoramento" aria-labelledby="monitor-title">
+    <header className="monitor-page-header">
       <div>
-        <h1>Monitoramento</h1>
-        <p className="updated">{ambientes[ambiente]} · Horários de Belém{data?.atualizado ? ` · Atualizado em ${date(data.atualizado)}` : ""}</p>
+        <div className="monitor-page-title">
+          <h1 id="monitor-title">Monitoramento</h1>
+          <span className="monitor-environment" data-env={ambiente}>{ambientes[ambiente]}</span>
+        </div>
+        <p className="monitor-page-meta">
+          <span>FarmaLíder e Pets Líder</span>
+          <span><Clock3 size={14} aria-hidden="true" /> {data?.atualizado != null ? `Atualizado em ${date(data.atualizado)} · Belém` : "Horário de Belém"}</span>
+        </p>
       </div>
       <button type="button" className="refresh" onClick={() => { setState(undefined); setRefresh(refresh + 1); }}>
         <RefreshCw size={16} aria-hidden="true" /> Atualizar
       </button>
-    </div>
+    </header>
     {state === undefined && <p role="status">Consultando o monitoramento…</p>}
     {state === "erro" && <p className="error-panel" role="alert">Monitoramento indisponível para este ambiente. Atualize para tentar novamente.</p>}
     {state === "restrito" && <p role="alert">Acesso ao monitoramento restrito ao Super Admin autorizado neste ambiente.</p>}
     {data && <>
-      <section className="panel monitor-routine">
-        <h2>Último recibo de e-mail</h2>
-        {latest ? <>
-          <p>{latest.routine.nome} · {date(latest.run.hora)}{latest.run.resultado ? ` · ${latest.run.resultado}` : ""}</p>
-          <Recipients deliveries={latest.run.entregas} />
-          <p>Envio aceito indica que o provedor recebeu a solicitação. Entrega confirmada indica que o servidor de destino aceitou o e-mail.</p>
-          <details>
-            <summary>Histórico de disparos com recibo ({receipts.length})</summary>
-            {receipts.map(({ run, routine }) => <Details key={`${routine.id}:${run.id}`} run={run} routine={routine} />)}
-          </details>
-        </> : <p>Sem recibos de e-mail disponíveis neste ambiente.</p>}
+      <section className="monitor-section" aria-labelledby="monitor-routines-title">
+        <h2 id="monitor-routines-title">Rotinas</h2>
+        {data.rotinas.length === 0
+          ? <p className="panel monitor-empty">Sem rotinas disponíveis neste recorte.</p>
+          : <div className="monitor-grid">
+            {data.rotinas.map(routine => <RoutineCard key={routine.id} routine={routine} reference={data.atualizado} />)}
+          </div>}
       </section>
-      <h2>Como estão as rotinas?</h2>
-      {data.rotinas.length === 0 && <p>Sem rotinas disponíveis neste recorte.</p>}
-      <div className="monitor-grid">
-        {data.rotinas.map(routine => <RoutineCard key={routine.id} routine={routine} reference={data.atualizado} />)}
-      </div>
-      <p className="updated">Histórico limitado às últimas 120 verificações por rotina.</p>
+      <section className="monitor-section" aria-labelledby="monitor-mail-title">
+        <h2 id="monitor-mail-title">Envios de e-mail</h2>
+        <div className="panel monitor-mail">
+          {latest ? <>
+            <div className="monitor-mail-header">
+              <span className="monitor-icon"><Mail size={21} aria-hidden="true" /></span>
+              <div>
+                <h3>Último recibo</h3>
+                <p className="monitor-muted">{latest.routine.nome} · {date(latest.run.hora)}</p>
+              </div>
+              <a className="monitor-mail-link" href={executionLink(latest.routine, latest.run)} target="_blank" rel="noopener noreferrer">
+                Ver execução <ArrowUpRight size={15} aria-hidden="true" />
+              </a>
+            </div>
+            <Recipients deliveries={latest.run.entregas} />
+            <div className="monitor-mail-disclosures">
+              <details className="monitor-disclosure">
+                <Disclosure><History size={16} aria-hidden="true" /> Histórico de disparos ({receipts.length})</Disclosure>
+                <div className="monitor-disclosure-body">
+                  {receipts.map(({ run, routine }) => <Details key={`${routine.id}:${run.id}`} run={run} routine={routine} />)}
+                </div>
+              </details>
+              <details className="monitor-disclosure">
+                <Disclosure><Info size={16} aria-hidden="true" /> Entenda os estados</Disclosure>
+                <dl className="monitor-legend">
+                  {(Object.keys(deliveryDetails) as MailState[]).map(status => <div key={status}>
+                    <dt><ReceiptStatus status={status} /></dt>
+                    <dd>{deliveryDetails[status].description}</dd>
+                  </div>)}
+                </dl>
+              </details>
+            </div>
+          </> : <p className="monitor-muted">Sem recibos de e-mail disponíveis neste ambiente.</p>}
+        </div>
+      </section>
     </>}
   </section>;
 }

@@ -47,12 +47,17 @@ test("aba dedicada para Super Admin exibe os quatro estados e isola HML da produ
   await expect(page.getByText("Sem recibos de e-mail disponíveis neste ambiente.")).toBeVisible();
   const choose = page.getByRole("combobox", { name: "Ambiente da Central" });
   await choose.selectOption("producao");
+  const latestRecipients = page.locator(".monitor-mail > .monitor-recipients");
   for (const status of ["Envio aceito", "Entrega confirmada", "Pendente", "Falha"]) {
-    await expect(page.getByText(status, { exact: true }).first()).toBeVisible();
+    await expect(latestRecipients.getByText(status, { exact: true })).toBeVisible();
   }
+  const legend = page.getByText("O provedor aceitou a solicitação de envio.");
+  await expect(legend).toBeHidden();
+  await page.getByText("Entenda os estados", { exact: true }).click();
+  await expect(legend).toBeVisible();
   await expect(page.getByText("privado@example.invalid")).toHaveCount(0);
-  await expect(page.getByText("Tentativas anteriores com falha · 2", { exact: true }).first()).toBeVisible();
-  await page.getByText("Detalhes técnicos e histórico (1)", { exact: true }).click();
+  await expect(latestRecipients.getByText("Tentativas anteriores com falha · 2", { exact: true })).toBeVisible();
+  await page.getByText("Histórico e detalhes (1)", { exact: true }).click();
   const routine = page.getByRole("article");
   await routine.locator(".monitor-run summary").filter({ hasText: "Concluída" }).click();
   await expect(routine.getByRole("link", { name: "Abrir execução no n8n" })).toHaveAttribute(
@@ -83,4 +88,35 @@ test("recusa resposta de ambiente diferente do selecionado", async ({ page }) =>
   await page.goto("/#monitoramento");
   await expect(page.getByRole("alert")).toContainText("Monitoramento indisponível");
   await expect(page.getByText("Entrega confirmada", { exact: true })).toHaveCount(0);
+});
+
+test("organiza as rotinas em cartões responsivos e recolhe a ajuda de e-mail", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await session(page);
+  const response = {
+    ...hml,
+    rotinas: [...hml.rotinas, {
+      id: "NfApiMonitorHml1", nome: "Validação da API FarmaLíder", env: "hml", ativa: false,
+      agenda: null, consulta_entregas: true, execucoes: [],
+    }],
+  };
+  await page.route(endpoint, route => route.fulfill({ json: response }));
+  await page.goto("/#monitoramento");
+  const cards = page.getByRole("article");
+  await expect(cards).toHaveCount(2);
+  const layout = () => cards.evaluateAll(elements => elements.map(element => {
+    const { top, left } = element.getBoundingClientRect();
+    return { top, left, padding: parseFloat(getComputedStyle(element).paddingLeft) };
+  }));
+  const [first, second] = await layout();
+  expect(first.top).toBe(second.top);
+  expect(second.left).toBeGreaterThan(first.left);
+  expect(first.padding).toBeGreaterThanOrEqual(16);
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  const [above, below] = await layout();
+  expect(above.left).toBe(below.left);
+  expect(below.top).toBeGreaterThan(above.top);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await expect(page.getByRole("region", { name: "Envios de e-mail" })).toContainText("Sem recibos");
 });
