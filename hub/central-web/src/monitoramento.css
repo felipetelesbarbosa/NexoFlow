@@ -1,0 +1,18 @@
+.monitoramento h2 { margin-block: 0 14px; }
+.monitoramento > h2 { margin-top: 22px; }
+.monitor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 14px; }
+.monitor-routine { min-width: 0; padding: 16px; overflow-wrap: anywhere; }
+.monitor-routine h3 { margin: 0 0 12px; }
+.monitor-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 10px; margin-block: 12px; }
+.monitor-facts dt, .monitor-recipients small { color: var(--muted); font-size: .86rem; }
+.monitor-facts dd { margin: 2px 0 0; }
+.monitor-routine summary { cursor: pointer; padding-block: 9px; }
+.monitor-run { border-top: 1px solid var(--line); padding-block: 4px; }
+.monitor-run a { color: var(--blue); display: inline-flex; align-items: center; gap: 6px; }
+.monitor-recipients { margin: 12px 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.monitor-recipients li { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; }
+.monitor-status { border: 1px solid currentColor; border-radius: 999px; padding: 3px 8px; font-size: .85rem; }
+.monitor-status[data-status="aceito"] { color: var(--blue); }
+.monitor-status[data-status="entregue"] { color: var(--teal); }
+.monitor-status[data-status="pendente"] { color: var(--alert-text); background: var(--alert-bg); }
+.monitor-status[data-status="falha"] { color: var(--api-error-text); }

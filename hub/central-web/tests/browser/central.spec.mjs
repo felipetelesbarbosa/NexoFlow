@@ -467,8 +467,16 @@ test("consumo de APIs abre histórico, detalhes e log textual no celular", async
   await expect(catalog.getByRole("listitem").filter({ hasText: "API do Hub" })).toContainText("Monitorada por chamada");
   await expect(catalog.getByRole("listitem").filter({ hasText: "API Weni Flows" }).filter({ hasText: "Monitoramento parcial" })).toBeVisible();
   for (const group of await catalog.getByRole("list").all()) {
-    await expect(group.getByRole("listitem").filter({ hasText: "Google Ads API" })).toContainText("Aguardando conexão");
+    const googleAds = group.getByRole("listitem").filter({ hasText: "Google Ads API" });
+    await expect(googleAds).toContainText("Aguardando conexão");
+    await expect(googleAds).toContainText("Google Ads dos segmentos para análise de BI no NexoFlow Métricas");
   }
+  const [nuvem, local] = await catalog.getByRole("list").all();
+  await expect(nuvem.getByRole("listitem").filter({ hasText: "Weni Insights" })).toContainText("HTTP e fluxos MCP");
+  const insightsLocal = local.getByRole("listitem").filter({ hasText: "Weni Insights" });
+  await expect(insightsLocal).toContainText("HTTP direto");
+  await expect(insightsLocal).not.toContainText(/MCP|satisfação/i);
+  await expect(nuvem.getByRole("listitem").filter({ hasText: "iFood" })).toContainText("aguarda infraestrutura e conexão com a origem");
   await expect(catalog).not.toContainText(/Google Sheets|Google Drive|Looker Studio/i);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   await page.getByRole("button", { name: "Consumo", exact: true }).click();

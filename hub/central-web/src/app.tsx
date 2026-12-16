@@ -59,12 +59,14 @@ import { AceitarConvite, GerenciarUsuarios } from "./usuarios";
 import { Metricas } from "./metricas";
 import { MinhaConta } from "./minha-conta";
 import { Documentation } from "./documentacao";
+import { Monitoramento } from "./monitoramento";
 import "./consumo-fontes.css";
 import "./style.css";
 
 const pages = {
   geral: { nome: "Visão geral", icone: LayoutDashboard },
   execucoes: { nome: "Execuções", icone: ListChecks },
+  monitoramento: { nome: "Monitoramento", icone: Activity },
   eventos: { nome: "Eventos Weni", icone: Webhook },
   consumo: { nome: "Consumo de APIs", icone: Braces },
   infraestrutura: { nome: "Infraestrutura", icone: Server },
@@ -238,7 +240,7 @@ function App() {
       setPage("metricas");
     }
   }, [metricsOnly, page]);
-  const needsSummary = sessionStatus === "ready" && hubAccess && page !== "documentacao" && page !== "conta" && page !== "usuarios" && page !== "convite" && page !== "metricas";
+  const needsSummary = sessionStatus === "ready" && hubAccess && page !== "monitoramento" && page !== "documentacao" && page !== "conta" && page !== "usuarios" && page !== "convite" && page !== "metricas";
   useEffect(() => {
     document.title = page === "metricas" || (metricsOnly && page !== "convite")
       ? "Vendas · NexoFlow Métricas"
@@ -372,7 +374,8 @@ function App() {
         <nav aria-label="Navegação principal">
           <div className="navlabel">Operação</div>
           {(Object.keys(pages) as Page[])
-            .filter((key) => key !== "convite" && key !== "metricas" && (key !== "usuarios" || isAdmin))
+            .filter((key) => key !== "convite" && key !== "metricas"
+              && (key !== "usuarios" && key !== "monitoramento" || isAdmin))
             .map((key) => {
             const p = pages[key],
               Icon = p.icone;
@@ -473,7 +476,7 @@ function App() {
                 {disponiveis.includes("producao") ? "Produção" : "Produção indisponível"}
               </option>
             </select>
-            {page !== "infraestrutura" && page !== "documentacao" && page !== "conta" && page !== "usuarios" && <>
+            {page !== "monitoramento" && page !== "infraestrutura" && page !== "documentacao" && page !== "conta" && page !== "usuarios" && <>
             <Layers size={15} />
             <span>Segmento</span>
             {scopes.length > 1 ? (
@@ -507,7 +510,9 @@ function App() {
           </div>
         </header>
         <main id="conteudo" tabIndex={-1} ref={main}>
-          {page === "usuarios" ? (isAdmin ? <GerenciarUsuarios /> : <p>Área exclusiva do Super Admin.</p>) : page === "conta" ? <MinhaConta /> : page === "documentacao" ? <Documentation /> : page === "infraestrutura" ? <Infrastructure /> : page === "consumo" ? (
+          {page === "monitoramento" ? (isAdmin ? (
+            <Monitoramento key={request.ambiente} ambiente={request.ambiente} />
+          ) : <p>Área exclusiva do Super Admin.</p>) : page === "usuarios" ? (isAdmin ? <GerenciarUsuarios /> : <p>Área exclusiva do Super Admin.</p>) : page === "conta" ? <MinhaConta /> : page === "documentacao" ? <Documentation /> : page === "infraestrutura" ? <Infrastructure /> : page === "consumo" ? (
             <ApiConsumption key={request.ambiente + ":" + (request.segmento ?? "inicial")} ambiente={request.ambiente} segment={request.segmento} />
           ) : <>
           <div className="title-row">

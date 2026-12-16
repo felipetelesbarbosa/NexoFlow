@@ -27,6 +27,7 @@ from . import __version__, access_management, metricas
 from .api_observability import read_consumption
 from .contracts import noturno_stages
 from .infrastructure import read_infrastructure
+from .monitoramento import Monitoramento, ler_monitoramento
 
 SEGMENTS = {"FARMA", "PET"}
 PRODUCTION_HOST = "central.nexoflowhub.com.br"
@@ -627,6 +628,29 @@ def create_app(settings: CentralSettings | None = None):
     @app.get("/api/central/v1/documentacao/openapi.json", include_in_schema=False)
     def documentation(_allowed=hub_access, api: Literal["hub", "central"] = "hub"):
         return hub_openapi() if api == "hub" else app.openapi()
+
+    @app.get(
+        "/api/central/v1/monitoramento",
+        tags=["Operação"],
+        summary="Consultar rotinas compartilhadas do n8n por ambiente",
+        responses={**access_errors, 422: {"description": "Consulta inválida"}},
+    )
+    def monitoring(
+        request: Request,
+        ambiente: Environment,
+        identity: Operator = operator,
+    ) -> Monitoramento:
+        administrator(identity)
+        if any(key != "ambiente" for key, _ in request.query_params.multi_items()) or len(
+            request.query_params.getlist("ambiente")
+        ) != 1:
+            raise HTTPException(422, "CONSULTA_MONITORAMENTO_INVALIDA")
+        if ambiente == "producao" and not production_segments(request, identity):
+            raise HTTPException(403, "PRODUCAO_NAO_DISPONIVEL")
+        try:
+            return ler_monitoramento(config.infrastructure_file, ambiente)
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            raise HTTPException(503, "MONITORAMENTO_INDISPONIVEL") from None
 
     @app.get(
         "/api/central/v1/infraestrutura",
