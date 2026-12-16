@@ -1737,6 +1737,30 @@ def _validate_apply_review(review, weni, state_path, audit_path, now_fn, read_st
     return profile, reservas, structure, now
 
 
+def _finish_selection(review, state, profile, summary):
+    """Só confirma a posição Weni depois de uma seleção completa."""
+    selection = review.get("selection") or {}
+    deferred = selection.get("adiados_base_geral", 0)
+    if deferred:
+        # Uma indisponibilidade de lote, com saldo explícito de contatos.
+        # Não mover o cursor Weni nem podar o índice em uma carga parcial.
+        summary["falhas_base_geral"] += 1
+        summary["consultas_pendentes"] += deferred
+    elif selection.get("complete"):
+        index_state = state.setdefault("incremental", {})
+        state["segment"] = profile.segment
+        if selection.get("full_refresh"):
+            live_ids = set(selection["contact_uuids"])
+            index_state["contacts"] = {
+                uid: data
+                for uid, data in index_state.get("contacts", {}).items()
+                if uid in live_ids
+            }
+        index_state.update({"ready": True, "cursor": selection["cursor"]})
+        return True
+    return False
+
+
 def apply_review(
     review,
     weni,
@@ -2350,29 +2374,12 @@ def apply_review(
             # Se uma chamada concluída atravessou a meia-noite, seus resultados
             # conhecidos já estão persistidos antes de interromper a execução.
             check_day()
-        selection = review.get("selection") or {}
-        deferred = selection.get("adiados_base_geral", 0)
-        if deferred:
-            # Uma indisponibilidade de lote, com saldo explícito de contatos.
-            # Não mover o cursor Weni nem podar o índice em uma carga parcial.
-            summary["falhas_base_geral"] += 1
-            summary["consultas_pendentes"] += deferred
-        elif selection.get("complete"):
-            index_state = state.setdefault("incremental", {})
-            state["segment"] = profile.segment
-            if selection.get("full_refresh"):
-                live_ids = set(selection["contact_uuids"])
-                index_state["contacts"] = {
-                    uid: data
-                    for uid, data in index_state.get("contacts", {}).items()
-                    if uid in live_ids
-                }
-            index_state.update({"ready": True, "cursor": selection["cursor"]})
-            state_dirty = True
+        state_dirty |= _finish_selection(review, state, profile, summary)
         if state_dirty:
             atomic_json(state_path, state)
     if pending_report_path is not None:
         pending_counts = Counter(event["status"] for event in pending_events)
+        deferred = (review.get("selection") or {}).get("adiados_base_geral", 0)
         if deferred:
             pending_counts["BASE_GERAL_INDISPONIVEL"] += deferred
         report_path = Path(pending_report_path)
