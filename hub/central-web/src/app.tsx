@@ -27,6 +27,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Radar,
   RefreshCw,
   Search,
   Server,
@@ -66,7 +67,7 @@ import "./style.css";
 const pages = {
   geral: { nome: "Visão geral", icone: LayoutDashboard },
   execucoes: { nome: "Execuções", icone: ListChecks },
-  monitoramento: { nome: "Monitoramento", icone: Activity },
+  monitoramento: { nome: "Monitoramento", icone: Radar },
   eventos: { nome: "Eventos Weni", icone: Webhook },
   consumo: { nome: "Consumo de APIs", icone: Braces },
   infraestrutura: { nome: "Infraestrutura", icone: Server },
