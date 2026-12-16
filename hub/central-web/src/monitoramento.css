@@ -412,3 +412,11 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.monitor-notice {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--alert-bg);
+  color: var(--alert-text);
+  font-size: .9rem;
+}

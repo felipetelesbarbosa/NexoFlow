@@ -91,6 +91,7 @@ def execucao(registro):
         status=escolha(registro.get("status"), {"success", "error", "running", "canceled", "waiting"}),
         modo=escolha(registro.get("modo"), {"trigger", "cli", "manual"}),
         resultado=escolha(registro.get("resultado"), {
+            "sem_mudanca", "falha", "recuperacao", "lembrete", "validado", "concorrente",
             "acumulado", "alerta", "teste", "hml_ok", "sem_erros", "sem_envio", "recuperado", "enviado",
         }),
         erros=inteiro(registro.get("erros")),

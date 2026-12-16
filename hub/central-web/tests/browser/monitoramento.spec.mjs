@@ -127,3 +127,19 @@ test("organiza as rotinas em cartões responsivos e recolhe a ajuda de e-mail", 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   await expect(page.getByRole("region", { name: "Envios de e-mail" })).toContainText("Sem recibos");
 });
+
+test("atualiza os recibos a cada minuto e remove os dados se o acesso for revogado", async ({ page }) => {
+  await session(page);
+  await page.clock.install({ time: new Date((hml.atualizado + 181) * 1000) });
+  let requests = 0;
+  await page.route(endpoint, route => {
+    requests++;
+    return requests === 1 ? route.fulfill({ json: hml }) : route.fulfill({ status: 403 });
+  });
+  await page.goto("/#monitoramento");
+  await expect(page.getByText(/Atualização atrasada/)).toBeVisible();
+  await expect(page.getByRole("article")).toBeVisible();
+  await page.clock.fastForward(60_000);
+  await expect(page.getByRole("alert")).toContainText("Super Admin");
+  await expect(page.getByRole("article")).toHaveCount(0);
+});

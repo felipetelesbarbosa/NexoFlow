@@ -23,6 +23,12 @@ const mailStates = {
 };
 const executions = { success: "Concluída", error: "Falha", running: "Em execução", canceled: "Cancelada", waiting: "Aguardando" };
 const results = {
+  sem_mudanca: "Sem alteração",
+  falha: "Alerta de falha",
+  recuperacao: "Recuperação",
+  lembrete: "Lembrete",
+  validado: "Validado",
+  concorrente: "Outra execução em curso",
   acumulado: "Erros acumulados",
   alerta: "Alerta registrado",
   teste: "Teste",
@@ -182,9 +188,9 @@ function Disclosure({ children }: { children: ReactNode }) {
   </summary>;
 }
 
-function Details({ run, routine }: { run: Run; routine: Routine }) {
+function Details({ run, routine, showSource = false }: { run: Run; routine: Routine; showSource?: boolean }) {
   return <details className="monitor-run">
-    <Disclosure>{date(run.hora)} · {run.status ?? "Sem estado registrado"}</Disclosure>
+    <Disclosure>{showSource && routine.nome + " · "}{date(run.hora)} · {run.status ?? "Sem estado registrado"}</Disclosure>
     <dl className="monitor-facts">
       <div><dt>Disparo</dt><dd>{run.modo ?? "Sem registro"}</dd></div>
       <div><dt>Resultado</dt><dd>{run.resultado ?? "Sem resultado identificado"}</dd></div>
@@ -237,8 +243,11 @@ function RoutineCard({ routine, reference }: { routine: Routine; reference: numb
     </dl>
     <div className="monitor-outcome">
       <span className="monitor-muted">Último resultado</span>
-      <strong data-error={failed}>{outcome}</strong>
+      <strong data-error={failed || latest?.resultado === results.falha}>{outcome}</strong>
     </div>
+    {latest?.erros != null && latest.erros > 0 &&
+      <p className="monitor-notice">Erros identificados · {metric(latest.erros)}</p>}
+    {latest?.envios === 0 && <p className="monitor-muted">Sem disparo nesta rodada</p>}
     <details className="monitor-disclosure">
       <Disclosure><History size={16} aria-hidden="true" /> Histórico e detalhes ({routine.execucoes.length})</Disclosure>
       <div className="monitor-disclosure-body">
@@ -257,13 +266,17 @@ export function Monitoramento({ ambiente }: { ambiente: Ambiente }) {
   const [state, setState] = useState<Snapshot | "erro" | "restrito">();
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
+    const interval = setInterval(() => setRefresh(value => value + 1), 60_000);
+    return () => clearInterval(interval);
+  }, []);
+  useEffect(() => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
     let current = true;
     fetch(`/api/central/v1/monitoramento?ambiente=${ambiente}`, {
       credentials: "same-origin", cache: "no-store", signal: controller.signal,
     }).then(async response => {
-      if (response.status === 403 && !response.redirected) {
+      if (response.status === 401 || response.status === 403 || response.redirected) {
         if (current) setState("restrito");
         return;
       }
@@ -301,6 +314,11 @@ export function Monitoramento({ ambiente }: { ambiente: Ambiente }) {
     {state === "erro" && <p className="error-panel" role="alert">Monitoramento indisponível para este ambiente. Atualize para tentar novamente.</p>}
     {state === "restrito" && <p role="alert">Acesso ao monitoramento restrito ao Super Admin autorizado neste ambiente.</p>}
     {data && <>
+      {data.atualizado === null || Date.now() / 1000 - data.atualizado > 180
+        ? <p role="status" className="monitor-notice">Atualização atrasada ou sem horário. Confira os horários das execuções.</p>
+        : null}
+      {data.rotinas.some(routine => routine.consulta_entregas === false) &&
+        <p role="status" className="monitor-notice">Consulta de entregas indisponível. Exibindo os últimos registros.</p>}
       <section className="monitor-section" aria-labelledby="monitor-routines-title">
         <h2 id="monitor-routines-title">Rotinas</h2>
         {data.rotinas.length === 0
@@ -328,7 +346,7 @@ export function Monitoramento({ ambiente }: { ambiente: Ambiente }) {
               <details className="monitor-disclosure">
                 <Disclosure><History size={16} aria-hidden="true" /> Histórico de disparos ({receipts.length})</Disclosure>
                 <div className="monitor-disclosure-body">
-                  {receipts.map(({ run, routine }) => <Details key={`${routine.id}:${run.id}`} run={run} routine={routine} />)}
+                  {receipts.map(({ run, routine }) => <Details key={`${routine.id}:${run.id}`} run={run} routine={routine} showSource />)}
                 </div>
               </details>
               <details className="monitor-disclosure">
