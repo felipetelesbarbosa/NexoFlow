@@ -2,26 +2,18 @@ import type { Ambiente } from "./resumo";
 import { useEffect, useRef, useState } from "react";
 import {
   Braces, ChevronRight, CircleAlert, CircleCheck,
-  Radio, RefreshCw, Waypoints, X,
+  Radio, RefreshCw, X,
 } from "lucide-react";
 import { horaLocal } from "./resumo";
 import type { Segmento } from "./resumo";
 import { SourcesOverview, type Coverage } from "./consumo-fontes";
+import { ApiCatalog } from "./catalogo-apis";
 
 const labels = { hub: "API do Hub", weni: "Webhook Weni" };
 const monitored = {
   hub: { description: "Execuções e consultas do Hub", icon: Braces },
   weni: { description: "Eventos enviados pela Weni ao Hub", icon: Radio },
 };
-const awaiting = [
-  { name: "FarmaLíder", description: "Consultas de clientes, pedidos, itens e histórico por segmento", origin: "Windows" },
-  { name: "Weni Flows", description: "Consultas e atualizações de contatos, campos e grupos. Também fornece eventos e mensagens.", origin: "Windows" },
-  { name: "PostgreSQL · Publicador", description: "Leitura de tabelas, envio de lotes e confirmação de revisões", origin: "Windows → VPS" },
-  { name: "PostgreSQL · Leitor", description: "Consultas do conector do Looker Studio à API da VPS", origin: "Looker Studio → VPS" },
-  { name: "Meta Ads", description: "Anúncios, campanhas e Insights nos perfis com a integração habilitada", origin: "Windows · quando habilitada" },
-  { name: "Weni Insights e Chats", description: "Totais de conversas no Insights e leitura de atendimentos no Chats quando essas rotinas estão configuradas", origin: "Windows · sob configuração" },
-  { name: "Google Sheets e Drive", description: "Integrações legadas, exportações e rotinas de migração", origin: "Windows · quando selecionado" },
-];
 const errorDescriptions: Record<string, string> = {
   SEGMENTO_NAO_AUTORIZADO: "A credencial desta chamada não tinha acesso ao segmento solicitado.",
   TAREFA_NAO_ENCONTRADA: "A execução não foi localizada no segmento autorizado.",
@@ -170,6 +162,7 @@ function RequestDetail({ item, api, close }: { item: RequestLog; api: API; close
 }
 
 export function ApiConsumption({ segment, ambiente }: { segment?: Segmento; ambiente: Ambiente }) {
+  const [showCatalog, setShowCatalog] = useState(false);
   const [api, setApi] = useState<API>();
   const [onlyErrors, setOnlyErrors] = useState(false);
   const [before, setBefore] = useState<number>();
@@ -230,12 +223,17 @@ export function ApiConsumption({ segment, ambiente }: { segment?: Segmento; ambi
       <div className="title-row">
         <div>
           <h1>Consumo de APIs</h1>
-          <p className="updated">Tráfego recebido pelo Hub nas últimas 24 horas{data ? ` · ${data.segmento}` : ""}</p>
+          {!showCatalog && <p className="updated">Tráfego recebido pelo Hub nas últimas 24 horas{data ? ` · ${data.segmento}` : ""}</p>}
         </div>
-        <button className="refresh" onClick={() => { setBefore(undefined); setRefresh((value) => value + 1); }}>
+        {!showCatalog && <button className="refresh" onClick={() => { setBefore(undefined); setRefresh((value) => value + 1); }}>
           <RefreshCw size={16} aria-hidden="true" /> Atualizar
-        </button>
+        </button>}
       </div>
+      <div className="docs-tabs" role="group" aria-label="Visualização de APIs">
+        <button type="button" aria-pressed={!showCatalog} onClick={() => setShowCatalog(false)}>Consumo</button>
+        <button type="button" aria-pressed={showCatalog} onClick={() => setShowCatalog(true)}>Catálogo de APIs</button>
+      </div>
+      {showCatalog ? <ApiCatalog /> : <>
       {loading && <p className="waiting" role="status">Consultando requisições…</p>}
       {error && <p className="error-panel" role="alert">Consulta de APIs indisponível. Confira seu acesso ou atualize o painel.</p>}
       {data && (
@@ -315,18 +313,8 @@ export function ApiConsumption({ segment, ambiente }: { segment?: Segmento; ambi
           </div>
         </section>
       )}
-      <section className="panel api-card api-coverage" aria-labelledby="api-coverage-title">
-        <h2 id="api-coverage-title">Integrações sem telemetria na Central</h2>
-        <ul>{awaiting.map(({ name, description, origin }) => (
-          <li key={name}>
-            <Waypoints size={17} aria-hidden="true" />
-            <div><strong>{name}</strong><p>{description}</p></div>
-            <span>{origin}</span>
-          </li>
-        ))}</ul>
-        <p>O coletor da VPS fica em <a href="#infraestrutura">Infraestrutura</a>.</p>
-      </section>
       {api && detail && <RequestDetail item={detail} api={api} close={() => setDetail(undefined)} />}
+      </>}
     </>
   );
 }
