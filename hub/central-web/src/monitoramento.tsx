@@ -1,10 +1,15 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  Activity, ArrowUpRight, CalendarClock, ChevronDown, CircleAlert, CircleCheck, Clock3,
+  createLucideIcon, Activity, ArrowUpRight, CalendarClock, ChevronDown, CircleAlert, CircleCheck, Clock3,
   ExternalLink, History, Info, Mail, RefreshCw, Send, Server,
 } from "lucide-react";
 import { ambientes, type Ambiente } from "./resumo";
 import "./monitoramento.css";
+
+export const MonitorSearch = createLucideIcon("MonitorSearch", [
+  ["circle", { cx: 10, cy: 10, r: 8, key: "lens" }],
+  ["path", { d: "m16 16 6 6M4.8 10h2.5L9 6l2 8 1.8-4h2.4", key: "pulse" }],
+]);
 
 const workflows = {
   producao: ["NfInfraMonitor01", "NfApiMonitorProd", "NfApiEnvio081700"],
@@ -113,7 +118,7 @@ function parseSnapshot(payload: unknown, ambiente: Ambiente): Snapshot {
       const entregas: Delivery[] = Array.isArray(e.entregas) ? e.entregas.slice(0, 20).map((rawDelivery, i) => {
         const m = asObject(rawDelivery);
         return {
-          destino: m.destino === "Responsável" || m.destino === "TI" ? m.destino : `Destinatário ${i + 1}`,
+          destino: m.destino === "Responsável" || m.destino === "E-Commerce" ? "E-Commerce" : m.destino === "TI" ? "TI" : `Destinatário ${i + 1}`,
           estado: label(mailStates, m.estado) ? m.estado as MailState : null,
           hora: readDate(m.hora), tentativas_falhas: readCount(m.tentativas_falhas),
         };

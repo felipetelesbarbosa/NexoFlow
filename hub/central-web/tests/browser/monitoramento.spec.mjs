@@ -48,6 +48,10 @@ test("aba dedicada para Super Admin exibe os quatro estados e isola HML da produ
   const choose = page.getByRole("combobox", { name: "Ambiente da Central" });
   await choose.selectOption("producao");
   const latestRecipients = page.locator(".monitor-mail > .monitor-recipients");
+  for (const label of ["E-Commerce", "TI"]) {
+    await expect(latestRecipients.getByText(label, { exact: true })).toBeVisible();
+  }
+  await expect(page.getByText("Responsável", { exact: true })).toHaveCount(0);
   for (const status of ["Envio aceito", "Entrega confirmada", "Pendente", "Falha"]) {
     await expect(latestRecipients.getByText(status, { exact: true })).toBeVisible();
   }
@@ -104,7 +108,7 @@ test("organiza as rotinas em cartões responsivos e recolhe a ajuda de e-mail", 
   await page.goto("/#monitoramento");
   const navigation = page.getByRole("navigation", { name: "Navegação principal" });
   const monitorLink = navigation.getByRole("link", { name: "Monitoramento", exact: true });
-  await expect(monitorLink.locator("svg")).toHaveClass(/lucide-radar/);
+  await expect(monitorLink.locator("svg")).toHaveClass(/lucide-monitor-search/);
   const links = await navigation.getByRole("link").evaluateAll(items => items.map(item => item.getAttribute("href")));
   const monitorIndex = links.indexOf("#monitoramento");
   expect(links.slice(monitorIndex - 1, monitorIndex + 2)).toEqual(["#consumo", "#monitoramento", "#infraestrutura"]);

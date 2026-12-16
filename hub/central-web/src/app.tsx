@@ -27,7 +27,6 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  Radar,
   RefreshCw,
   Search,
   Server,
@@ -60,7 +59,7 @@ import { AceitarConvite, GerenciarUsuarios } from "./usuarios";
 import { Metricas } from "./metricas";
 import { MinhaConta } from "./minha-conta";
 import { Documentation } from "./documentacao";
-import { Monitoramento } from "./monitoramento";
+import { Monitoramento, MonitorSearch } from "./monitoramento";
 import "./consumo-fontes.css";
 import "./style.css";
 
@@ -69,7 +68,7 @@ const pages = {
   execucoes: { nome: "Execuções", icone: ListChecks },
   eventos: { nome: "Eventos Weni", icone: Webhook },
   consumo: { nome: "Consumo de APIs", icone: Braces },
-  monitoramento: { nome: "Monitoramento", icone: Radar },
+  monitoramento: { nome: "Monitoramento", icone: MonitorSearch },
   infraestrutura: { nome: "Infraestrutura", icone: Server },
   documentacao: { nome: "Documentação", icone: BookOpen },
   conta: { nome: "Minha Conta", icone: UserRound },
