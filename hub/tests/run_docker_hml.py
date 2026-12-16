@@ -237,6 +237,7 @@ def main():
                         "hub/tests/test_weni_datalake.py",
                         "hub/tests/test_transfer_reconciliation.py",
                         "hub/tests/test_cloud_source_checks.py",
+                        "hub/tests/test_analytics_retomada.py",
                         "hub/tests/test_history_queue.py",
                         "hub/tests/test_hybrid_reconciliation.py",
                         "hub/tests/test_meta_ready.py",

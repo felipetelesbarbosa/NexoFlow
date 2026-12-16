@@ -49,6 +49,10 @@ class FarmaliderError(RuntimeError):
         self.tentativas = tentativas
 
 
+class FarmaliderTransportError(FarmaliderError):
+    """Transporte recuperável esgotado sem uma resposta HTTP final."""
+
+
 class FarmaliderLookupError(FarmaliderError):
     """Resposta recebida, mas sem cadastro utilizável para o segmento atual."""
 
@@ -984,8 +988,8 @@ class FarmaliderClient:
                         else "rede_sem_resposta_apos_5xx",
                     )
                 if response is None:
-                    raise FarmaliderError(
-                        "Não foi possível alcançar a FarmaLíder API."
+                    raise FarmaliderTransportError(
+                        "Não foi possível alcançar a FarmaLíder API.", tentativas=attempt
                     ) from None
                 raise FarmaliderError(
                     f"FarmaLíder API retornou HTTP {response.status_code} "

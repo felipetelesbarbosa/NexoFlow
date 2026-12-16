@@ -394,3 +394,129 @@ def test_analytics_standby_preserves_unrelated_pending_and_recovers_interrupted_
     assert not waiting and scope["inicio"] == "2020-12-03"
     assert parked.read_bytes() == b"checkpoint-already-moved"
     assert json.loads((archive / marker.name).read_text()) == hold.model_dump(mode="json")
+
+
+def test_analytics_data_bloqueada_nao_impede_retomada_de_outros_dias(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from fastapi.testclient import TestClient
+    from nexoflow_hub import cloud_source_checks as checks
+
+    now = datetime.fromisoformat("2026-12-15T18:35:00-03:00")
+    calls = []
+    synthetic = SyntheticHistorySource(26)
+    interrupted = True
+
+    class Source:
+        def get_pedidos_history(self, query, page):
+            nonlocal interrupted
+            calls.append((query.start, query.end, page))
+            if query.start == "2026-12-03":
+                failure = RuntimeError()
+                failure.http_origem = 500
+                raise failure
+            if page == 2 and interrupted:
+                interrupted = False
+                raise TimeoutError()
+            return synthetic.get_pedidos_history(query, page)
+
+    @contextmanager
+    def source(**kwargs):
+        yield Source()
+
+    class Clock:
+        fromisoformat = staticmethod(datetime.fromisoformat)
+
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(checks, "datetime", Clock)
+    monkeypatch.setattr(checks, "require_scope", lambda **kwargs: None)
+    monkeypatch.setattr(checks, "PRODUCTION_STATE", tmp_path)
+    monkeypatch.setattr(checks, "farmalider_client_from_worker", source)
+    monkeypatch.setattr(checks, "private_token", lambda variable: variable * 3)
+    monkeypatch.setenv("HUB_ANALYTICS_RECORTE_EM_ESPERA", "2026-12-01/2026-12-02")
+    original = {"inicio": "2026-12-03", "fim": "2026-12-03"}
+    checks.receipt(original, tmp_path / "analytics-recorte-pendente.json")
+    latest = tmp_path / "analytics-ultima-leitura.sqlite3"
+    latest.write_bytes(b"snapshot-integro")
+
+    def run(n):
+        with TestClient(checks.create_sources_prod_app()) as client:
+            return client.post("/v1/farma/analytics/horario", headers={
+                "Authorization": "Bearer " + "HUB_ANALYTICS_PROD_TRIGGER_FILE"*3,
+                "X-N8N-Execution-Id": str(n),
+            }).json()
+
+    assert run(1)["http_origem"] == 500
+    before = (tmp_path / "analytics-pendente.sqlite3").read_bytes()
+    now += timedelta(hours=1)
+    second = run(2)
+    assert second["inicio"] == second["fim"] == "2026-12-14"
+    assert second["proxima_pagina"] == 2
+    assert run(2) == second and len(calls) == 3
+    assert before == (tmp_path / "analytics-pendente.sqlite3").read_bytes()
+    now += timedelta(hours=1)
+    assert run(3)["inicio"] == "2026-12-03"
+    now += timedelta(hours=1)
+    done = run(4)
+    assert done["inicio"] == "2026-12-13" and done["dia_confirmado"]
+    assert done["estado"] == "parcial" and done["recorte_principal_pendente"]
+    assert run(4) == done
+    assert latest.read_bytes() == b"snapshot-integro"
+    assert not (tmp_path / "analytics-ultima-leitura.json").exists()
+    assert len(calls) == 6
+
+
+def test_analytics_fila_reabre_mesma_pagina_e_protege_espera(tmp_path):
+    import json
+
+    from nexoflow_hub import analytics_rotation as queue
+    from nexoflow_hub import cloud_source_checks as checks
+
+    now = datetime.fromisoformat("2026-12-15T19:35:00-03:00")
+    scope = dict(inicio="2026-12-12", fim="2026-12-12")
+    hold = checks.Period(inicio=date(2026,12,13), fim=date(2026,12,13))
+    marker = tmp_path / "analytics-ultima-tentativa.json"
+    checks.receipt({"http_origem":429}, marker)
+    assert queue.select_day(tmp_path,scope,now,hold,checks.receipt) is None
+    checks.receipt({"http_origem":500}, marker)
+    root,day = queue.select_day(tmp_path,scope,now,hold,checks.receipt)
+    assert day["inicio"] == day["fim"] == "2026-12-14"
+    assert set(json.loads((tmp_path / queue.QUEUE).read_text())["dias"]) == {"2026-12-14"}
+    assert queue.select_day(tmp_path,scope,now+timedelta(hours=1),hold,checks.receipt) is None
+    synthetic = SyntheticHistorySource(26)
+    calls = []
+    class Source:
+        def get_pedidos_history(self, query, page):
+            calls.append(page)
+            if calls == [1,2]:
+                raise TimeoutError()
+            return synthetic.get_pedidos_history(query, page)
+    assert hourly_analytics(Source(), root, now)["proxima_pagina"] == 2
+    root2,day2 = queue.select_day(tmp_path,scope,now+timedelta(hours=2),hold,checks.receipt)
+    assert (root2,day2) == (root,day)
+    report = hourly_analytics(Source(), root2, now+timedelta(hours=2))
+    assert calls == [1,2,2] and report["estado"] == "leitura_concluida"
+    with pytest.raises(ValueError):
+        queue.confirm_day(tmp_path,report,checks.receipt)
+    queue.confirm_day(tmp_path,report | {"dia_confirmado": True},checks.receipt)
+    assert queue.select_day(tmp_path,scope,now,hold,checks.receipt) is None
+
+
+def test_analytics_cursor_incompativel_permanece_intacto(tmp_path):
+    from nexoflow_hub import analytics_rotation as queue
+    from nexoflow_hub import cloud_source_checks as checks
+    now = datetime.fromisoformat("2026-12-15T19:35:00-03:00")
+    scope = dict(inicio="2026-12-03", fim="2026-12-03")
+    root = tmp_path / "analytics-dia-2026-12-14"
+    root.mkdir()
+    cursor = root / "analytics-pendente.sqlite3"
+    cursor.write_bytes(b"controle")
+    with pytest.raises(ValueError, match="SEM_RECORTE"):
+        queue.select_day(tmp_path,scope,now,None,checks.receipt)
+    checks.receipt(scope,root / queue.PENDING)
+    with pytest.raises(ValueError, match="DIVERGENTE"):
+        queue.select_day(tmp_path,scope,now,None,checks.receipt)
+    assert cursor.read_bytes() == b"controle"

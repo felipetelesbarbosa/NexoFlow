@@ -105,3 +105,9 @@ código específico; nenhuma nova escrita é disparada pela consulta.
 
 Este ensaio não libera a agenda Windows nem a cadeia comercial real. Não
 reexecute a execução histórica de 26/11 apenas para alterar o seu resultado.
+
+### Conferência após erro de leitura
+
+A rota privada `POST /v1/farma/analytics/conferir` devolve uma tentativa parcial para 429, 5xx identificados da origem e timeout. Verifique `estado`, `motivo`, `proxima_pagina`, `pagina_inicial`, `limite`, `formato_periodo` e, quando disponível, `http_origem`. O HTTP da rota interna indica que foi possível registrar a tentativa. Somente `leitura_concluida` confirma a leitura. A última tentativa e a última leitura completa são arquivos distintos. Falhas de autenticação e falhas internas continuam no fluxo de erro.
+
+Uma falha 5xx ou timeout na primeira página sem progresso permite consultar o mesmo período com os dois horários explícitos e até 25 registros por página no próximo ciclo. O limite e os horários permanecem fixos durante a paginação. Para homologar, simule uma falha na primeira página, outra na segunda e um reinício. Verifique a sequência 1, 1, 2, 2 e os centavos de 26 pedidos sintéticos. Teste 429 sem alternância. Reverter exige a cópia correspondente do SQLite e do código, sob a trava de Analytics, preservando todos os recibos posteriores para conferência.

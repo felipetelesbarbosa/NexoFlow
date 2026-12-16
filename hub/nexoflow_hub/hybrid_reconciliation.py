@@ -15,6 +15,7 @@ from order_history import HistoryError, IdentityIndex, _cpf, identity, normalize
 from order_history_store import HistoryStore, collect
 from pedido_utils import BUSINESS_TIMEZONE
 
+from .hybrid_trace import incremental_stage
 from .real_read_transport import ProbePending
 from .transfer_reconciliation import fields
 
@@ -242,6 +243,7 @@ def read_order(farm, owner, cpf, cutoff):
 
 
 def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=None, ambiente="homologacao", deadline=None):
+    incremental_stage("selecao_tickets")
     stamp = iso_stamp(cutoff.isoformat())
     with closing(connect(path)) as db:
         rows = db.execute(
@@ -252,6 +254,7 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=N
             (stamp, limit),
         ).fetchall()
         if not rows:
+            incremental_stage("persistencia_recibo")
             with db:
                 return save_receipt(
                     db,
@@ -273,6 +276,7 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=N
         )
         from weni_client import WeniError
 
+        incremental_stage("consulta_origem")
         index, owners, conflicts = directory(farm.iter_clientes_segmento("FARMA"))
         contacts, latest = {}, {}
         matched = defaultdict(list)
@@ -351,6 +355,7 @@ def reconcile_incremental(path, weni, farm, cutoff, *, limit=100, execution_id=N
                 continue
             records[order["id"]] = order
             matched[order["id"]].append((ticket, uid, order["state"]))
+        incremental_stage("persistencia_recibo")
         confirmed = {}
         with db:
             db.executemany(
