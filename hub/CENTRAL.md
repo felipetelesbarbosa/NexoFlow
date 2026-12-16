@@ -139,7 +139,7 @@ Confira **Infraestrutura** com o acesso autenticado da Central, a hora da coleta
 
 ## Monitoramento operacional
 
-A aba **Monitoramento** fica entre Execuções e Eventos Weni na navegação do Super Admin. As rotinas são compartilhadas pelo Hub e o painel usa o ambiente selecionado. O histórico exibe até 120 execuções por rotina, o resultado registrado e o link direto ao n8n. Horários e previsões são apresentados em America/Belem. Em HML, as validações são manuais.
+A aba **Monitoramento** fica entre Consumo de APIs e Infraestrutura na navegação do Super Admin. As rotinas são compartilhadas pelo Hub e o painel usa o ambiente selecionado. O histórico exibe até 120 execuções por rotina, o resultado registrado e o link direto ao n8n. Horários e previsões são apresentados em America/Belem. Em HML, as validações são manuais.
 
 A consulta autenticada é `GET /api/central/v1/monitoramento?ambiente=producao|homologacao` (escolha um dos dois valores). A resposta contém `ambiente`, `atualizado` (segundos Unix) e `rotinas`. A leitura usa `monitoramento.json` ao lado do arquivo configurado por `CENTRAL_INFRA_FILE`, conforme a API instalada `monitoramento-2a98f16372ae`. A projeção versionada filtra a lista autorizada no ambiente, expõe apenas campos agregados, limita o histórico e substitui destinatários desconhecidos por rótulos. A candidata também exige concessão de produção no host oficial para consultar esse ambiente. Sem projeção válida, responde 503. O proxy encaminha somente leitura.
 

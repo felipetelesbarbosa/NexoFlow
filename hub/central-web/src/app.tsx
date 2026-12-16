@@ -67,9 +67,9 @@ import "./style.css";
 const pages = {
   geral: { nome: "Visão geral", icone: LayoutDashboard },
   execucoes: { nome: "Execuções", icone: ListChecks },
-  monitoramento: { nome: "Monitoramento", icone: Radar },
   eventos: { nome: "Eventos Weni", icone: Webhook },
   consumo: { nome: "Consumo de APIs", icone: Braces },
+  monitoramento: { nome: "Monitoramento", icone: Radar },
   infraestrutura: { nome: "Infraestrutura", icone: Server },
   documentacao: { nome: "Documentação", icone: BookOpen },
   conta: { nome: "Minha Conta", icone: UserRound },

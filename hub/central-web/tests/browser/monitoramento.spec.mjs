@@ -102,6 +102,13 @@ test("organiza as rotinas em cartões responsivos e recolhe a ajuda de e-mail", 
   };
   await page.route(endpoint, route => route.fulfill({ json: response }));
   await page.goto("/#monitoramento");
+  const navigation = page.getByRole("navigation", { name: "Navegação principal" });
+  const monitorLink = navigation.getByRole("link", { name: "Monitoramento", exact: true });
+  await expect(monitorLink.locator("svg")).toHaveClass(/lucide-radar/);
+  const links = await navigation.getByRole("link").evaluateAll(items => items.map(item => item.getAttribute("href")));
+  const monitorIndex = links.indexOf("#monitoramento");
+  expect(links.slice(monitorIndex - 1, monitorIndex + 2)).toEqual(["#consumo", "#monitoramento", "#infraestrutura"]);
+
   const cards = page.getByRole("article");
   await expect(cards).toHaveCount(2);
   const layout = () => cards.evaluateAll(elements => elements.map(element => {
