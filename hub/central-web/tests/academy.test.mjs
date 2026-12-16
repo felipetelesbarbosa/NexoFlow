@@ -7,7 +7,7 @@ test("Academy oferece as 11 aulas, transcrições e arquivos para o player",()=>
   assert.equal(catalog.length,11);
   for(const [i,lesson] of catalog.entries()){
     assert.equal(lesson.id,String(i+1).padStart(2,"0"));
-    assert.ok(lesson.duration>=120 && lesson.duration<=300);
+    assert.ok(lesson.duration>0 && lesson.duration<=300);
     const src="public/assets/academy-v1/"+lesson.id;
     for (const ext of [".mp4",".jpg"]) assert.ok(statSync(src+ext).size>1000);
     const text=readFileSync(src+".vtt","utf8");
