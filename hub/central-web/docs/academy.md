@@ -7,3 +7,17 @@ O componente LearningCenter recebe a chave da seção ativa do Delivery. A árvo
 As aulas usam capturas de uma cópia isolada da interface, dados fictícios, destaques animados, voz neural Piper pt_BR Faber medium e legendas em português. O vídeo é H.264 com áudio AAC. Os títulos, as transcrições pesquisáveis e os pontos de entrada estão em src/academy-lessons.ts. A conclusão de uma aula é local à sessão do componente. Não há gravação de histórico no servidor.
 
 Ao revisar uma aula, mantenha MP4, imagem de capa, legendas e transcrição alinhados. Confira respostas HTTP 206 para intervalos de vídeo, tipo text/vtt para legendas, busca por palavra sem acentos, fechamento com Escape, acesso convidado sem chamadas a APIs administrativas e largura de 390 pixels. Use npm test e npm run build. Não publique o build de uma árvore incompleta por cima da Web instalada.
+
+## Trilha, Manual e uso em telas menores
+
+Escolha uma aula ou pesquise por assunto. A busca ignora acentos e inclui o guia e a transcrição. Quando o resultado indica um horário, a seleção leva ao trecho. Para acompanhar a fala, use Legendas. Os controles nativos oferecem pausa e tela cheia conforme o navegador. Em uma tela pequena, experimente girar o aparelho para ler tabelas ou consulte a transcrição.
+
+A pergunta fica abaixo do vídeo, fora da área dos controles. Use Anterior e Próxima para seguir a trilha. Aulas concluídas recebem uma marca quando o vídeo termina. Ao trocar de aula, use Continuar para voltar ao último ponto. O progresso existe na memória do componente pai. No Hub, alternar entre Academy e Manual mantém a posição. No Métricas, fechar e reabrir Ajuda mantém os pontos enquanto a mesma instância estiver montada. Recarregar a página ou desmontar o componente elimina esses dados. Nenhum histórico é gravado no servidor ou no armazenamento do navegador.
+
+Em Ajuda, abra o Manual da página atual, a aula correspondente ou Problemas comuns. Escape fecha o painel. O conteúdo contextual não exige acesso ao Hub. O guia rápido também fica abaixo da aula. Quando a mídia está indisponível, a transcrição permanece acessível. O menu lateral da Central rola independentemente em janelas baixas e as ações do Métricas se reorganizam em linhas. A folha de impressão permanece separada.
+
+## Testes de regressão
+
+A revisão preserva os MP4 e as capas originais no repositório. O player apresenta uma capa responsiva em HTML. Os 408 trechos WebVTT derivam dos 363 anteriores e mantêm os pontos de entrada da transcrição. Os testes verificam duração mínima de um segundo, até duas linhas de 40 caracteres, até 20 caracteres por segundo e ausência de sobreposição. Para testar saltos e retomada, o servidor de testes aceita intervalos de bytes em MP4.
+
+Execute npm run build, npm test e npm run test:browser. O ensaio de 683 × 340 simula a área útil reduzida por ampliação. Não substitui o teste de zoom nativo ou aparelho físico. A validação da Web completa exige preservar os componentes instalados e testar separadamente as permissões reais. Nenhum build parcial deve substituir a página principal.

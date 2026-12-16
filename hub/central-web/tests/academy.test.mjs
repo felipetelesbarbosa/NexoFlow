@@ -21,3 +21,22 @@ test("Academy oferece as 11 aulas, transcrições e arquivos para o player",()=>
     }
   }
 });
+
+test("legendas legíveis, sincronizadas com os capítulos e sem sobreposição",()=>{
+  const ms=t=>t.split(":").reduce((v,part)=>v*60+Number(part),0)*1000;
+  for (const {id,segments,duration} of catalog) {
+    const cues=readFileSync("public/assets/academy-v1/"+id+".vtt","utf8").trim().split(/\n\n/).slice(1);
+    let end=0;
+    const starts=new Set();
+    for (const cue of cues) {
+      const [time,...lines]=cue.split("\n");
+      const [a,b]=time.split(" --> ").map(t=>Math.round(ms(t)));
+      starts.add(a);
+      assert.ok(a>=end && b-a>=1000 && b<=duration*1000,id+" "+time);
+      assert.ok(lines.length<=2 && lines.every(line=>line.length>0 && line.length<=40),cue);
+      assert.ok(lines.join(" ").length*1000<=20*(b-a),cue);
+      end=b;
+    }
+    for (const s of segments) assert.ok(starts.has(Math.round(s.at*1000)),id+" "+s.at);
+  }
+});

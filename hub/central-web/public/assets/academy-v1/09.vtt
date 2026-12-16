@@ -1,123 +1,138 @@
 WEBVTT
 
-00:00:02.500 --> 00:00:06.071
-Os clientes estão esperando muito para
-conversar com a equipe? Vamos
+00:00:02.500 --> 00:00:05.851
+Os clientes estão esperando muito
+para conversar com a equipe?
 
-00:00:06.071 --> 00:00:09.642
-descobrir onde procurar essa
-informação e como separar o tempo na
+00:00:05.851 --> 00:00:08.283
+Vamos descobrir onde
+procurar essa informação
 
-00:00:09.642 --> 00:00:11.266
-fila da duração do atendimento.
+00:00:08.283 --> 00:00:11.364
+e como separar o tempo na fila
+da duração do atendimento.
 
-00:00:12.216 --> 00:00:16.958
+00:00:12.216 --> 00:00:14.936
 Abra Atendimentos no menu do Métricas.
-Escolha o segmento, ajuste o
 
-00:00:16.958 --> 00:00:21.270
-período e aplique. Estamos usando
-dados simulados de conversas. As
+00:00:14.936 --> 00:00:18.181
+Escolha o segmento,
+ajuste o período e aplique.
 
-00:00:21.270 --> 00:00:24.720
-próximas medidas descrevem o
-atendimento, sem contar pedidos.
+00:00:18.181 --> 00:00:21.077
+Estamos usando dados
+simulados de conversas.
 
-00:00:25.670 --> 00:00:29.757
-No alto da tela, localize Conversas
-analisadas. Nesta semana foram
+00:00:21.077 --> 00:00:24.720
+As próximas medidas descrevem
+o atendimento, sem contar pedidos.
 
-00:00:29.757 --> 00:00:33.845
-cento e sessenta. Ao lado, noventa
-aparecem como resolvidas pela
+00:00:25.670 --> 00:00:28.598
+No alto da tela,
+localize Conversas analisadas.
 
-00:00:33.845 --> 00:00:37.523
-Lili e sessenta foram encaminhadas
-para a equipe humana.
+00:00:28.598 --> 00:00:30.889
+Nesta semana foram cento e sessenta.
 
-00:00:38.473 --> 00:00:42.466
+00:00:30.889 --> 00:00:34.877
+Ao lado, noventa aparecem como
+resolvidas pela Lili e sessenta
+
+00:00:34.877 --> 00:00:37.523
+foram encaminhadas para a equipe humana.
+
+00:00:38.473 --> 00:00:43.171
 E as outras dez? Procure a indicação
-de conversas sem desfecho
+de conversas sem desfecho registrado.
 
-00:00:42.466 --> 00:00:46.459
-registrado. A pessoa pode ter parado
-de responder. Esse grupo exige
+00:00:43.171 --> 00:00:45.461
+A pessoa pode ter parado de responder.
 
-00:00:46.459 --> 00:00:49.363
-interpretação e não comprova que o
-atendimento falhou.
+00:00:45.461 --> 00:00:49.363
+Esse grupo exige interpretação e não
+comprova que o atendimento falhou.
 
-00:00:50.314 --> 00:00:55.202
+00:00:50.314 --> 00:00:52.723
 Desça até o gráfico de desfechos.
-Compare os três grupos e confira o
 
-00:00:55.202 --> 00:00:58.962
-horário de atualização da fonte. A
-soma das categorias desta
+00:00:52.723 --> 00:00:57.236
+Compare os três grupos e confira
+o horário de atualização da fonte.
 
-00:00:58.962 --> 00:01:01.970
-simulação explica as cento e sessenta
+00:00:57.236 --> 00:00:59.864
+A soma das categorias
+desta simulação explica
+
+00:00:59.864 --> 00:01:02.080
+as cento e sessenta
 conversas analisadas.
 
-00:01:02.920 --> 00:01:06.488
-Agora localize os atendimentos humanos
-encerrados. São sessenta. Os
+00:01:02.920 --> 00:01:06.379
+Agora localize os atendimentos
+humanos encerrados. São sessenta.
 
-00:01:06.488 --> 00:01:09.660
-tempos que vamos analisar correspondem
+00:01:06.379 --> 00:01:08.595
+Os tempos que vamos
+analisar correspondem
+
+00:01:08.595 --> 00:01:11.719
 aos atendimentos encerrados.
+Para avaliar a fila que está
 
-00:01:09.660 --> 00:01:14.418
-Para avaliar a fila que está aberta
-agora, procure a ferramenta de
+00:01:11.719 --> 00:01:16.004
+aberta agora, procure a ferramenta
+de atendimento em tempo real.
 
-00:01:14.418 --> 00:01:16.004
-atendimento em tempo real.
+00:01:16.954 --> 00:01:20.256
+Veja a primeira resposta
+e o tempo médio de resposta.
 
-00:01:16.954 --> 00:01:20.929
-Veja a primeira resposta e o tempo
-médio de resposta. O primeiro
+00:01:20.256 --> 00:01:22.858
+O primeiro valor destaca
+o contato inicial.
 
-00:01:20.929 --> 00:01:24.904
-valor destaca o contato inicial. O
-segundo ajuda a entender o ritmo
+00:01:22.858 --> 00:01:24.904
+O segundo ajuda a entender o ritmo
 
 00:01:24.904 --> 00:01:27.554
-da troca de mensagens ao longo do
-atendimento.
+da troca de mensagens
+ao longo do atendimento.
 
-00:01:28.504 --> 00:01:33.189
-A espera média foi de dois minutos. O
-atendimento durou, em média,
+00:01:28.504 --> 00:01:31.021
+A espera média foi de dois minutos.
 
-00:01:33.189 --> 00:01:37.093
-doze minutos. Para investigar demora
-na fila, comece pela espera.
+00:01:31.021 --> 00:01:34.017
+O atendimento durou,
+em média, doze minutos.
+
+00:01:34.017 --> 00:01:37.093
+Para investigar demora na fila,
+comece pela espera.
 
 00:01:37.093 --> 00:01:40.997
 Para entender o esforço da equipe,
 observe também a duração.
 
-00:01:41.947 --> 00:01:45.125
+00:01:41.947 --> 00:01:45.874
 Se os tempos aparecerem indisponíveis,
-confira se existem
+confira se existem atendimentos
 
-00:01:45.125 --> 00:01:49.098
-atendimentos encerrados e verifique a
-atualização da fonte. Um tempo
+00:01:45.874 --> 00:01:48.580
+encerrados e verifique
+a atualização da fonte.
 
-00:01:49.098 --> 00:01:52.674
-ausente não significa que o cliente
-recebeu resposta imediata.
+00:01:48.580 --> 00:01:52.674
+Um tempo ausente não significa
+que o cliente recebeu resposta imediata.
 
-00:01:53.624 --> 00:01:56.968
-Como exercício, compare dois dias de
-movimento parecido. Identifique
+00:01:53.624 --> 00:01:56.651
+Como exercício, compare dois
+dias de movimento parecido.
 
-00:01:56.968 --> 00:02:01.055
-qual etapa ficou mais lenta. Se a
-coleta parecer incompleta, clique
+00:01:56.651 --> 00:02:00.634
+Identifique qual etapa ficou mais lenta.
+Se a coleta parecer incompleta,
 
-00:02:01.055 --> 00:02:05.884
-em Ajuda e consulte o Manual do
-NexoFlow antes de avaliar a equipe.
+00:02:00.634 --> 00:02:05.884
+clique em Ajuda e consulte o Manual
+do NexoFlow antes de avaliar a equipe.

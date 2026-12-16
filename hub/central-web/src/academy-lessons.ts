@@ -256,7 +256,7 @@ export const lessons = [
       },
       {
         "at": 111.268,
-        "text": "Como exercício, escolha um produto importante em volume e outro em receita. Explique qual deles você acompanharia para evitar falta nas prateleiras e depois confira a concentração na Curva A B C."
+        "text": "Como exercício, escolha um produto importante em volume e outro em receita. Explique qual deles você acompanharia para evitar falta nas prateleiras e depois confira a concentração na Curva ABC."
       },
       {
         "at": 123.212,
@@ -273,7 +273,7 @@ export const lessons = [
     "segments": [
       {
         "at": 2.5,
-        "text": "Você tem tempo para conferir apenas dois produtos antes de abrir a loja. Quais merecem atenção primeiro? A curva A B C ajuda a identificar onde se concentra a receita do período."
+        "text": "Você tem tempo para conferir apenas dois produtos antes de abrir a loja. Quais merecem atenção primeiro? A curva ABC ajuda a identificar onde se concentra a receita do período."
       },
       {
         "at": 13.667,
@@ -342,7 +342,7 @@ export const lessons = [
       },
       {
         "at": 53.495,
-        "text": "O custo por pedido, indicado pela sigla C P A, divide o investimento pelos pedidos atribuídos. Duzentos reais divididos por quatro dão cinquenta reais por pedido. Agora confira o valor na tela."
+        "text": "O custo por pedido, indicado pela sigla CPA, divide o investimento pelos pedidos atribuídos. Duzentos reais divididos por quatro dão cinquenta reais por pedido. Agora confira o valor na tela."
       },
       {
         "at": 66.275,
@@ -538,7 +538,7 @@ export const lessons = [
       },
       {
         "at": 53.855,
-        "text": "Procure a receita histórica e o gasto médio por cliente, indicado pela sigla L T V. O valor mostrado resume o histórico disponível. Ele não prevê quanto a pessoa ainda vai gastar."
+        "text": "Procure a receita histórica e o gasto médio por cliente, indicado pela sigla LTV. O valor mostrado resume o histórico disponível. Ele não prevê quanto a pessoa ainda vai gastar."
       },
       {
         "at": 65.59,
