@@ -27,6 +27,7 @@ const catalog = [
       { name: "API Weni Chats", status: "Conforme o perfil local", coverage: "Leitura de salas e atendimentos." },
       { name: "Weni Insights", status: "Conforme o perfil local", coverage: "Indicadores de atendimento e satisfação." },
       { name: "Meta Ads API", status: "Conforme o perfil local", coverage: "Leitura de anúncios, campanhas e Insights nas contas configuradas." },
+      { name: "Google Ads API", status: "Aguardando conexão", coverage: "Conexão direta com o Google Ads prevista para o perfil local quando houver campanhas do NexoFlow." },
       { name: "API publicadora do PostgreSQL", status: "Conforme o perfil local", coverage: "Envio de lotes e confirmação de revisões no perfil de publicação PostgreSQL." },
     ],
   },

@@ -466,7 +466,9 @@ test("consumo de APIs abre histórico, detalhes e log textual no celular", async
   await expect(catalog.getByRole("heading", { name: "NexoFlow Windows · Local" })).toBeVisible();
   await expect(catalog.getByRole("listitem").filter({ hasText: "API do Hub" })).toContainText("Monitorada por chamada");
   await expect(catalog.getByRole("listitem").filter({ hasText: "API Weni Flows" }).filter({ hasText: "Monitoramento parcial" })).toBeVisible();
-  await expect(catalog.getByRole("listitem").filter({ hasText: "Google Ads API" })).toContainText("Aguardando conexão");
+  for (const group of await catalog.getByRole("list").all()) {
+    await expect(group.getByRole("listitem").filter({ hasText: "Google Ads API" })).toContainText("Aguardando conexão");
+  }
   await expect(catalog).not.toContainText(/Google Sheets|Google Drive|Looker Studio/i);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   await page.getByRole("button", { name: "Consumo", exact: true }).click();
