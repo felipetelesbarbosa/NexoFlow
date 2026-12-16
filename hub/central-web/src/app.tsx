@@ -1,3 +1,4 @@
+import { LearningCenter } from "./academy";
 import { Fragment, useEffect, useLayoutEffect, useId, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { ComponentType } from "react";
@@ -332,6 +333,7 @@ function App() {
               <strong>NexoFlow Métricas</strong>
             </div>
             <div className="metricas-topbar-actions">
+              {metricsAccess && <LearningCenter page="vendas" />}
               {hubAccess && <a href="/#geral" className="metricas-back">
                 <ArrowLeft size={16} aria-hidden="true" /> Voltar à Central
               </a>}

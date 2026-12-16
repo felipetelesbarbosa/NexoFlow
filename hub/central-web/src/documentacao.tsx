@@ -1,3 +1,4 @@
+import { Academy } from "./academy";
 import { useEffect, useState } from "react";
 import { ArrowUpRight, BookOpen, Search } from "lucide-react";
 import { ManualNexoFlow } from "./manual";
@@ -48,7 +49,8 @@ function routesFrom(value: unknown): Route[] {
 
 export function Documentation() {
   const [api, setApi] = useState<Api>("hub");
-  const [manual, setManual] = useState(false);
+  const [tab, setTab] = useState<"api" | "manual" | "academy">(new URLSearchParams(location.search).get("academy") === "1" ? "academy" : "api");
+  const manual = tab === "manual";
   const [search, setSearch] = useState("");
   const [routes, setRoutes] = useState<Route[] | null>(null);
   const [error, setError] = useState("");
@@ -57,6 +59,7 @@ export function Documentation() {
   const swagger = "/swagger.html?api=" + api;
 
   useEffect(() => {
+    if (tab !== "api") return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 15000);
     let current = true;
@@ -83,7 +86,7 @@ export function Documentation() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [schema, attempt]);
+  }, [schema, attempt, tab]);
 
   const term = search.trim().toLocaleLowerCase("pt-BR");
   const groups = new Map<string, Route[]>();
@@ -99,17 +102,17 @@ export function Documentation() {
   return (
     <section aria-labelledby="docs-title">
       <div className="title-row">
-        <div><h1 id="docs-title">Documentação da API</h1>
+        <div><h1 id="docs-title">Documentação do NexoFlow</h1>
           <p className="updated">Rotas, autenticação e exemplos do NexoFlow Hub.</p></div>
-        {!manual && <div className="docs-links">
+        {tab === "api" && <div className="docs-links">
           <a className="docs-action" href={swagger} target="_blank" rel="noopener noreferrer"><BookOpen size={16} /> Abrir Swagger</a>
           <a href={schema}>OpenAPI (JSON) <ArrowUpRight size={14} /></a>
         </div>}
       </div>
-      <div className="docs-tabs" aria-label="APIs disponíveis">
+      <div className="docs-tabs" aria-label="Abas da documentação">
         {(Object.keys(definitions) as Api[]).map((key) => (
-          <button key={key} type="button" aria-pressed={!manual && api === key} onClick={() => {
-            setManual(false);
+          <button key={key} type="button" aria-pressed={tab === "api" && api === key} onClick={() => {
+            setTab("api");
             if (key === api) return;
             setRoutes(null);
             setError("");
@@ -117,9 +120,10 @@ export function Documentation() {
             setApi(key);
           }}>{definitions[key].label}</button>
         ))}
-        <button type="button" aria-pressed={manual} onClick={() => setManual(true)}>Manual do NexoFlow</button>
+        <button type="button" aria-pressed={manual} onClick={() => setTab("manual")}>Manual do NexoFlow</button>
+        <button type="button" aria-pressed={tab === "academy"} onClick={() => setTab("academy")}>Academy</button>
       </div>
-      {manual ? <ManualNexoFlow /> : <>
+      {tab === "academy" ? <Academy manual={() => setTab("manual")} /> : manual ? <ManualNexoFlow /> : <>
       <div className="docs-access">
         <h2>Autenticação</h2>
         <p>{definitions[api].authentication}</p>
