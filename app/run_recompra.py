@@ -388,6 +388,14 @@ def main(argv=None):
             contacts, farm, structure, state, now, full=args.full
         )
         selection.update(loading)
+        deferred = selection.get("adiados_base_geral", 0)
+        if deferred:
+            selection["complete"] = False
+            logging.warning(
+                "Recompra FARMA com base geral indisponível. Contatos adiados=%s, "
+                "cadastros indexados=%s, pedidos indexados=%s. Cursor preservado.",
+                deferred, selection["cadastros_indexados"], selection["pedidos_indexados"],
+            )
         if loading.get("full_refresh"):
             selection["contact_uuids"] = sorted(sources)
         logging.info(
@@ -435,7 +443,7 @@ def main(argv=None):
                 incomplete["decisoes"],
                 args.review_out,
             )
-        if args.require_complete and incomplete["contatos"]:
+        if args.require_complete and (incomplete["contatos"] or deferred):
             print(
                 "[AVISO] Recompra com consultas incompletas. O fluxo completo foi interrompido antes da aplicação."
             )

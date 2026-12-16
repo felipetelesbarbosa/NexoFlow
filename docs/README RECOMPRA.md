@@ -51,6 +51,12 @@ O histórico observado é gravado uma vez por índice carregado, sem regravar to
 
 Antes da aplicação, uma nova consulta geral substitui a base usada na simulação. Identidade, status, pagamento, itens, recusa, janela D+25 e alterações concorrentes continuam sendo validados. A política exclusiva da base geral aplica-se à Recompra FARMA; os demais módulos e o perfil PET mantêm seus contratos de consulta.
 
+## Falha coletiva da consulta FARMA
+
+Na seleção, a ausência do índice, um índice sem cadastros utilizáveis ou uma resposta sem qualquer pedido verificável ou ausência explícita indica indisponibilidade do lote. A revisão informa `adiados_base_geral`. A aplicação registra uma falha da base e inclui os contatos adiados em `consultas_pendentes`, com motivo `BASE_GERAL_INDISPONIVEL`. O saldo de contatos e a contagem de falhas da fonte são medidas distintas. O relatório individual contém apenas planos efetivamente processados.
+
+A seleção continua conferindo integrantes do grupo, bloqueios locais, duplicatas, reservas e problemas de cadastro. Os adiados ficam fora da aplicação, com o cursor Weni e as provas anteriores preservados. A próxima revisão refaz a comparação com a fonte e as alterações desde o cursor mantido. Não reaplique a revisão anterior. Uma base com evidência utilizável para parte da população mantém o tratamento individual das pendências. A proteção não altera o perfil PET.
+
 ## Carga completa e incremental
 
 O índice em memória da base geral já existia. A versão 1.5.12 conserva essa implementação: uma consulta geral por fase carrega o JSON e permite leituras por CPF/ID sem GET individual quando o snapshot suficiente está disponível. `leituras_base_geral` contabiliza acesso local, não requisições HTTP. A aplicação mantém uma leitura nova, independente da simulação; não reutiliza a preparação como autorização para gravar.

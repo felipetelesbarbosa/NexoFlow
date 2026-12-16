@@ -1542,6 +1542,11 @@ def write_review(review, path=REVIEW):
     ]
     if "contatos_reservados" in review:
         lines.append(f"Reservas do operador: {len(review['contatos_reservados'])} contatos protegidos. As propostas desses contatos serão adiadas.")
+    deferred = (review.get("selection") or {}).get("adiados_base_geral", 0)
+    if deferred:
+        lines.append(
+            f"Base geral indisponível. {deferred} contatos adiados até a próxima revisão."
+        )
     lines.extend(public_review_lines(review))
     if review.get("pagination"):
         lines.append(f"Paginação consolidada: {review['pagination']}")
@@ -2346,7 +2351,13 @@ def apply_review(
             # conhecidos já estão persistidos antes de interromper a execução.
             check_day()
         selection = review.get("selection") or {}
-        if selection.get("complete"):
+        deferred = selection.get("adiados_base_geral", 0)
+        if deferred:
+            # Uma indisponibilidade de lote, com saldo explícito de contatos.
+            # Não mover o cursor Weni nem podar o índice em uma carga parcial.
+            summary["falhas_base_geral"] += 1
+            summary["consultas_pendentes"] += deferred
+        elif selection.get("complete"):
             index_state = state.setdefault("incremental", {})
             state["segment"] = profile.segment
             if selection.get("full_refresh"):
@@ -2361,6 +2372,9 @@ def apply_review(
         if state_dirty:
             atomic_json(state_path, state)
     if pending_report_path is not None:
+        pending_counts = Counter(event["status"] for event in pending_events)
+        if deferred:
+            pending_counts["BASE_GERAL_INDISPONIVEL"] += deferred
         report_path = Path(pending_report_path)
         report_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         atomic_json(
@@ -2374,9 +2388,7 @@ def apply_review(
                 **({"reservas_farma_sha256": reservas.sha256} if reservas.sha256 else {}),
                 "resultado": dict(summary),
                 "escritas_confirmadas": write_metrics.snapshot(),
-                "pendencias_por_motivo": dict(
-                    Counter(event["status"] for event in pending_events)
-                ),
+                "pendencias_por_motivo": dict(pending_counts),
                 "pendencias": pending_events,
                 "proxima_acao": "Gerar nova revisão para revalidar as pendências; não reaplicar a revisão antiga.",
             },

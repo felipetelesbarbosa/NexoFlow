@@ -57,8 +57,16 @@ def collect_contacts(weni, state, now, *, full=False, segment=None):
 
 
 def select_contacts(contacts, farm, structure, state, now, *, full=False):
+    import reservas_farma
+    from farmalider_client import FarmaliderClient
     from farmalider_integration import cpf_cadastro_status
-    from recompra import digest, guard
+    from recompra import (
+        GROUP,
+        digest,
+        guard,
+        local_blocking_reason,
+        member,
+    )
 
     contacts = [dict(contact) for contact in contacts]
     from contact_dedup_guard import distinct_order_contacts, refs
@@ -77,6 +85,20 @@ def select_contacts(contacts, farm, structure, state, now, *, full=False):
     directory_seconds = monotonic() - started
     compared_at = monotonic()
     directory = directory_for(farm)
+    # A consulta geral é a única fonte desta fase na FARMA. Se o lote
+    # inteiro falhar, não substituir milhares de provas por uma fonte vazia.
+    unavailable = (
+        segment == "FARMA"
+        and isinstance(farm, FarmaliderClient)
+        and farm.customer_segment == segment
+        and (
+            directory is None
+            or not directory.by_id
+            or not (directory.snapshots or directory.no_order_snapshots)
+        )
+    )
+    reservations = reservas_farma.carregar(segment) if unavailable else None
+    deferred = 0
     index = state.get("incremental", {}).get("contacts", {})
     policy = digest({"structure": structure, "policy": profile_for(segment).policy})
     sources, selected, source_cache = {}, [], {}
@@ -87,6 +109,18 @@ def select_contacts(contacts, farm, structure, state, now, *, full=False):
         uid = contact["uuid"]
         cpf = normalize_cpf(get_fields(contact).get("cpf"))
         invalid = cpf_cadastro_status(get_fields(contact).get("cpf"))
+        # Continuam elegíveis para conferência normal as reservas, as
+        # duplicatas, os bloqueios locais e as remoções preventivas do grupo.
+        if (
+            reservations is not None
+            and not invalid
+            and occurrences[uid] == 1
+            and not reservations.protege(uid)
+            and not member(contact, structure["group_uuid"], GROUP)
+            and not local_blocking_reason(contact, structure)
+        ):
+            deferred += 1
+            continue
         source_key = (cpf, invalid)
         if source_key not in source_cache:
             source = None
@@ -136,7 +170,10 @@ def select_contacts(contacts, farm, structure, state, now, *, full=False):
             else "primeira_execucao",
             "loaded": len(contacts),
             "selected": len(selected),
-            "unchanged": len(contacts) - len(selected),
+            "unchanged": len(contacts) - len(selected) - deferred,
+            "adiados_base_geral": deferred,
+            "cadastros_indexados": len(directory.by_id) if directory else 0,
+            "pedidos_indexados": len(directory.orders) if directory else 0,
             "policy": policy,
             "directory_seconds": round(directory_seconds, 3),
             "comparison_seconds": round(monotonic() - compared_at, 3),
