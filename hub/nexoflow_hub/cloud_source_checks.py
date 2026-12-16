@@ -110,6 +110,85 @@ def analytics(query, source, base, now):
     }
 
 
+def read_analytics(query, source, path, now):
+    """Uma tentativa por rodada. O cursor persiste junto com o formato da consulta."""
+    from farmalider_client import FarmaliderError, FarmaliderTransportError
+
+    with closing(sqlite3.connect(path)) as db, db:
+        store = HistoryStore(db, "FARMA")
+        db.execute("""CREATE TABLE IF NOT EXISTS analytics_retomada (
+            janela TEXT PRIMARY KEY, alternativo INTEGER NOT NULL CHECK(alternativo IN (0,1)))""")
+        row = db.execute(
+            "SELECT alternativo FROM analytics_retomada WHERE janela=?", (query.key,)
+        ).fetchone()
+        alternate = bool(row and row[0])
+        active = query
+        if alternate:
+            active = HistoryQuery(
+                "FARMA", query.start + "T00:00:00", query.api_end, min(25, query.limit)
+            )
+            if (active.start_at, active.end_at) != (query.start_at, query.end_at):
+                raise HistoryError("PERIODO_ALTERNATIVO_DIVERGENTE")
+            if store.begin(query)["next_page"] != 1:
+                raise HistoryError("CURSOR_PRINCIPAL_EM_USO")
+        first = store.begin(active)["next_page"]
+        metadata = {
+            "formato_periodo": "horarios" if alternate else "original",
+            "limite": active.limit,
+            "pagina_inicial": first,
+        }
+        try:
+            result = analytics(active, source, path, now)
+        except (FarmaliderError, TimeoutError) as exc:
+            status = getattr(exc, "http_origem", None)
+            transient = type(status) is int and (status == 429 or 500 <= status <= 599)
+            if not transient and not isinstance(exc, (TimeoutError, FarmaliderTransportError)):
+                raise
+            page = store.state(active)
+            failure = dict(
+                estado="parcial",
+                paginacao_completa=False,
+                proxima_pagina=page["next_page"],
+                publicado=False,
+                motivo="FONTE_ANALYTICS_NAO_CONFIRMADA",
+            )
+            if transient:
+                failure.update(http_origem=status, motivo=f"FARMALIDER_HTTP_{status}")
+            elif isinstance(exc, FarmaliderTransportError):
+                failure["motivo"] = "FARMALIDER_TRANSPORTE_SEM_RESPOSTA"
+            attempts = getattr(exc, "tentativas", None)
+            if type(attempts) is int and attempts > 0:
+                failure["tentativas_na_pagina"] = attempts
+            # Sem nova consulta nesta rodada. Jamais misturar paginações,
+            # contornar limites ou trocar de formato depois de obter uma posição.
+            if (
+                status != 429
+                and first == page["next_page"] == 1
+                and not page["received"]
+                and page["total"] is None
+            ):
+                db.execute(
+                    "INSERT OR REPLACE INTO analytics_retomada VALUES (?,?)",
+                    (query.key, int(not alternate)),
+                )
+            return metadata | failure
+        if row and result["paginacao_completa"] and not result["recebidos"]:
+            # Um vazio após falha na primeira página precisa de comprovação.
+            store.begin(active, restart=True)
+            db.execute(
+                "UPDATE analytics_retomada SET alternativo=? WHERE janela=?",
+                (int(not alternate), query.key),
+            )
+            return metadata | dict(
+                estado="parcial",
+                paginacao_completa=False,
+                proxima_pagina=1,
+                publicado=False,
+                motivo="VAZIO_APOS_FALHA_NAO_CONFIRMADO",
+            )
+        return metadata | result
+
+
 def observed_decimal(metrics, key):
     value = metrics.get(key)
     if value in (None, ""):
@@ -257,7 +336,7 @@ def hourly_analytics(source, directory, now):
     candidate = directory / "analytics-pendente.sqlite3"
     query = HistoryQuery("FARMA", scope["inicio"], scope["fim"], 25)
     try:
-        result = analytics(query, source, candidate, now)
+        result = read_analytics(query, source, candidate, now)
     except Exception as exc:
         with closing(sqlite3.connect(candidate)) as db:
             page = HistoryStore(db, "FARMA").begin(query)
@@ -481,7 +560,7 @@ def create_app():
                 if name == "analytics":
                     query = HistoryQuery("FARMA", first.isoformat(), last.isoformat())
                     with farmalider_client_from_worker() as source:
-                        result = analytics(
+                        result = read_analytics(
                             query, source, STATE / f"analytics-{query.key}.sqlite3", now
                         )
                         metrics = source.metrics_snapshot()
@@ -525,6 +604,8 @@ def create_app():
                     "estado": "leitura_concluida" if complete else "parcial",
                     "telemetria": telemetry,
                 }
+                if name == "analytics":
+                    receipt(report, STATE / "analytics-ultima-tentativa.json")
                 if complete:
                     receipt(report, STATE / (name + "-ultima-leitura.json"))
                 return report
