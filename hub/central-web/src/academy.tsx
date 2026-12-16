@@ -114,8 +114,6 @@ export function Academy({manual,initial=0,session}:{
     </div>
     {ccError&&<p role="alert">Legendas indisponíveis. Consulte a transcrição.</p>}
     <div aria-live="polite"><h3>{lesson.question}</h3><p>{lesson.goal}</p></div>
-    {index===1&&<p className="ac-hint">A conta de R$ 950 é um exemplo de 10 pedidos. Os cartões mostram a semana inteira, com 100 pedidos e R$ 9.500.</p>}
-    {index===10&&<p className="ac-hint">LTV se lê “éle, tê, vê”. Nesta aula, é o gasto médio por cliente no histórico disponível.</p>}
     <div className="ac-actions">
      <button type="button" disabled={!index} onClick={()=>{search("");open(index-1)}}><ArrowLeft size={16}/>Anterior</button>
      <button className="ac-jump" type="button" onClick={()=>input.current?.focus()}><ListVideo size={17}/>Aulas</button>
@@ -162,6 +160,7 @@ const sections = [
 export function LearningCenter({page}:{page:string}) {
  const current=Math.max(0,sections.findIndex(s=>s[0]===page));
  const session=useRef(academyProgress());
+ const helpTrigger=useRef<HTMLButtonElement>(null);
  const panel=useRef<HTMLDialogElement>(null);
  const [view,set]=useState("home");
  const [idx,setIndex]=useState(current);
@@ -178,10 +177,10 @@ export function LearningCenter({page}:{page:string}) {
  const entries=sections.map(([slug,how,why],i)=>({slug,how,why,i,l:lessons[i]}))
    .filter(x=>normalize([x.l.title,x.l.question,x.how,x.why].join(" ")).includes(normalize(term.trim())));
  return <div className="nfLearn">
-  <button type="button" className="nfHelp" onClick={start} aria-haspopup="dialog" aria-label="Ajuda do Métricas">
+  <button type="button" className="nfHelp" ref={helpTrigger} onClick={start} aria-haspopup="dialog" aria-label="Ajuda do Métricas">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2M12 16v2"/></svg><span>Ajuda</span>
   </button>
-  <dialog className={"nfDrawer "+view} ref={panel} aria-label="Central de aprendizagem" onClose={()=>set("home")} onClick={e=>{if(e.target===e.currentTarget && e.clientX<e.currentTarget.getBoundingClientRect().left)e.currentTarget.close()}}>
+  <dialog className={"nfDrawer "+view} ref={panel} aria-label="Central de aprendizagem" onKeyDown={e=>{if(e.key==="Escape"&&!e.nativeEvent.isComposing&&!document.fullscreenElement){e.preventDefault();e.currentTarget.close()}}} onClose={()=>{set("home");helpTrigger.current?.focus({preventScroll:true})}} onClick={e=>{if(e.target===e.currentTarget && e.clientX<e.currentTarget.getBoundingClientRect().left)e.currentTarget.close()}}>
    <div className="nfBar"><button type="button" onClick={()=>show("home")} disabled={view==="home"}>{view==="home"?"Ajuda do Métricas":"← Voltar à ajuda"}</button><button type="button" aria-label="Fechar ajuda" onClick={()=>panel.current?.close()}><X size={18}/></button></div>
    <div className="nfContent">
     {view==="home"&&<>

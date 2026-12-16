@@ -38,7 +38,6 @@ section[aria-labelledby="docs-title"]:has(.academy) > .title-row {
 .ac-play,.ac-screen [role=alert] button{display:flex;align-items:center;gap:9px;border-radius:22px;background:#75f9d4;color:#062442;font-size:14px;font-weight:700;padding:10px 17px}
 .ac-cover:hover .ac-play{background:white}
 .ac-screen [role=status]{position:absolute;top:10px;left:10px;background:#081d3c;padding:6px 10px;border-radius:6px}
-.academy .ac-hint{margin-top:10px;padding-left:12px;border-left:3px solid var(--accent);font-size:13px}
 .ac-tools{margin:6px 0 15px;color:var(--muted);font-size:13px}
 .ac-tools button,.ac-actions button,.academy .ac-manual,.academy .ac-resume{font-size:13px;font-weight:600;padding:8px 11px}
 .ac-actions{margin:18px 0}

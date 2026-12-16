@@ -61,7 +61,7 @@ for(const theme of ["claro","grafite"]) {
       await page.getByRole("button",{name:"Anterior",exact:true}).click();
       await expect(page.locator(".ac-list [aria-current]")).toHaveText(/Pedidos dos clientes/);
       await page.getByRole("searchbox").fill("nenhuma-aula-xyz");
-      await page.getByText("Limpar pesquisa").click();
+      await page.getByRole("button",{name:"Limpar pesquisa",exact:true}).click();
       await expect(page.locator(".ac-list>button")).toHaveCount(11);
       if(width>=1024){
         const nav=page.locator(".sidebar nav");
@@ -92,7 +92,7 @@ test("reprodução com teclado, legendas, atalhos, retomada e conclusão isolada
   await v.press("Space");
   await expect.poll(()=>v.evaluate(v=>v.paused)).toBeTruthy();
   await page.getByText("Transcrição e atalhos por trecho").click();
-  await page.locator(".ac-line").nth(2).click();
+  await page.locator(".ac-line").nth(4).click();
   await expect.poll(()=>v.evaluate(v=>v.currentTime)).toBeGreaterThan(20);
   await page.locator(".ac-next").click();
   await page.locator(".ac-resume").click();
@@ -132,6 +132,7 @@ test("Ajuda preserva a tela e não aparece na impressão",async({page})=>{
   await page.emulateMedia({media:"print"});
   await expect(page.locator(".nfLearn")).toBeHidden();
   await page.emulateMedia({media:"screen"});
+  await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(help).toBeFocused();
   expect(await values()).toEqual(before);

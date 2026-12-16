@@ -1,6 +1,6 @@
 # NexoFlow Academy | Roteiros de locução
 
-Versão de edição com dados simulados. Os horários indicam a imagem de referência no vídeo original. Ajustar os cortes e as legendas à nova fala antes de trocar o áudio. Reservar as pausas para observar uma ação, comparar valores ou praticar.
+Edição com a voz Dora e dados simulados. Os horários deste roteiro remetem ao vídeo original. Para navegar na nova edição, use a transcrição no player. As pausas permitem observar uma ação, comparar valores ou praticar.
 
 ## 01 · Resumo
 

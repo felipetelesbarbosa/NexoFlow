@@ -1,132 +1,76 @@
 WEBVTT
 
-00:00:02.500 --> 00:00:06.019
-Quais compras aparecem por trás
-dos resultados de um anúncio?
+00:00:01.800 --> 00:00:03.921
+Quais pedidos vieram de um anúncio?
 
-00:00:06.019 --> 00:00:08.184
-Vamos sair do total da campanha
+00:00:03.921 --> 00:00:07.678
+Vamos conferir os seiscentos
+reais em vendas da aula anterior.
 
-00:00:08.184 --> 00:00:11.974
-e chegar à lista de pedidos,
-usando um identificador de demonstração.
-
-00:00:12.924 --> 00:00:15.899
+00:00:09.400 --> 00:00:11.133
 Abra Pedidos dos Anúncios.
-Antes de pesquisar,
 
-00:00:15.899 --> 00:00:19.803
-repita o segmento e o período
-que você usou na página Anúncios.
+00:00:11.133 --> 00:00:15.598
+Selecione a mesma loja e as mesmas
+datas que você usou em Anúncios.
 
-00:00:19.803 --> 00:00:23.117
-O intervalo é importante
-para comparar os dois relatórios.
+00:00:22.240 --> 00:00:25.317
+No campo Buscar por,
+escolha o que deseja consultar.
 
-00:00:24.067 --> 00:00:25.804
-Localize o controle Buscar por.
+00:00:25.317 --> 00:00:28.394
+Uma campanha inteira,
+um grupo ou apenas um anúncio.
 
-00:00:25.804 --> 00:00:29.710
-Ele permite escolher entre campanha,
-grupo de anúncios e anúncio.
+00:00:30.120 --> 00:00:32.310
+Escolha Anúncio. No campo ao lado,
 
-00:00:29.710 --> 00:00:33.160
-Cada opção corresponde
-a um nível diferente da conta.
+00:00:32.310 --> 00:00:35.208
+digite o número do exemplo.
+Sete, oito, nove.
 
-00:00:33.160 --> 00:00:35.306
-Um grupo pode reunir várias peças.
-
-00:00:36.256 --> 00:00:40.002
-Neste exemplo, queremos consultar
-apenas uma peça. Selecione Anúncio.
-
-00:00:40.002 --> 00:00:43.800
-No campo de identificação da Meta,
-digite sete, oito, nove.
-
-00:00:43.800 --> 00:00:48.168
-É o código simulado que vimos
-na tabela da aula anterior.
-
-00:00:49.118 --> 00:00:52.945
+00:00:41.840 --> 00:00:44.896
 Clique em Buscar pedidos.
-Confira o intervalo e a identificação
+Se a lista vier vazia,
 
-00:00:52.945 --> 00:00:56.773
-exibidos acima dos resultados.
-Se o tipo escolhido estiver errado,
+00:00:44.896 --> 00:00:48.080
+confira se o número
+corresponde à opção escolhida.
 
-00:00:56.773 --> 00:01:00.983
-você poderá receber uma lista vazia,
-mesmo usando um código válido.
+00:00:49.800 --> 00:00:52.469
+Compare as datas
+da conversa e da compra.
 
-00:01:01.933 --> 00:01:04.393
-Observe as datas
-que aparecem nas colunas.
+00:00:52.469 --> 00:00:56.765
+O cliente pode ter feito o pedido
+dias depois do primeiro contato.
 
-00:01:04.393 --> 00:01:08.677
-Elas ajudam a distinguir o momento
-da conversa da emissão do pedido.
+00:01:03.400 --> 00:01:06.938
+Aqui aparecem quatro pedidos
+de cento e cinquenta reais.
 
-00:01:08.677 --> 00:01:12.545
-Uma compra pode acontecer depois
-do primeiro contato com o anúncio.
-
-00:01:13.495 --> 00:01:17.646
-Na nossa simulação, existem quatro
-pedidos de cento e cinquenta reais.
-
-00:01:17.646 --> 00:01:21.275
-A soma chega aos seiscentos
+00:01:06.938 --> 00:01:10.792
+Juntos, eles somam os seiscentos
 reais que vimos em Anúncios.
 
-00:01:21.275 --> 00:01:26.091
-Conte as linhas válidas e confira se há
-indicação de limite de resultados.
+00:01:12.520 --> 00:01:15.020
+Esses pedidos já podem estar em Vendas.
 
-00:01:27.041 --> 00:01:31.069
-Um pedido atribuído também pode
-fazer parte do total de Vendas.
+00:01:15.020 --> 00:01:19.507
+Somar os seiscentos reais de novo
+aumentaria o faturamento por engano.
 
-00:01:31.069 --> 00:01:33.249
-Ao apresentar o faturamento da loja,
+00:01:26.160 --> 00:01:28.407
+Se aparecer um aviso de atualização,
 
-00:01:33.249 --> 00:01:35.820
-não some a receita
-dos anúncios outra vez.
+00:01:28.407 --> 00:01:31.590
+aplique o período mais
+uma vez e repita a pesquisa.
 
-00:01:35.820 --> 00:01:38.988
-Use essa lista para explicar
-a origem das vendas.
+00:01:33.320 --> 00:01:37.227
+Experimente buscar pela campanha
+inteira, usando o número dela.
 
-00:01:39.938 --> 00:01:42.313
-Se aparecer um aviso
-de revisão alterada,
-
-00:01:42.313 --> 00:01:44.831
-volte a aplicar o período
-e repita a busca.
-
-00:01:44.831 --> 00:01:47.103
-Se a mensagem indicar falta de acesso,
-
-00:01:47.103 --> 00:01:50.238
-confirme seu perfil antes
-de pedir ajuda ao administrador.
-
-00:01:51.140 --> 00:01:53.764
-Agora pratique com outro
-nível de pesquisa.
-
-00:01:53.764 --> 00:01:56.523
-Localize primeiro o código
-correspondente na Meta.
-
-00:01:56.523 --> 00:02:00.300
-Para dúvidas sobre resultados
-vazios ou dados em conferência,
-
-00:02:00.300 --> 00:02:03.354
-clique em Ajuda e abra
-o Manual do NexoFlow.
+00:01:37.227 --> 00:01:40.328
+Se a dúvida continuar,
+consulte o Manual em Ajuda.

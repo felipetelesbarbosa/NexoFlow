@@ -1,146 +1,91 @@
 WEBVTT
 
-00:00:02.500 --> 00:00:06.714
-Você tem tempo para conferir apenas
-dois produtos antes de abrir a loja.
+00:00:01.800 --> 00:00:04.846
+Quais produtos mais pesam
+no faturamento da loja?
 
-00:00:06.714 --> 00:00:08.758
-Quais merecem atenção primeiro?
+00:00:04.846 --> 00:00:07.208
+Vamos encontrar os primeiros da lista.
 
-00:00:08.758 --> 00:00:12.717
-A curva ABC ajuda a identificar onde
-se concentra a receita do período.
+00:00:08.920 --> 00:00:12.096
+Abra Curva ABC.
+Selecione a mesma semana usada
 
-00:00:13.667 --> 00:00:17.462
-Abra a página e use a mesma
-semana do ranking de produtos.
+00:00:12.096 --> 00:00:16.376
+em Produtos mais vendidos e confira
+o total de nove mil reais.
 
-00:00:17.462 --> 00:00:21.624
-Confira os totais antes de comparar.
-No nosso exemplo, são seis produtos,
+00:00:19.800 --> 00:00:22.762
+Neste exemplo,
+cada grupo tem dois produtos.
 
-00:00:21.624 --> 00:00:24.940
-nove mil reais e duzentas
-e trinta e uma unidades.
+00:00:22.762 --> 00:00:24.781
+Veja quanto cada grupo rendeu.
 
-00:00:25.890 --> 00:00:28.804
-Observe quantos produtos
-ficaram em cada classe.
+00:00:26.520 --> 00:00:29.204
+A classe A soma sete
+mil e duzentos reais.
 
-00:00:28.804 --> 00:00:33.628
-Aqui temos dois em cada grupo.
-Isso não quer dizer que os três grupos
+00:00:29.204 --> 00:00:32.910
+Isso representa oitenta por cento
+da receita dos produtos.
 
-00:00:33.628 --> 00:00:36.979
-tenham a mesma importância financeira.
-Vamos olhar os valores.
-
-00:00:37.870 --> 00:00:42.354
-Na receita por classe, o grupo
-A concentra sete mil e duzentos reais.
-
-00:00:42.354 --> 00:00:45.384
-Dividindo esse valor pelos nove
-mil reais em produtos,
-
-00:00:45.384 --> 00:00:48.458
-chegamos a oitenta por cento
-da receita desta semana.
-
-00:00:49.408 --> 00:00:53.255
-Desça até a classificação
-e leia de cima para baixo,
-
-00:00:53.255 --> 00:00:57.406
-com a receita em ordem decrescente.
+00:00:36.360 --> 00:00:39.751
+Desça até a tabela.
 O protetor solar aparece primeiro,
 
-00:00:57.406 --> 00:01:01.378
+00:00:39.751 --> 00:00:41.886
 com quatro mil e quinhentos reais.
-Sozinho, representa metade do total.
 
-00:01:02.328 --> 00:01:04.810
-A próxima linha mostra
-o creme hidratante.
+00:00:41.886 --> 00:00:44.649
+Sozinho, ele responde
+por metade da receita.
 
-00:01:04.810 --> 00:01:08.047
-A participação acumulada
-chega a oitenta por cento.
+00:00:46.360 --> 00:00:50.281
+Na linha seguinte, o total
+acumulado chega a oitenta por cento.
 
-00:01:08.047 --> 00:01:10.572
-Esse percentual já inclui o protetor.
+00:00:50.281 --> 00:00:52.771
+Ele já inclui o protetor e o hidratante.
 
-00:01:10.572 --> 00:01:14.890
-Somar os percentuais das duas linhas
-contaria a primeira venda novamente.
+00:00:56.200 --> 00:00:59.059
+Confira o estoque desses
+dois itens primeiro.
 
-00:01:15.840 --> 00:01:19.084
-A classe ajuda a priorizar
-a conferência de estoque.
+00:00:59.059 --> 00:01:03.507
+Antes de comprar mais, veja a margem,
+a validade e o prazo de entrega.
 
-00:01:19.084 --> 00:01:20.701
-Antes de aumentar uma compra,
-
-00:01:20.701 --> 00:01:23.187
-verifique margem,
-validade e prazo de entrega.
-
-00:01:23.187 --> 00:01:26.881
-Um item de receita menor pode
-ser essencial para o cliente.
-
-00:01:27.831 --> 00:01:30.612
+00:01:05.240 --> 00:01:08.069
 No fim da página,
 clique em Consultar pares.
 
-00:01:30.612 --> 00:01:33.076
-Essa consulta responde a outra pergunta.
+00:01:08.069 --> 00:01:12.120
+A tabela mostra quais produtos
+aparecem juntos na mesma compra.
 
-00:01:33.076 --> 00:01:35.855
-Quais produtos aparecem
-juntos no mesmo pedido?
+00:01:15.560 --> 00:01:19.685
+O protetor e o hidratante aparecem
+juntos em quatorze pedidos.
 
-00:01:35.855 --> 00:01:40.439
-Observe os nomes nas duas primeiras
-colunas e a contagem ao lado.
+00:01:19.685 --> 00:01:22.546
+Vale conferir se os dois
+estão disponíveis.
 
-00:01:41.389 --> 00:01:46.256
-Na simulação, o protetor e o hidratante
-aparecem juntos em quatorze pedidos.
+00:01:24.280 --> 00:01:27.421
+Agora troque a semana.
+Veja se os mesmos produtos
 
-00:01:46.256 --> 00:01:49.152
-Isso sugere conferir
-a disponibilidade dos dois.
+00:01:27.421 --> 00:01:30.947
+continuam no topo e quanto
+eles representam nas vendas.
 
-00:01:49.152 --> 00:01:50.628
-A associação, sozinha,
+00:01:32.680 --> 00:01:34.850
+Se a classificação estiver vazia,
 
-00:01:50.628 --> 00:01:53.998
-não prova que um produto
-provoque a compra do outro.
+00:01:34.850 --> 00:01:37.348
+confira se faltam códigos de produtos.
 
-00:01:54.948 --> 00:01:59.089
-Para praticar, escolha outra semana
-e compare a composição da classe A.
-
-00:01:59.089 --> 00:02:03.542
-Anote se os mesmos itens continuam
-no topo e quantos produtos são
-
-00:02:03.542 --> 00:02:06.407
-necessários para alcançar
-a maior parte da receita.
-
-00:02:07.357 --> 00:02:09.551
-Se a classificação estiver indisponível,
-
-00:02:09.551 --> 00:02:13.065
-confira se há itens sem código
-ou receita em conferência.
-
-00:02:13.065 --> 00:02:15.797
-Clique em Ajuda e abra
-o Manual do NexoFlow
-
-00:02:15.797 --> 00:02:17.959
-para interpretar os avisos do relatório.
+00:01:37.348 --> 00:01:40.307
+Abra o Manual em Ajuda
+para entender o aviso.

@@ -4,7 +4,7 @@ No Hub, acesse Documentação e depois Academy. O atalho é /?academy=1#document
 
 O componente LearningCenter recebe a chave da seção ativa do Delivery. A árvore do Hub em b0bbd1a oferece apenas vendas no Métricas. Na Web com as onze seções, passe a chave da seção corrente em page e condicione o botão ao acesso ao Delivery no ambiente escolhido. Preserve a navegação, o tema e os controles de acesso da árvore completa. O componente é exibido somente no Delivery. O Manual no Hub continua completo.
 
-As aulas usam capturas de uma cópia isolada da interface, dados fictícios, destaques animados, voz neural Piper pt_BR Faber medium e legendas em português. O vídeo é H.264 com áudio AAC. Os títulos, as transcrições pesquisáveis e os pontos de entrada estão em src/academy-lessons.ts. A conclusão de uma aula é local à sessão do componente. Não há gravação de histórico no servidor.
+As aulas usam capturas de uma cópia isolada da interface, dados fictícios, destaques animados, voz feminina brasileira Dora do Kokoro-82M, com processamento local em português brasileiro e legendas em português. O vídeo é H.264 com áudio AAC. Os títulos, as transcrições pesquisáveis e os pontos de entrada estão em src/academy-lessons.ts. A conclusão de uma aula é local à sessão do componente. Não há gravação de histórico no servidor.
 
 Ao revisar uma aula, mantenha MP4, imagem de capa, legendas e transcrição alinhados. Confira respostas HTTP 206 para intervalos de vídeo, tipo text/vtt para legendas, busca por palavra sem acentos, fechamento com Escape, acesso convidado sem chamadas a APIs administrativas e largura de 390 pixels. Use npm test e npm run build. Não publique o build de uma árvore incompleta por cima da Web instalada.
 
@@ -18,6 +18,6 @@ Em Ajuda, abra o Manual da página atual, a aula correspondente ou Problemas com
 
 ## Testes de regressão
 
-A revisão preserva os MP4 e as capas originais no repositório. O player apresenta uma capa responsiva em HTML. Os 408 trechos WebVTT derivam dos 363 anteriores e mantêm os pontos de entrada da transcrição. Os testes verificam duração mínima de um segundo, até duas linhas de 40 caracteres, até 20 caracteres por segundo e ausência de sobreposição. Para testar saltos e retomada, o servidor de testes aceita intervalos de bytes em MP4.
+A nova edição substitui as 11 locuções e ajusta os cortes à fala. O player apresenta uma capa responsiva em HTML. O histórico do Git preserva os originais. As 255 legendas e os atalhos da transcrição acompanham esta edição. A primeira revisão editorial das legendas da voz anterior havia passado de 363 para 408 trechos. Os testes verificam duração mínima de um segundo, até duas linhas de 40 caracteres, até 20 caracteres por segundo e ausência de sobreposição. Para testar saltos e retomada, o servidor de testes aceita intervalos de bytes em MP4.
 
 Execute npm run build, npm test e npm run test:browser. O ensaio de 683 × 340 simula a área útil reduzida por ampliação. Não substitui o teste de zoom nativo ou aparelho físico. A validação da Web completa exige preservar os componentes instalados e testar separadamente as permissões reais. Nenhum build parcial deve substituir a página principal.

@@ -1,149 +1,89 @@
 WEBVTT
 
-00:00:02.500 --> 00:00:05.566
-No fechamento do caixa,
-o valor vendido em produtos
+00:00:01.800 --> 00:00:04.952
+Qual dia vendeu mais?
+Abra Vendas para conferir
 
-00:00:05.566 --> 00:00:09.506
-parece menor que o faturamento.
-Antes de procurar um pedido perdido,
+00:00:04.952 --> 00:00:07.635
+o faturamento e a quantidade de pedidos.
 
-00:00:09.506 --> 00:00:12.670
-abra Vendas e confira como
-o relatório compõe cada valor.
+00:00:09.360 --> 00:00:13.104
+Escolha a loja, marque a semana
+e clique em Aplicar período.
 
-00:00:13.620 --> 00:00:16.949
-Nesta demonstração, usamos
-uma loja com dados simulados.
+00:00:17.520 --> 00:00:20.952
+Nestes dados de exemplo,
+a loja recebeu cem pedidos.
 
-00:00:16.949 --> 00:00:19.310
-Entre em Vendas pelo menu do Métricas.
+00:00:20.952 --> 00:00:24.186
+Juntos, eles somaram nove
+mil e quinhentos reais.
 
-00:00:19.310 --> 00:00:21.972
-Confira o segmento,
-selecione um intervalo
+00:00:25.920 --> 00:00:27.963
+Veja como esse total se divide.
 
-00:00:21.972 --> 00:00:25.184
-curto e aplique o período
-para enxergar cada dia.
+00:00:27.963 --> 00:00:31.456
+São nove mil reais em produtos
+e quinhentos de frete.
 
-00:00:26.134 --> 00:00:28.152
-Comece pelos cartões de totais.
+00:00:35.840 --> 00:00:38.435
+Para saber o valor médio de cada compra,
 
-00:00:28.152 --> 00:00:31.735
-A quantidade de pedidos indica
-o volume de compras válidas.
+00:00:38.435 --> 00:00:40.576
+divida o total pelos cem pedidos.
 
-00:00:31.735 --> 00:00:35.497
-Duas compras diferentes da mesma
-pessoa contam como dois pedidos,
+00:00:40.576 --> 00:00:42.912
+O resultado é noventa e cinco reais.
 
-00:00:35.497 --> 00:00:37.686
-mesmo quando ocorreram no mesmo dia.
+00:00:44.640 --> 00:00:46.256
+Desça até Vendas por dia.
 
-00:00:38.636 --> 00:00:40.474
-Agora separe produtos e frete.
+00:00:46.256 --> 00:00:49.617
+Escolha uma data e some
+as colunas Produtos e Frete.
 
-00:00:40.474 --> 00:00:44.672
-Se os produtos somam novecentos
-reais e a entrega custa cinquenta,
+00:00:49.617 --> 00:00:52.267
+Compare com o faturamento
+da mesma linha.
 
-00:00:44.672 --> 00:00:47.460
-o faturamento é
-de novecentos e cinquenta.
+00:00:56.680 --> 00:01:00.414
+Para calcular a média da semana,
+use os totais da semana.
 
-00:00:47.460 --> 00:00:49.793
-Essa é a primeira conta da conferência.
+00:01:00.414 --> 00:01:03.624
+Assim, os dias com mais
+pedidos têm o peso certo.
 
-00:00:50.743 --> 00:00:53.120
-Para conferir o ticket
-médio desse exemplo,
+00:01:05.360 --> 00:01:08.390
+Confira se algum dia
+ainda está em atualização.
 
-00:00:53.120 --> 00:00:55.741
-divida o faturamento
-pelo número de pedidos.
+00:01:08.390 --> 00:01:12.774
+Nesse caso, espere a leitura terminar
+antes de divulgar o resultado.
 
-00:00:55.741 --> 00:00:58.467
-Com dez compras,
-chegamos a noventa e cinco
+00:01:17.160 --> 00:01:20.457
+Agora procure o maior valor
+na coluna Faturamento.
 
-00:00:58.467 --> 00:01:00.925
-reais por pedido,
-já considerando o frete.
+00:01:20.457 --> 00:01:24.083
+Anote a data e veja quantos
+pedidos entraram nesse dia.
 
-00:01:01.875 --> 00:01:04.089
-Desça até o detalhamento por data.
+00:01:25.800 --> 00:01:28.612
+Clique em Faturamento
+para ordenar a tabela.
 
-00:01:04.089 --> 00:01:08.291
-Escolha uma linha e repita a conta
-usando apenas os valores daquele dia.
+00:01:28.612 --> 00:01:31.680
+Dia cinco ficou no topo.
+Ao ordenar por Pedidos,
 
-00:01:08.291 --> 00:01:12.336
-Se houver uma diferença, anote a data
-antes de ampliar a investigação.
+00:01:31.680 --> 00:01:33.917
+quem aparece primeiro é o dia seis.
 
-00:01:13.286 --> 00:01:16.440
-Um cuidado com médias.
-Para obter o ticket do período,
+00:01:35.640 --> 00:01:37.341
+Se os números não fecharem,
 
-00:01:16.440 --> 00:01:19.304
-divida os totais.
-Uma média simples dos valores
-
-00:01:19.304 --> 00:01:23.537
-diários dá o mesmo peso a um dia
-com uma venda e outro com cinquenta.
-
-00:01:24.487 --> 00:01:28.269
-Observe também a cobertura.
-Um dia sem leitura confirmada
-
-00:01:28.269 --> 00:01:30.802
-pode receber pedidos
-na próxima atualização.
-
-00:01:30.802 --> 00:01:33.401
-Se precisar compartilhar
-o fechamento agora,
-
-00:01:33.401 --> 00:01:36.399
-indique no texto quais datas
-continuam em conferência.
-
-00:01:37.349 --> 00:01:40.894
-Seu exercício é encontrar o dia
-de maior faturamento e verificar
-
-00:01:40.894 --> 00:01:44.457
-se também foi o de maior volume.
-Quando os dias forem diferentes,
-
-00:01:44.457 --> 00:01:47.856
-compare o valor médio e o frete
-para explicar a diferença.
-
-00:01:48.806 --> 00:01:52.844
-Na tabela, clique no título
-Faturamento para ordenar os valores.
-
-00:01:52.844 --> 00:01:56.322
-O dia cinco aparece com mil
-setecentos e noventa reais.
-
-00:01:56.322 --> 00:01:59.778
-Agora ordene por Pedidos
-e localize o dia seis.
-
-00:02:00.728 --> 00:02:02.965
-Se aparecer uma falha de carregamento,
-
-00:02:02.965 --> 00:02:05.619
-confira a conexão e tente
-um intervalo menor.
-
-00:02:05.619 --> 00:02:08.355
-Para entender o aviso,
-clique em Ajuda no topo
-
-00:02:08.355 --> 00:02:10.805
-do Métricas e abra o Manual do NexoFlow.
+00:01:37.341 --> 00:01:40.302
+confira o período e consulte
+o Manual em Ajuda.
