@@ -156,6 +156,12 @@ def verify(*, web_ip, api_ip, pg_ip, secret_dir, key, farma_id, pet_id, wait):
                 "hub_disponivel": True,
             }
         assert client.get(web + "/api/central/v1/usuarios", headers=pet).status_code == 403
+        monitoring = web + "/api/central/v1/monitoramento"
+        hml_monitoring = monitoring + "?ambiente=homologacao"
+        assert client.get(hml_monitoring).status_code == 401
+        assert client.get(hml_monitoring, headers=pet).status_code == 403
+        assert client.get(hml_monitoring, headers=profile).status_code == 503
+        assert client.get(monitoring + "?ambiente=producao", headers=profile).status_code == 403
         invites = web + "/api/central/v1/convites"
         created_invite = client.post(
             invites, headers=profile, json={"email": "invitee@hml.invalid", "segmentos": ["PET"]}
