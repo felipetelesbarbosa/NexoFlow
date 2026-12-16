@@ -105,3 +105,35 @@ test("reprodução com teclado, legendas, atalhos, retomada e conclusão isolada
   await page.reload();
   await expect(page.locator(".ac-progress progress")).toHaveAttribute("value","0");
 });
+
+test("vídeo indisponível, nova tentativa e transcrição acessível",async({page})=>{
+  await page.route("**/01.mp4",route=>route.abort());
+  await page.goto("/?academy=1#documentacao");
+  await expect(page.locator(".ac-screen [role=alert]")).toBeVisible();
+  await page.getByText("Transcrição e atalhos por trecho").click();
+  await expect(page.locator(".ac-line").first()).toBeVisible();
+  await page.unroute("**/01.mp4");
+  await page.getByRole("button",{name:"Tente novamente"}).click();
+  await expect.poll(()=>page.locator("video").evaluate(v=>v.readyState)).toBeGreaterThan(0);
+  await expect(page.locator(".ac-cover")).toBeVisible();
+});
+
+test("Ajuda preserva a tela e não aparece na impressão",async({page})=>{
+  await page.route("**/api/central/v1/sessao",r=>r.fulfill({json:{ambientes:["homologacao"],hub_disponivel:false,metricas_farma:true}}));
+  await page.goto("/?ambiente=homologacao#metricas");
+  const help=page.getByRole("button",{name:"Ajuda do Métricas"});
+  await expect(help).toBeVisible();
+  const values=()=>page.locator("main input, main select").evaluateAll(items=>items.map(el=>el.value));
+  const before=await values();
+  await help.click();
+  await page.getByRole("button",{name:/^Manual do NexoFlow/}).click();
+  await page.getByRole("searchbox").fill("frete");
+  await expect(page.getByText("Vendas",{exact:true}).last()).toBeVisible();
+  await page.emulateMedia({media:"print"});
+  await expect(page.locator(".nfLearn")).toBeHidden();
+  await page.emulateMedia({media:"screen"});
+  await page.keyboard.press("Escape");
+  await expect(help).toBeFocused();
+  expect(await values()).toEqual(before);
+  await expect(page).toHaveURL(/ambiente=homologacao#metricas$/);
+});
