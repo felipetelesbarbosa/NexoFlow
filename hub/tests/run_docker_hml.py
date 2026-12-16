@@ -141,6 +141,10 @@ def main():
                     "exec",
                     cid("postgres-hml"),
                     "pg_isready",
+                    # A inicialização usa um servidor temporário que aceita
+                    # apenas socket Unix. Os testes usam TCP pela rede Docker.
+                    "-h",
+                    "127.0.0.1",
                     "-U",
                     "hub_hml",
                     "-d",
