@@ -282,7 +282,7 @@ export function Monitoramento({ ambiente }: { ambiente: Ambiente }) {
     .sort((a, b) => (b.run.hora ?? 0) - (a.run.hora ?? 0) || b.run.id - a.run.id) ?? [];
   const latest = receipts[0];
   return <section className="monitoramento" aria-labelledby="monitor-title">
-    <header className="monitor-page-header">
+    <div className="monitor-page-header">
       <div>
         <div className="monitor-page-title">
           <h1 id="monitor-title">Monitoramento</h1>
@@ -293,10 +293,10 @@ export function Monitoramento({ ambiente }: { ambiente: Ambiente }) {
           <span><Clock3 size={14} aria-hidden="true" /> {data?.atualizado != null ? `Atualizado em ${date(data.atualizado)} · Belém` : "Horário de Belém"}</span>
         </p>
       </div>
-      <button type="button" className="refresh" onClick={() => { setState(undefined); setRefresh(refresh + 1); }}>
-        <RefreshCw size={16} aria-hidden="true" /> Atualizar
+      <button type="button" className="refresh" aria-label="Atualizar" onClick={() => { setState(undefined); setRefresh(refresh + 1); }}>
+        <RefreshCw size={16} aria-hidden="true" /> <span className="monitor-refresh-label">Atualizar</span>
       </button>
-    </header>
+    </div>
     {state === undefined && <p role="status">Consultando o monitoramento…</p>}
     {state === "erro" && <p className="error-panel" role="alert">Monitoramento indisponível para este ambiente. Atualize para tentar novamente.</p>}
     {state === "restrito" && <p role="alert">Acesso ao monitoramento restrito ao Super Admin autorizado neste ambiente.</p>}
