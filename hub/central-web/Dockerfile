@@ -6,6 +6,7 @@ COPY build.mjs tsconfig.json index.html ./
 COPY src ./src
 COPY public ./public
 COPY tests ./tests
+COPY tools/academy-metricas.json ./tools/academy-metricas.json
 RUN npm test && npm run build
 
 FROM nginxinc/nginx-unprivileged:stable-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03

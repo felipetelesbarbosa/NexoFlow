@@ -1,131 +1,94 @@
 WEBVTT
 
-00:00:02.500 --> 00:00:07.160
-Uma pessoa aparece duas vezes no
-relatório, com o mesmo valor e a
+00:00:01.800 --> 00:00:05.220
+Duas compras com o mesmo
+valor e a mesma data podem
 
-00:00:07.160 --> 00:00:10.745
-mesma data. Será que houve
-duplicidade? Vamos usar Pedidos dos
+00:00:05.220 --> 00:00:08.104
+ser pedidos diferentes.
+Veja como conferir.
 
-00:00:10.745 --> 00:00:13.971
-clientes para verificar a compra antes
-de tirar conclusões.
+00:00:09.200 --> 00:00:13.476
+Em Pedidos dos clientes,
+escolha a loja e o período da compra.
 
-00:00:14.921 --> 00:00:19.350
-Abra a página e defina o período em
-que a venda foi emitida. Confira
+00:00:13.476 --> 00:00:15.168
+Clique em Aplicar período.
 
-00:00:19.350 --> 00:00:23.463
-a marca e aplique o intervalo. Os
-dados desta aula são fictícios e
+00:00:16.360 --> 00:00:19.119
+Aqui, oitenta pessoas
+fizeram cem pedidos.
 
-00:00:23.463 --> 00:00:25.045
-servem apenas para o treinamento.
+00:00:19.119 --> 00:00:21.987
+Vamos encontrar as compras de uma delas.
 
-00:00:25.995 --> 00:00:30.093
-Comece pelos totais. Nesta semana,
-oitenta pessoas fizeram cem
+00:00:23.320 --> 00:00:26.048
+Desça até Pedidos
+e produtos por cliente.
 
-00:00:30.093 --> 00:00:34.647
-pedidos. Esses números dão contexto
-para a investigação, mas ainda
+00:00:26.048 --> 00:00:29.176
+Digite uma parte do nome
+e clique em Pesquisar.
 
-00:00:34.647 --> 00:00:38.290
-não identificam quais transações
-pertencem a cada comprador.
+00:00:30.240 --> 00:00:32.771
+O primeiro cliente aparece duas vezes.
 
-00:00:39.240 --> 00:00:43.215
-Role até Pedidos e produtos por
-cliente. Quando seu perfil permite
+00:00:32.771 --> 00:00:35.808
+As duas compras foram
+feitas no dia cinco,
 
-00:00:43.215 --> 00:00:47.552
-pesquisar por nome, use o campo acima
-da tabela. Digite apenas o
+00:00:35.808 --> 00:00:37.872
+por noventa e cinco reais cada.
 
-00:00:47.552 --> 00:00:50.443
-necessário para localizar o exemplo e
-pressione Pesquisar.
+00:00:39.360 --> 00:00:41.601
+Compare a coluna de referência.
 
-00:00:51.393 --> 00:00:55.640
-Observe as duas linhas do primeiro
-cliente. Ambas mostram cinco de
+00:00:41.601 --> 00:00:44.764
+Um número termina em cem
+e o outro em cento e um.
 
-00:00:55.640 --> 00:01:00.272
-junho e noventa e cinco reais. Se
-usássemos apenas data e valor,
+00:00:44.764 --> 00:00:48.683
+São dois pedidos, que juntos
+somam cento e noventa reais.
 
-00:01:00.272 --> 00:01:02.202
-poderíamos descartar uma compra
-legítima.
+00:00:50.080 --> 00:00:52.901
+Confira os produtos
+e a quantidade de itens.
 
-00:01:03.152 --> 00:01:08.405
-Agora compare as referências. Uma
-termina em cem e a outra em cento
+00:00:52.901 --> 00:00:56.667
+O valor do pedido já inclui
+as unidades daquela compra.
 
-00:01:08.405 --> 00:01:12.445
-e um. Temos duas referências
-diferentes. Neste exemplo, os dois
+00:00:57.720 --> 00:01:01.238
+Se a referência se repetir,
+confira se a tabela mostra
 
-00:01:12.445 --> 00:01:15.273
-pedidos juntos somam cento e noventa
-reais.
+00:01:01.238 --> 00:01:04.365
+itens do mesmo pedido
+antes de somar os valores.
 
-00:01:16.223 --> 00:01:20.250
-Confira também os produtos e a
-quantidade. A quantidade se refere
+00:01:05.560 --> 00:01:07.260
+Clique em Limpar pesquisa.
 
-00:01:20.250 --> 00:01:24.277
-aos itens. O valor do pedido
-representa a compra. Não multiplique
+00:01:07.260 --> 00:01:11.293
+Use os botões no fim da tabela
+para ver as outras páginas.
 
-00:01:24.277 --> 00:01:27.937
-esse total pela quantidade de unidades
-que aparecem na linha.
+00:01:12.640 --> 00:01:16.403
+Agora escolha outro cliente.
+Compare o total em Meus clientes
 
-00:01:28.887 --> 00:01:32.663
-Se uma referência aparecer de novo,
-investigue se você está vendo
+00:01:16.403 --> 00:01:19.179
+com a soma dos pedidos
+dele no mesmo período.
 
-00:01:32.663 --> 00:01:36.438
-detalhes do mesmo pedido. Antes de
-corrigir um fechamento, confira a
+00:01:20.520 --> 00:01:22.096
+Se a busca estiver vazia,
 
-00:01:36.438 --> 00:01:39.871
-origem, o estado da compra e a
-atualização dos dados.
+00:01:22.096 --> 00:01:25.109
+confira as datas e tente
+um nome mais curto.
 
-00:01:40.821 --> 00:01:44.552
-Limpe a pesquisa para voltar ao
-período completo. Verifique a
-
-00:01:44.552 --> 00:01:48.657
-indicação de páginas no fim da tabela.
-A primeira página pode
-
-00:01:48.657 --> 00:01:51.270
-mostrar apenas uma parte dos
-resultados disponíveis.
-
-00:01:52.220 --> 00:01:56.566
-Agora faça a conferência inversa.
-Parta do total de um cliente em
-
-00:01:56.566 --> 00:02:00.189
-Meus clientes, abra seus pedidos e
-procure as referências que
-
-00:02:00.189 --> 00:02:03.086
-explicam o valor. Registre
-divergências sem divulgar nomes.
-
-00:02:04.037 --> 00:02:08.027
-Se a tabela ficar carregando, confira
-a conexão e tente um período
-
-00:02:08.027 --> 00:02:12.351
-menor. Para entender os avisos mais
-comuns, clique em Ajuda e abra o
-
-00:02:12.351 --> 00:02:14.346
-Manual do NexoFlow dentro do Métricas.
+00:01:25.109 --> 00:01:28.323
+Em Ajuda, o Manual explica
+as restrições de acesso.

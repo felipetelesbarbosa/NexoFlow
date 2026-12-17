@@ -32,6 +32,21 @@ http
     }
     try {
       const data = await readFile(path);
+      // Chromium requires byte ranges for seeking and resuming MP4 playback.
+      if (extname(path)===".mp4") {
+        res.setHeader("Accept-Ranges","bytes");
+        const range=/^bytes=(\d+)-(\d*)$/.exec(req.headers.range??"");
+        if(range){
+          const start=Number(range[1]);
+          const end=Math.min(range[2]?Number(range[2]):data.length-1,data.length-1);
+          if(start>end) return res.writeHead(416,{"Content-Range":"bytes */"+data.length}).end();
+          return res.writeHead(206,{
+            "Content-Type":"video/mp4",
+            "Content-Range":`bytes ${start}-${end}/${data.length}`,
+            "Content-Length":end-start+1
+          }).end(data.subarray(start,end+1));
+        }
+      }
       res
         .writeHead(200, {
           "Content-Type": mime[extname(path)] ?? "application/octet-stream",

@@ -1,4 +1,4 @@
-import { Academy } from "./academy";
+import { Academy, academyProgress } from "./academy";
 import { useEffect, useState } from "react";
 import { ArrowUpRight, BookOpen, Search } from "lucide-react";
 import { ManualNexoFlow } from "./manual";
@@ -48,6 +48,7 @@ function routesFrom(value: unknown): Route[] {
 }
 
 export function Documentation() {
+  const [learning] = useState(academyProgress);
   const [api, setApi] = useState<Api>("hub");
   const [tab, setTab] = useState<"api" | "manual" | "academy">(new URLSearchParams(location.search).get("academy") === "1" ? "academy" : "api");
   const manual = tab === "manual";
@@ -123,7 +124,7 @@ export function Documentation() {
         <button type="button" aria-pressed={manual} onClick={() => setTab("manual")}>Manual do NexoFlow</button>
         <button type="button" aria-pressed={tab === "academy"} onClick={() => setTab("academy")}>Academy</button>
       </div>
-      {tab === "academy" ? <Academy manual={() => setTab("manual")} /> : manual ? <ManualNexoFlow /> : <>
+      {tab === "academy" ? <Academy session={learning} manual={() => setTab("manual")} /> : manual ? <ManualNexoFlow /> : <>
       <div className="docs-access">
         <h2>Autenticação</h2>
         <p>{definitions[api].authentication}</p>

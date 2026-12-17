@@ -1,0 +1,227 @@
+{
+  "kpis": [
+    [
+      "Faturamento",
+      "Pedidos válidos",
+      "Receita de produtos",
+      "Ticket médio"
+    ],
+    [
+      "Faturamento",
+      "Pedidos válidos",
+      "Receita de produtos",
+      "Frete"
+    ],
+    [
+      "Clientes que compraram",
+      "Pedidos",
+      "Receita com frete",
+      "Receita média por cliente",
+      "Pedidos por cliente",
+      "Clientes recorrentes"
+    ],
+    [
+      "Clientes que compraram",
+      "Pedidos",
+      "Receita com frete"
+    ],
+    [
+      "Receita de produtos",
+      "Unidades vendidas",
+      "Produtos"
+    ],
+    [
+      "Receita de produtos",
+      "Produtos",
+      "Unidades vendidas",
+      "Produtos na classe A",
+      "Produtos na classe B",
+      "Produtos na classe C",
+      "Participação dos 5 primeiros"
+    ],
+    [
+      "Investimento do Delivery em todos os canais",
+      "Pedidos confirmados",
+      "Receita confirmada",
+      "Conversas iniciadas",
+      "Custo por pedido (CPA)",
+      "Retorno sobre anúncios (ROAS)",
+      "CAC do período"
+    ],
+    [],
+    [
+      "Conversas analisadas",
+      "Resolvidas pela Lili",
+      "Encaminhadas ao atendimento humano",
+      "Conversa sem desfecho registrado",
+      "Atendimentos humanos encerrados",
+      "Tempo médio da primeira resposta",
+      "Tempo médio de resposta",
+      "Tempo médio de atendimento",
+      "Tempo médio de espera"
+    ],
+    [
+      "Avaliações recebidas",
+      "Nota média",
+      "CSAT da FarmaLíder · 4 e 5 estrelas"
+    ],
+    [
+      "Contatos cadastrados",
+      "Com compra",
+      "Sem compra identificada",
+      "Em validação",
+      "Receita histórica",
+      "LTV"
+    ]
+  ],
+  "tables": {
+    "resumo": {
+      "title": "Vendas por dia",
+      "columns": [
+        "Data",
+        "Delivery",
+        "Faturamento"
+      ]
+    },
+    "vendas": {
+      "title": "Vendas por dia",
+      "columns": [
+        "Data",
+        "Pedidos",
+        "Produtos",
+        "Frete",
+        "Faturamento"
+      ]
+    },
+    "destaque": {
+      "title": "Clientes de destaque",
+      "columns": [
+        "Cliente",
+        "Pedidos",
+        "Receita"
+      ]
+    },
+    "clientes": {
+      "title": "Quem comprou no período",
+      "columns": [
+        "Cliente",
+        "Pedidos",
+        "Receita",
+        "Ticket médio",
+        "Última compra"
+      ]
+    },
+    "pedidos": {
+      "title": "Pedidos e produtos por cliente",
+      "columns": [
+        "Cliente",
+        "Emissão",
+        "Referência do pedido",
+        "Produtos",
+        "Quantidade",
+        "Valor do pedido"
+      ]
+    },
+    "ranking": {
+      "title": "Ranking por unidades · até 50 produtos",
+      "columns": [
+        "Produto",
+        "Código",
+        "Unidades",
+        "Receita"
+      ]
+    },
+    "abc": {
+      "title": "Classificação de produtos",
+      "columns": [
+        "Produto",
+        "Código",
+        "Receita",
+        "Participação acumulada",
+        "Classe"
+      ]
+    },
+    "pares": {
+      "title": "Produtos comprados juntos",
+      "columns": [
+        "Produto",
+        "Comprado junto com",
+        "Pedidos"
+      ]
+    },
+    "ads": {
+      "title": "Resultados por anúncio",
+      "columns": [
+        "Campanha",
+        "Identificação do anúncio",
+        "Investimento",
+        "Conversas",
+        "Pedidos",
+        "Receita"
+      ]
+    },
+    "atribuicao": {
+      "title": "Pedidos atribuídos",
+      "columns": [
+        "Campanha",
+        "Identificação do anúncio",
+        "Data da conversa",
+        "Emissão do pedido",
+        "Vínculo",
+        "Receita"
+      ]
+    },
+    "csat": {
+      "title": "CSAT por atendente",
+      "columns": [
+        "Atendente",
+        "Avaliações",
+        "Notas 4 e 5",
+        "CSAT",
+        "Nota média"
+      ]
+    },
+    "xlsx": {
+      "title": "Comentários",
+      "columns": [
+        "Data da avaliação",
+        "Horário da avaliação",
+        "Cliente",
+        "Nota",
+        "Comentário"
+      ]
+    },
+    "base": {
+      "title": "Base de clientes",
+      "columns": [
+        "Cliente",
+        "Contatos",
+        "Situação",
+        "Pedidos",
+        "Receita histórica",
+        "Última compra"
+      ]
+    },
+    "cidade": {
+      "title": "Cidades com mais contatos",
+      "columns": [
+        "Cidade",
+        "Contatos"
+      ]
+    },
+    "canais": {
+      "title": "Canais com mais contatos",
+      "columns": [
+        "Canal",
+        "Contatos"
+      ]
+    },
+    "idade": {
+      "title": "Idade na base",
+      "columns": [
+        "Faixa etária",
+        "Contatos"
+      ]
+    }
+  }
+}
