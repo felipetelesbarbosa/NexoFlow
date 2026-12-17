@@ -322,7 +322,7 @@ export const lessons = [
     "title": "Anúncios",
     "question": "O investimento trouxe retorno?",
     "goal": "Localize uma campanha e confira custo por pedido e retorno sobre o gasto.",
-    "duration": 87,
+    "duration": 82,
     "segments": [
       {
         "at": 1.8,
@@ -333,35 +333,35 @@ export const lessons = [
         "text": "Abra Anúncios. Escolha o período e confira o fuso horário da conta antes de comparar com as vendas da loja."
       },
       {
-        "at": 16.24,
-        "text": "Veja os dois primeiros cartões. A loja investiu duzentos reais e vendeu seiscentos em pedidos ligados aos anúncios."
+        "at": 16.44,
+        "text": "A loja investiu duzentos reais e vendeu seiscentos em pedidos ligados aos anúncios."
       },
       {
-        "at": 25.16,
+        "at": 23.0,
         "text": "Os anúncios geraram quarenta conversas e quatro pedidos. Para saber quanto custou cada venda, use os pedidos."
       },
       {
-        "at": 33.48,
+        "at": 31.32,
         "text": "Divida os duzentos reais pelos quatro pedidos. Cada pedido custou cinquenta reais em anúncios."
       },
       {
-        "at": 41.36,
+        "at": 39.2,
         "text": "Agora divida seiscentos por duzentos. Cada real investido trouxe três reais em vendas. Para saber o lucro, ainda é preciso descontar os custos."
       },
       {
-        "at": 52.16,
-        "text": "Confira o cartão de novos clientes. Só uma pessoa comprou pela primeira vez. Por isso, conquistar um novo cliente custou duzentos reais."
+        "at": 50.16,
+        "text": "Só uma pessoa comprou pela primeira vez. Por isso, conquistar um novo cliente custou duzentos reais."
       },
       {
-        "at": 62.24,
+        "at": 57.68,
         "text": "Na tabela, encontre a campanha Verão na Cidade. Anote o número do anúncio. Vamos usá-lo na próxima aula."
       },
       {
-        "at": 69.8,
+        "at": 65.24,
         "text": "Se o investimento ainda estiver em análise, espere a atualização antes de decidir se vale aumentar o orçamento."
       },
       {
-        "at": 78.24,
+        "at": 73.68,
         "text": "Escolha outra campanha e compare o custo por pedido. Em caso de dúvida, abra Ajuda e consulte o Manual."
       }
     ]

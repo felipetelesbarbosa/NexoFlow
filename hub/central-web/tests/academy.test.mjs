@@ -53,3 +53,36 @@ test("as 11 demonstrações usam H.264 em Full HD",()=>{
     assert.equal(file.readUInt16BE(entry + 34), 1080, id);
   }
 });
+
+test("Métricas preserva os campos dos relatórios e da planilha de comentários",()=>{
+  const {kpis,tables}=JSON.parse(readFileSync("tools/academy-metricas.json","utf8"));
+  assert.deepEqual(kpis.map(row=>row.length),[4,4,6,3,3,7,7,0,9,3,6]);
+  assert.equal(kpis[0][3],"Ticket médio");
+  assert.equal(kpis[1][3],"Frete");
+  assert.equal(kpis[6][6],"CAC do período");
+  assert.equal(kpis[10][5],"LTV");
+  const expected={
+    resumo:"Data|Delivery|Faturamento",
+    vendas:"Data|Pedidos|Produtos|Frete|Faturamento",
+    destaque:"Cliente|Pedidos|Receita",
+    clientes:"Cliente|Pedidos|Receita|Ticket médio|Última compra",
+    pedidos:"Cliente|Emissão|Referência do pedido|Produtos|Quantidade|Valor do pedido",
+    ranking:"Produto|Código|Unidades|Receita",
+    abc:"Produto|Código|Receita|Participação acumulada|Classe",
+    pares:"Produto|Comprado junto com|Pedidos",
+    ads:"Campanha|Identificação do anúncio|Investimento|Conversas|Pedidos|Receita",
+    atribuicao:"Campanha|Identificação do anúncio|Data da conversa|Emissão do pedido|Vínculo|Receita",
+    csat:"Atendente|Avaliações|Notas 4 e 5|CSAT|Nota média",
+    xlsx:"Data da avaliação|Horário da avaliação|Cliente|Nota|Comentário",
+    base:"Cliente|Contatos|Situação|Pedidos|Receita histórica|Última compra",
+    cidade:"Cidade|Contatos",
+    canais:"Canal|Contatos",
+    idade:"Faixa etária|Contatos",
+  };
+  for(const [id,order] of Object.entries(expected)){
+    assert.deepEqual(tables[id].columns,order.split("|"),id);
+  }
+  const script=catalog[6].segments.map(s=>s.text).join(" ");
+  assert.doesNotMatch(script,/cartão de novos clientes|dois primeiros cartões/i);
+  assert.match(readFileSync("src/academy.tsx","utf8"),/compradores distintos, inclusive os recorrentes/);
+});

@@ -158,34 +158,6 @@ def move(targets, t):
     return xy, age
 
 
-def ring(x, y, r, percent, t):
-    circle(x, y, r, "e0e9fa", 32)
-    if t > 0:
-        c.drawArc(
-            sk.Rect.MakeXYWH(x - r, y - r, r * 2, r * 2),
-            -90,
-            360 * percent * ease(t),
-            False,
-            paint(blue, 32),
-        )
-    text(
-        x,
-        y,
-        f"{round(percent * 100, 1):g}%".replace(".", ","),
-        49,
-        ink,
-        1,
-        r * 1.6,
-        0.5,
-    )
-
-
-def focus(x, y, w, h, q):
-    if q > 0:
-        z = 12 * (1 - e(q))
-        box(x - z, y - z, w + 2 * z, h + 2 * z, 18, blue, 4)
-
-
 def currency(v):
     return "R$ " + f"{v:,}".replace(",", ".")
 
@@ -223,24 +195,33 @@ def intro(i, lesson, t):
     )
 
 
+schema = json.loads(
+    Path(__file__).with_name("academy-metricas.json").read_text(encoding="utf-8")
+)
+
+
 def header(lesson, j, n, at, t):
     c.clear(color(bg))
-    box(0, 0, W, 98, 0, navy)
-    text(70, 48, "NexoFlow", 39, white, 1)
-    text(280, 48, "Métricas", 39, mint)
-    text(530, 48, "Delivery", 31, "b6ceef")
-    text(1255, 49, "DADOS SIMULADOS", 23, mint, 1)
-    box(1545, 18, 152, 61, 13, "18385f")
-    text(1620, 48, "?   Ajuda", 26, white, 1, 140, 0.5)
-    text(1828, 48, lesson["id"] + " / 11", 27, white, 1, 135, 0.5)
-    box(0, 98, W, 87, 0, white)
-    text(76, 143, "Operação", 27, muted, 0)
-    text(251, 144, "›", 36, muted)
-    text(295, 143, lesson["title"], 33, blue, 1)
-    text(1272, 143, "Segmento", 26, muted)
-    text(1490, 143, "FarmaLíder", 29, ink, 1)
-    text(1740, 143, "01 a 07/06", 25, muted)
-    stroke(0, 184, W, 184, line, 2)
+    box(0, 0, W, 91, 0, white)
+    text(67, 45, "NexoFlow", 37, ink, 1)
+    text(261, 45, "Métricas", 37, ink)
+    text(482, 46, "Delivery", 27, muted)
+    text(900, 46, "DADOS SIMULADOS", 22, teal, 1)
+    text(1310, 46, "Ambiente", 23, muted)
+    text(1446, 46, "Homologação", 24, ink, 1)
+    box(1669, 15, 176, 61, 14, pale)
+    text(1757, 45, "?   Ajuda", 26, blue, 1, 150, 0.5)
+    box(0, 91, W, 93, 0, white)
+    active = 1 if lesson["id"] == "01" and j == 7 else int(lesson["id"]) - 1
+    labels = [p["title"] for p in catalog]
+    widths = [font(20, 0).measureText(a) for a in labels]
+    gap = (1810 - sum(widths)) / 10
+    x = 55
+    for k, (name, w) in enumerate(zip(labels, widths, strict=True)):
+        text(x, 137, name, 20, blue if k == active else muted, int(k == active), w + 5)
+        if k == active:
+            box(x - 5, 179, w + 12, 5, 2, blue)
+        x += w + gap
     box(0, 973, W, 107, 0, navy)
     text(78, 1024, "ACADEMY", 24, mint, 1)
     text(272, 1024, lesson["title"], 28, white, 1, 570)
@@ -252,6 +233,132 @@ def header(lesson, j, n, at, t):
     text(1844, 1024, f"{j + 1:02} / {n}", 25, white, 1, 120, 1)
 
 
+def label(x, y, s, sz, w, co=ink, bold=0):
+    words = s.split()
+    if font(sz, bold).measureText(s) <= w or len(words) == 1:
+        text(x, y, s, sz, co, bold, w)
+        return
+    cut = min(
+        range(1, len(words)),
+        key=lambda k: max(
+            font(sz, bold).measureText(" ".join(row)) for row in (words[:k], words[k:])
+        ),
+    )
+    for i, row in enumerate((words[:cut], words[cut:])):
+        text(x, y + (i - 0.5) * sz * 1.15, " ".join(row), sz, co, bold, w)
+
+
+def titlebar(i):
+    box(83, 227, 175, 43, 9, pale)
+    text(98, 248, "FarmaLíder", 24, blue, 1, 156)
+    text(84, 321, catalog[i - 1]["title"], 52, ink, 1, 794)
+    text(952, 320, "Segmento", 26, muted)
+    bubble(1106, 287, "FarmaLíder", False, 224)
+    bubble(1356, 287, "Imprimir", False, 190)
+    bubble(1569, 287, "Exportar PDF", True, 265)
+
+
+def field(x, y, w, name, value, active=False, dropdown=False):
+    text(x, y, name, 26, muted, 0, w)
+    box(x, y + 32, w, 78, 12, white)
+    box(x, y + 32, w, 78, 12, blue if active else "8494a9", 3 if active else 2)
+    text(x + 19, y + 71, value, 29, ink, 0, w - (72 if dropdown else 38))
+    if dropdown:
+        stroke(x + w - 43, y + 68, x + w - 32, y + 79, muted)
+        stroke(x + w - 32, y + 79, x + w - 21, y + 68, muted)
+
+
+def period(i, t, j):
+    titlebar(i)
+    box(84, 417, 1752, 277, 25, white)
+    box(84, 417, 1752, 277, 25, line, 2)
+    offset = i in (3, 6) and j == 9
+    start, end = (
+        ("08/06/2026", "14/06/2026") if offset else ("01/06/2026", "07/06/2026")
+    )
+    field(148, 506, 349, "Período", "Personalizado", False, True)
+    field(539, 506, 341, "Início", start, t < 1.63)
+    field(919, 506, 341, "Fim", end, 1.63 <= t < 3)
+    bubble(1325, 545, "Aplicar período", not 3.11 < t < 3.29, 378)
+    if t > 3.2:
+        text(
+            87,
+            765,
+            start
+            + " a "
+            + end
+            + " · "
+            + ("Fuso da conta de anúncios" if i in (7, 8) else "Belém"),
+            30,
+            muted,
+        )
+    return [
+        (0.55, (1234, 333)),
+        (1.31, (836, 582)),
+        (2.08, (1212, 580)),
+        (3.12, (1594, 595)),
+    ]
+
+
+def metrics(i, t, highlight, subset=None, pending=False):
+    values = {
+        1: ["R$ 9.500,00", "100", "R$ 9.000,00", "R$ 95,00"],
+        2: ["R$ 9.500,00", "100", "R$ 9.000,00", "R$ 500,00"],
+        3: ["80", "100", "R$ 9.500,00", "R$ 118,75", "1,25", "25,00%"],
+        4: ["80", "100", "R$ 9.500,00"],
+        5: ["R$ 9.000,00", "231", "6"],
+        6: ["R$ 9.000,00", "6", "231", "2", "2", "2", "98,33%"],
+        7: ["R$ 200,00", "4", "R$ 600,00", "40", "R$ 50,00", "3×", "R$ 200,00"],
+        9: [
+            "160",
+            "90",
+            "60",
+            "10",
+            "60",
+            "1 min 15 s",
+            "45 s",
+            "12 min 00 s",
+            "2 min 00 s",
+        ],
+        10: ["30", "4,43 de 5", "86,7%"],
+        11: ["120", "80", "40", "0", "R$ 9.500,00", "R$ 118,75"],
+    }
+    names = schema["kpis"][i - 1]
+    fields = list(range(len(names))) if subset is None else list(subset)
+    if pending:
+        for k in fields:
+            values[i][k] = "Em análise" if i == 7 else "Aguardando coleta"
+    titlebar(i)
+    cols = min(len(fields), 3 if len(fields) in (5, 6) else 4)
+    w = (1750 - 24 * (cols - 1)) / cols
+    h = 218 if len(fields) > cols else 292
+    targets = []
+    for k, n in enumerate(fields):
+        x = 85 + (w + 24) * (k % cols)
+        y = (
+            (398 if h == 218 else 455)
+            + (h + 22) * (k // cols)
+            + 37 * (1 - ease((t - 0.09 * k) / 0.62))
+        )
+        selected = n in highlight and t > 0.4 + highlight.index(n) * 1.79
+        box(x, y, w, h, 21, white)
+        box(x, y, w, h, 21, blue if selected else line, 4 if selected else 2)
+        box(x + 24, y + 20, 46, 46, 11, pale)
+        for m, v in enumerate([14, 23, 17]):
+            box(x + 35 + m * 10, y + 55 - v, 5, v, 2, blue)
+        label(x + 24, y + h * 0.46, names[n], 28 if h == 218 else 31, w - 45, muted)
+        text(x + 24, y + h * 0.76, values[i][n], 44 if h == 218 else 59, ink, 1, w - 55)
+        if n in highlight:
+            targets.append((1.12 + highlight.index(n) * 1.79, (x + w - 78, y + 65)))
+    if i == 3:
+        text(87, 899, "20 de 80 clientes já tinham comprado antes.", 28, muted)
+    if i == 7:
+        text(88, 899, "Ver detalhes", 26, blue, 1)
+        if not pending:
+            text(323, 899, "CAC do período  ·  4 pedidos de 1 comprador", 26, muted)
+    return sorted(targets)
+
+
 def frame(title, tag=""):
     box(74, 232, 1772, 674, 29, white)
     box(74, 232, 1772, 674, 29, line, 2)
@@ -260,29 +367,8 @@ def frame(title, tag=""):
         text(1784, 300, tag, 27, teal, 1, 420, 1)
 
 
-def cards(title, items, t, active=0, delay=2.4):
-    frame(title)
-    w = (1672 - (len(items) - 1) * 24) / len(items)
-    targets = []
-    for k, (label, v) in enumerate(items):
-        x = 124 + (w + 24) * k
-        q = ease((t - 0.11 * k) / 0.67)
-        y = 404 + round((1 - q) * 64)
-        isactive = k == active or (k == active + 1 and t > delay)
-        box(x, y, w, 304, 22, pale if isactive else bg)
-        box(x, y, w, 304, 22, blue if isactive else line, 3 if isactive else 2)
-        box(x + 35, y + 36, 52, 52, 13, blue if isactive else "d0dcf2")
-        for m, h in enumerate([13, 25, 19]):
-            box(x + 46 + 11 * m, y + 75 - h, 6, h, 2, white if isactive else muted)
-        text(x + 36, y + 137, label, 34, muted, 0, w - 66)
-        text(x + 36, y + 221, v, 72, ink, 1, w - 60)
-        if k in (active, active + 1):
-            targets.append((1.3 + (k - active) * delay, (x + w * 0.69, y + 235)))
-    return targets
-
-
 def calc(title, a, op, b, answer, explain, t, span):
-    frame(title, "EXEMPLO")
+    frame(title, "CÁLCULO DA AULA")
     for k, (s, x, w) in enumerate(
         [
             (a, 128, 402),
@@ -323,10 +409,14 @@ def calc(title, a, op, b, answer, explain, t, span):
 def chart(title, rows, t, mark=0):
     frame(title)
     maxi = max(x[1] for x in rows)
-    for a, (label, val, display) in enumerate(rows):
+    for a, (name, val, display) in enumerate(rows):
         step = 448 / len(rows)
         y = 386 + (a + 0.5) * step
-        text(138, y, label, 34, ink, 1 if a == mark else 0, 428)
+        label(
+            138, y, name, 32, 428, ink, int(a == mark)
+        ) if title == "Desfecho das conversas" else text(
+            138, y, name, 34, ink, 1 if a == mark else 0, 428
+        )
         box(611, y - 19, 890, 38, 16, bg)
         length = 890 * val / maxi * ease((t - 0.15 * a) / 1.2)
         box(611, y - 19, length, 38, 16, blue if a == mark else "71a6ff")
@@ -373,209 +463,297 @@ def linechart(t, switch=False):
     return [(1.2, (1670, 312)), (3.2, (1480, 499))] if switch else [(2.2, (1236, 492))]
 
 
-def table(title, cols, rows, t, idx=0, sel=0, sort=None, tag=""):
-    frame(title, tag)
-    w = 1640 / len(cols)
-    step = min(86, 385 / len(rows))
-    x0 = 140
-    box(118, 364, 1684, 81, 14, bg)
-    for k, label in enumerate(cols):
-        text(x0 + k * w, 404, label, 31, blue if k == sel else muted, 1, w - 22)
-        if k == sel:
-            box(x0 + k * w, 433, min(w - 20, 140) * ease(t / 0.6), 5, 3, blue)
-    for a, row in enumerate(rows):
-        k = a
-        if sort:
-            b = sort[0].index(a)
-            k = mix(a, b, e((t - 1.23) / 0.68))
-            if len(sort) > 1:
-                k = mix(k, sort[1].index(a), e((t - 5.33) / 0.72))
-        y = 453 + k * step
-        active = a == idx if isinstance(idx, int) else a in idx
-        box(118, y, 1684, step - 3, 9, pale if active else white)
-        for col, val in enumerate(row):
-            text(
-                x0 + w * col,
-                y + step / 2,
-                val,
-                31,
-                blue if active and col == sel else ink,
-                1 if active else 0,
-                w - 21,
-            )
-        stroke(126, y + step - 2, 1791, y + step - 2, line, 1)
-    return (
-        [
-            (1.18, (x0 + w * sel + 115, 416)),
-            (5.3, (x0 + w * (2 if sel == 1 else 1) + 92, 415)),
-        ]
-        if sort and len(sort) > 1
-        else [
-            (1.18, (x0 + w * sel + 86, 416)),
-            (
-                2.35,
-                (
-                    x0 + w * sel + 112,
-                    490 + (idx if isinstance(idx, int) else idx[0]) * step,
-                ),
-            ),
-        ]
+def money(v):
+    return currency(v) + ",00"
+
+
+def report(
+    key,
+    t,
+    rows,
+    selected=0,
+    sort=None,
+    query=None,
+    widths=None,
+    focus_rows=(0,),
+    empty=False,
+):
+    spec = schema["tables"][key]
+    cols = spec["columns"]
+    if not all(len(row) == len(cols) for row in rows):
+        raise ValueError(key)
+    widths = widths or [1] * len(cols)
+    if len(widths) != len(cols):
+        raise ValueError(key)
+    size = [1668 * v / sum(widths) for v in widths]
+    left = [126 + sum(size[:k]) for k in range(len(cols))]
+    frame(spec["title"], "XLSX" if key == "xlsx" else "")
+    top = 364
+    controls = []
+    if query:
+        name, value, action = query
+        typing = value[: int(len(value) * ramp((t - 0.45) / 1.43))]
+        field(137, 380, 695, name, typing, t < 2.32)
+        if key == "cidade":
+            field(880, 380, 484, "Cidade", "Todas", False, True)
+        elif action:
+            bubble(885, 415, action, action == "Pesquisar", 313)
+        elif typing:
+            text(779, 450, "×", 36, blue, 1)
+        controls = (
+            [(0.65, (633, 457)), (2.45, (1026, 471))]
+            if action
+            else [(0.86, (623, 468))]
+        )
+        top = 519
+    if key == "pares" and t < 2.55:
+        bubble(1412, 267, "Consultar pares", True, 356)
+        controls = [(2.1, (1588, 319))]
+        rows = []
+    box(117, top, 1686, 90, 10, "edf2f9")
+    active = selected
+    y0 = top + 90
+    step = min(
+        86,
+        (822 - y0 if key in ("base", "pedidos", "cidade", "clientes") else 881 - y0)
+        / max(len(rows), 1),
     )
-
-
-def form(title, t, fields, action, typing=-1, delay=2.3, info="", opts=None):
-    frame(title)
-    w = 1270 / len(fields)
-    for k, (label, val) in enumerate(fields):
-        x = 137 + w * k
-        text(x, 417, label, 28, muted, 1, w - 42)
-        box(x, 470, w - 36, 105, 14, white)
-        box(x, 470, w - 36, 105, 14, blue if k == typing else "8d9fba", 3)
-        v = val if k != typing else val[: int(len(val) * ramp((t - 0.8) / 1.35))]
-        text(x + 28, 522, v, 35, ink, 0, w - 96)
-        if k == typing and 0.4 < t < 2.4:
-            stroke(
-                x + 31 + font(35, 0).measureText(v),
-                500,
-                x + 31 + font(35, 0).measureText(v),
-                543,
+    if sort:
+        for ts, index, _order in sort:
+            if t > ts:
+                active = index
+    sortable = {
+        "vendas": [0, 1, 2, 3, 4],
+        "destaque": [1, 2],
+        "clientes": [1, 2, 3, 4],
+        "pedidos": [1, 3, 4, 5],
+        "ranking": [2, 3],
+        "abc": [2, 3],
+        "pares": [2],
+        "ads": [2, 3, 4, 5],
+        "csat": [1, 2, 3, 4],
+        "base": [1, 3, 4, 5],
+        "cidade": [0, 1],
+        "idade": [1],
+        "canais": [1],
+    }.get(key, [])
+    sorted_by = sortable[0] if sortable else None
+    if sort:
+        for ts, index, _order in sort:
+            if t >= ts:
+                sorted_by = index
+    for k, name in enumerate(cols):
+        col = blue if active == k else muted
+        label(
+            left[k] + 9,
+            top + 43,
+            name,
+            27,
+            size[k] - (50 if k in sortable else 21),
+            col,
+            1,
+        )
+        if k in sortable:
+            text(
+                left[k] + size[k] - 28,
+                top + 43,
+                "↓" if sorted_by == k else "↕",
+                24,
+                col,
+                1,
+            )
+        if k == active:
+            box(
+                left[k] + 8,
+                top + 83,
+                min(size[k] - 15, 177) * ease(t / 0.45),
+                5,
+                2,
                 blue,
             )
-    bubble(1414, 490, action, t < delay or t > delay + 0.16, 344)
-    if opts:
-        box(135, 578, 520, 266, 15, "f8fbff")
-        box(135, 578, 520, 266, 15, line, 2)
-        for k, s in enumerate(opts):
-            if k == min(int(t * 0.72), len(opts) - 1):
-                box(144, 590 + k * 81, 500, 76, 13, pale)
-            text(170, 625 + k * 81, s, 31, ink)
-    elif info:
-        if t > delay:
-            box(137, 657, 1620 * ease((t - delay) / 0.52), 109, 16, "e0f8f1")
-            if t > delay + 0.34:
-                text(172, 710, info, 33, teal, 1, 1490)
-    return (
-        [(k * 0.9 + 0.55, (188 + w * k, 537)) for k in range(len(fields))]
-        + [(delay, (1590, 535))]
-        if not opts
-        else [(1, (312, 527)), (3.4, (410, 797))]
-    )
+    for a, row in enumerate(rows):
+        pos = a
+        if sort:
+            for ts, _index, order in sort:
+                pos = mix(pos, order.index(a), e((t - ts) / 0.7))
+        y = y0 + pos * step
+        marked = a in focus_rows
+        box(117, y, 1686, step - 1, 6, pale if marked else white)
+        for k, v in enumerate(row):
+            label(
+                left[k] + 9,
+                y + step * 0.5,
+                str(v),
+                27 if len(cols) > 4 else 29,
+                size[k] - 20,
+                blue if k == active and marked else ink,
+                int(marked),
+            )
+        stroke(117, y + step - 1, 1803, y + step - 1, line, 1)
+    if key in ("base", "pedidos", "cidade", "clientes"):
+        text(145, 858, "Anterior", 24, muted)
+        text(317, 858, "Próxima", 24, blue, 1)
+    if empty:
+        text(133, 736, "Nenhuma avaliação no período.", 30, muted)
+    if key == "ranking":
+        if sort and sort[0][0] > 0:
+            return [
+                (ts, (left[index] + size[index] - 48, top + 62))
+                for ts, index, order in sort
+            ]
+        if query[1]:
+            return [(0.8, (610, 449)), (5.18, (778, 455))]
+        controls = []
+    if controls:
+        return controls
+    if sort and sort[0][0] > 0:
+        return [
+            (ts, (left[index] + size[index] - 48, top + 62))
+            for ts, index, order in sort
+        ]
+    return [(1.6, (left[selected] + size[selected] - 37, top + 71))]
 
 
-def percent(title, val, items, t):
-    frame(title)
-    ring(460, 617, 177, val, e((t - 0.4) / 1.8))
-    for k, (a, b) in enumerate(items):
-        y = 458 + 146 * k
-        x = 804 + 110 * (1 - ease((t - 0.28 * k) / 0.72))
-        text(x, y, a, 31, muted, 0, 850)
-        text(x, y + 63, b, 47, ink, 1, 860)
-    return [(2.6, (608, 708))]
-
-
-def helpdrawer(lesson, t):
+def help_panel(lesson, t):
     frame(lesson["title"])
-    box(132, 404, 850, 245, 22, bg)
-    text(174, 469, "Dúvidas sobre o relatório?", 39, ink, 1)
-    text(174, 551, "Abra a Ajuda para consultar o Manual.", 33, muted)
+    box(136, 426, 813, 244, 19, pale)
+    text(179, 491, "Dúvidas sobre o relatório?", 38, ink, 1)
+    text(179, 579, "Abra a Ajuda para consultar o Manual.", 32, muted)
     q = e((t - 0.78) / 0.54)
-    x = 1920 - 850 * q
-    box(x, 185, 850, 782, 0, white)
-    stroke(x, 185, x, 965, line)
-    text(x + 59, 258, "Ajuda do Métricas", 38, ink, 1)
-    text(x + 59, 350, "Você está em " + lesson["title"] + ".", 29, muted, 0, 732)
-    for k, s in enumerate(["Manual do NexoFlow", "Academy", "Problemas comuns"]):
-        y = 426 + k * 139
-        box(x + 52, y, 740, 108, 20, pale if not k else bg)
-        text(x + 95, y + 54, s, 33, blue if not k else ink, 1)
-        text(x + 725, y + 54, "›", 40, blue)
-    if t > 2.28:
-        box(x + 52, 561, 740, 330, 15, white)
-        text(x + 82, 618, lesson["title"], 37, ink, 1, 683)
-        import textwrap
+    x = 1920 - 916 * q
+    box(x, 185, 916, 785, 0, white)
+    stroke(x, 185, x, 968, line)
+    text(x + 50, 244, "NEXOFLOW MÉTRICAS", 22, blue, 1)
+    text(x + 50, 310, "Como podemos ajudar?", 39, ink, 1)
+    text(x + 50, 373, "Você está em " + lesson["title"] + ".", 28, muted, 0, 795)
+    for k, (name, description) in enumerate(
+        [
+            (
+                "Manual do NexoFlow",
+                "Aprenda a usar os filtros, entender os indicadores e resolver dúvidas.",
+            ),
+            (
+                "Academy",
+                "Veja a demonstração de "
+                + lesson["title"]
+                + " ou escolha outra das 11 aulas.",
+            ),
+            ("Problemas comuns", "Carregamento, dados parciais, permissões e PDF."),
+        ]
+    ):
+        y = 433 + k * 151
+        box(x + 49, y, 818, 135, 15, pale if not k else bg)
+        text(x + 81, y + 36, name, 30, blue if not k else ink, 1)
+        label(x + 81, y + 87, description, 23, 738, muted)
+    return [(0.75, (1752, 58)), (2.25, (1565, 488))]
 
-        for a, s in enumerate(textwrap.wrap(lesson["goal"], 37)):
-            text(x + 82, 693 + a * 54, s, 31, muted, 0, 659)
-    return [(0.74, (1622, 54)), (2.25, (1465, 490))]
 
-
+products = [
+    ["Sabonete líquido", "001", 60, money(600)],
+    ["Creme hidratante", "002", 54, money(2700)],
+    ["Protetor solar", "003", 45, money(4500)],
+    ["Shampoo suave", "004", 30, money(600)],
+    ["Escova dental", "005", 27, money(450)],
+    ["Algodão", "006", 15, money(150)],
+]
+orders = [10, 14, 12, 18, 16, 20, 10]
+revenue = [950, 1390, 1340, 1600, 1790, 1580, 850]
 sales = [
-    [f"0{k + 1}/06", str(q), currency(a - q * 5), currency(q * 5), currency(a)]
-    for k, (q, a) in enumerate(
-        zip(
-            [10, 14, 12, 18, 16, 20, 10],
-            [950, 1390, 1340, 1600, 1790, 1580, 850],
-            strict=True,
-        )
+    [f"0{k + 1}/06/2026", q, money(a - q * 5), money(q * 5), money(a)]
+    for k, (q, a) in enumerate(zip(orders, revenue, strict=True))
+][::-1]
+
+
+def ad_search(t, j):
+    frame("Pedidos dos Anúncios")
+    field(
+        135,
+        419,
+        535,
+        "Buscar por",
+        "Campanha" if j == 2 and t < 3.6 else "Anúncio",
+        j == 2,
+        True,
     )
-]
-product = [
-    ["Sabonete líquido", "001", "60", "R$ 600"],
-    ["Creme hidratante", "002", "54", "R$ 2.700"],
-    ["Protetor solar", "003", "45", "R$ 4.500"],
-    ["Shampoo suave", "004", "30", "R$ 600"],
-    ["Escova dental", "005", "27", "R$ 450"],
-]
+    field(
+        726,
+        419,
+        537,
+        "ID na Meta",
+        ""
+        if j == 2
+        else "789"[: int(3 * ramp((t - 0.85) / 1.63))]
+        if j == 3
+        else "789",
+        j == 3,
+    )
+    bubble(1324, 457, "Buscar pedidos", True, 422)
+    if j == 2 and 0.74 < t < 3.6:
+        box(135, 531, 535, 250, 12, white)
+        box(135, 531, 535, 250, 12, line, 2)
+        for n, name in enumerate(["Campanha", "Grupo de anúncios", "Anúncio"]):
+            if n == min(2, int((t - 0.74) * 1.07)):
+                box(144, 539 + n * 78, 519, 78, 7, pale)
+            text(172, 578 + n * 78, name, 29, ink)
+    else:
+        text(
+            137,
+            655,
+            "Selecione um ID na Meta para consultar os pedidos atribuídos.",
+            32,
+            muted,
+        )
+    if j == 2:
+        return [(0.7, (609, 497)), (3.54, (506, 753))]
+    if j == 3:
+        return [(0.66, (887, 500))]
+    return [(1.55, (1533, 502))]
 
 
 def demo(i, j, t, d, lesson):
-    def cs(title, *items, active=0):
-        return cards(title, items, t, active)
-
-    def tb(title, cols, rows, idx=0, sel=0, sort=None, tag=""):
-        return table(title, cols.split("|"), rows, t, idx, sel, sort, tag)
-
-    def ca(title, a, op, b, v, desc):
+    def calc_example(title, a, op, b, v, desc):
         return calc(title, a, op, b, v, desc, t, d)
 
-    def fm(title, fields, action, typing=-1, delay=2.5, info="", opts=None):
-        return form(title, t, fields, action, typing, delay, info, opts)
-
-    def week():
-        return fm(
-            lesson["title"],
-            [
-                ("Período", "Esta semana"),
-                ("Início", "01/06/2026"),
-                ("Fim", "07/06/2026"),
-            ],
-            "Aplicar período",
-            -1,
-            3.05,
-            "01/06 a 07/06    •    "
-            + ("Fuso da conta de anúncios" if i in [7, 8] else "FarmaLíder"),
-        )
-
-    def salesby(index=4, col=4, order=False):
-        return tb(
-            "Vendas por dia",
-            "Dia|Pedidos|Produtos|Frete|Faturamento",
-            sales,
-            index,
-            col,
-            [[4, 3, 5, 1, 2, 0, 6], [5, 3, 4, 1, 2, 0, 6]] if order else None,
-        )
+    def cards(*highlight, subset=None, pending=False):
+        return metrics(i, t, highlight, subset, pending)
 
     if j == len(lesson["segments"]) - 1:
-        return helpdrawer(lesson, t)
-    if (i == 1 and j == 2) or (i not in (1, 11) and j == 1):
-        return week()
+        if i == 8 and t < 3.7:
+            frame("Pedidos dos Anúncios")
+            field(135, 419, 535, "Buscar por", "Campanha", False, True)
+            field(726, 419, 537, "ID na Meta", "123", True)
+            bubble(1324, 457, "Buscar pedidos", True, 422)
+            return [(2.7, (1560, 505))]
+        if i == 10 and t < 3.22:
+            return report(
+                "xlsx",
+                t,
+                [
+                    [
+                        "07/06/2026",
+                        "10:15:00",
+                        "Cliente 01",
+                        "5",
+                        "Atendimento rápido.",
+                    ],
+                    ["06/06/2026", "15:30:00", "Cliente 02", "4", "Pedido entregue."],
+                ],
+                4,
+                widths=[1, 1, 1, 0.55, 1.8],
+            )
+        return help_panel(lesson, t - {8: 3.7, 10: 3.22}.get(i, 0))
+    if (
+        (i == 1 and j in [1, 2])
+        or (i not in [1, 11] and j == 1)
+        or i in (3, 6)
+        and j == 9
+    ):
+        return period(i, t, j)
     if i in (1, 2):
-        if i == 1 and j == 1:
-            return cs(
-                "Confira a operação",
-                ("Segmento", "FarmaLíder"),
-                ("Ambiente", "Homologação"),
-            )
         if (i, j) in [(1, 3), (2, 2)]:
-            return cs(
-                "Resultados da semana",
-                ("Faturamento", "R$ 9.500"),
-                ("Pedidos válidos", "100"),
-                ("Ticket médio", "R$ 95"),
-            )
+            return cards(0, 1)
         if j == 4 or (i == 2 and j == 6):
-            return ca(
+            return calc_example(
                 "Ticket médio",
                 "R$ 9.500",
                 "÷",
@@ -584,33 +762,45 @@ def demo(i, j, t, d, lesson):
                 "Faturamento da semana dividido pelos pedidos válidos",
             )
         if (i, j) in [(1, 6), (2, 7)]:
-            return cs(
-                "Cobertura do período",
-                ("Data de referência", "07/06"),
-                ("Antes de comparar", "Confira a atualização"),
-            )
+            return cards(0, 1, 2, 3)
         if i == 1 and j != 7:
-            return linechart(t, j == 9)
+            if j == 5 and t < 2.1:
+                return report(
+                    "resumo",
+                    t,
+                    [[a, "Aberto", b] for a, _, _, _, b in sales],
+                    2,
+                    focus_rows=(2,),
+                )
+            return linechart(t - 2.1 if j == 5 else t, j == 9)
         if i == 2 and j == 3:
-            return ca(
+            if t < 3.12:
+                return cards(2, 3)
+            return calc(
                 "Composição do faturamento",
                 "R$ 9.000",
                 "+",
                 "R$ 500",
                 "R$ 9.500",
-                "Produtos + frete",
+                "Receita de produtos + frete",
+                t - 3.12,
+                d - 3.12,
             )
-        return salesby([4, 5] if j == 9 else 4, 2 if j == 5 else 4, j == 9)
+        return report(
+            "vendas",
+            t,
+            sales,
+            2 if j == 5 else 4,
+            [(1.2, 4, [2, 3, 1, 5, 4, 6, 0]), (5.3, 1, [1, 3, 2, 5, 4, 0, 6])]
+            if j == 9
+            else None,
+            focus_rows=(2, 1) if j == 9 else (2,),
+        )
     if i == 3:
-        if j in (0, 2):
-            return cs(
-                "Meus clientes",
-                ("Clientes que compraram", "80"),
-                ("Pedidos", "100"),
-                ("Receita com frete", "R$ 9.500"),
-            )
+        if j in [0, 2]:
+            return cards(0, 1)
         if j == 3:
-            return ca(
+            return calc_example(
                 "Pedidos por cliente",
                 "100",
                 "÷",
@@ -619,7 +809,7 @@ def demo(i, j, t, d, lesson):
                 "Pedidos divididos pelo número de compradores",
             )
         if j == 4:
-            return ca(
+            return calc_example(
                 "Receita média por cliente",
                 "R$ 9.500",
                 "÷",
@@ -628,52 +818,48 @@ def demo(i, j, t, d, lesson):
                 "O valor considera todas as compras de cada pessoa.",
             )
         if j == 5:
-            return cs(
-                "Duas formas de calcular a média",
-                ("Por pedido", "R$ 95,00"),
-                ("Por cliente", "R$ 118,75"),
+            return calc_example(
+                "Por pedido ou por cliente?",
+                "R$ 95",
+                "×",
+                "1,25",
+                "R$ 118,75",
+                "Ticket médio × pedidos por cliente",
             )
         if j == 6:
-            return percent(
-                "Clientes recorrentes",
-                0.25,
-                [
-                    ("Já tinham comprado antes", "20 clientes"),
-                    ("Total de compradores", "80 clientes"),
-                    ("Recorrência", "1 em cada 4"),
-                ],
-                t,
+            return cards(5)
+        rows = [
+            ["Cliente 01", 2, money(190)],
+            ["Cliente 03", 2, money(180)],
+            ["Cliente 02", 1, money(260)],
+        ]
+        if j == 7:
+            return report(
+                "destaque", t, rows, 1, [(1.5, 1, [0, 1, 2]), (4.4, 2, [2, 0, 1])]
             )
-        if j == 9:
-            return week()
-        return tb(
-            "Clientes de destaque" if j == 7 else "Quem comprou no período",
-            "Cliente|Pedidos|Receita|Última compra",
+        return report(
+            "clientes",
+            t,
             [
-                ["Cliente 01", "2", "R$ 190", "05/06"],
-                ["Cliente 02", "1", "R$ 260", "03/06"],
-                ["Cliente 03", "2", "R$ 180", "06/06"],
+                r + [money(v), date + "/06/2026"]
+                for r, v, date in zip(
+                    rows, [95, 90, 260], ["05", "06", "03"], strict=True
+                )
             ],
-            0,
-            1 if j == 7 else 3,
-            [[0, 2, 1], [1, 0, 2]] if j == 7 else None,
+            4,
         )
     if i == 4:
         if j == 2:
-            return cs("Resumo por cliente", ("Clientes", "80"), ("Pedidos", "100"))
-        if j in (3, 8):
-            return fm(
-                "Pedidos e produtos por cliente",
-                [("Nome do cliente", "Cliente 01" if j == 3 or t < 2.5 else "")],
-                "Pesquisar" if j == 3 else "Limpar pesquisa",
-                0 if j == 3 else -1,
-                2.5,
-                "2 pedidos encontrados"
-                if j == 3
-                else "Página 1     •     Próxima página",
+            if t < 4:
+                return cards(0, 1)
+            return report(
+                "destaque",
+                t,
+                [["Cliente 01", 2, money(190)], ["Cliente 02", 1, money(260)]],
+                1,
             )
         if j == 9:
-            return ca(
+            return calc_example(
                 "Compras do mesmo cliente",
                 "R$ 95",
                 "+",
@@ -681,142 +867,126 @@ def demo(i, j, t, d, lesson):
                 "R$ 190",
                 "Compare a soma com Meus clientes no mesmo período.",
             )
-        return tb(
-            "Pedidos e produtos por cliente",
-            "Cliente|Emissão|Referência|Quantidade|Valor",
-            [
-                ["Cliente 01", "05/06", "DEMO-100", "1", "R$ 95"],
-                ["Cliente 01", "05/06", "DEMO-101", "1", "R$ 95"],
-            ],
-            [0, 1],
-            3 if j == 6 else 2 if j in (5, 7) else 4,
-            tag="2 pedidos",
+        rows = [
+            ["Cliente 01", "05/06/2026", "100", "1 × Item A", 1, money(95)],
+            ["Cliente 01", "05/06/2026", "101", "1 × Item B", 1, money(95)],
+        ]
+        query = None
+        if j == 3:
+            query = ("Nome do cliente", "Cliente 01", "Pesquisar")
+        if j == 8:
+            query = (
+                "Nome do cliente",
+                "Cliente 01" if t < 2.45 else "",
+                "Limpar pesquisa" if t < 2.45 else "Pesquisar",
+            )
+        if j == 3 and t < 2.46 or j == 8 and t > 2.45:
+            rows.append(
+                ["Cliente 02", "03/06/2026", "102", "2 × Item C", 2, money(260)]
+            )
+        return report(
+            "pedidos",
+            t,
+            rows,
+            4 if j == 6 else 2 if j in [5, 7] else 5,
+            query=query,
+            widths=[1, 1.12, 1.14, 1.24, 0.92, 1],
+            focus_rows=(0, 1),
         )
     if i == 5:
         if j == 2:
-            return cs(
-                "Produtos mais vendidos",
-                ("Receita sem frete", "R$ 9.000"),
-                ("Unidades", "231"),
-                ("Produtos", "6"),
-            )
+            return cards(0, 1, 2)
         if j in (0, 3):
             return chart(
                 "5 mais vendidos por unidades",
-                [(row[0], int(row[2]), row[2]) for row in product],
+                [(r[0], r[2], str(r[2])) for r in products[:5]],
                 t,
             )
-        if j == 7:
-            return fm(
-                "Ranking por unidades",
-                [("Buscar no ranking", "sabonete" if t < 4.6 else "")],
-                "Limpar pesquisa",
-                0,
-                4.6,
-                (
-                    "Sabonete líquido     •     60 unidades     •     R$ 600"
-                    if t < 5.5
-                    else "Ranking completo"
-                ),
-            )
-        if j == 9:
-            return cs(
-                "Produtos para conferir",
-                ("Maior volume", "Sabonete líquido"),
-                ("Maior receita", "Protetor solar"),
-            )
-        return (
-            tb(
-                "Ranking por unidades",
-                "Produto|Código|Unidades|Receita",
-                product,
-                2 if j in (5, 6) else 0,
-                1 if j == 4 else 3,
-                [[2, 1, 0, 3, 4]] if j == 5 else None,
-                tag="Até 50 produtos",
-            )
-            if j != 6
-            else tb(
-                "Ranking por receita",
-                "Produto|Código|Unidades|Receita",
-                [product[k] for k in (2, 1, 0, 3, 4)],
-                0,
-                3,
-            )
+        filtering = j == 7 and 0.64 < t < 5.24
+        data = [products[0]] if filtering else products
+        if j in (5, 6):
+            data = products
+        if j == 6:
+            data = [products[k] for k in (2, 1, 0, 3, 4, 5)]
+        return report(
+            "ranking",
+            t,
+            data,
+            1 if j == 4 else 3,
+            [(1.64, 3, [2, 1, 0, 3, 4, 5])]
+            if j == 5
+            else [(0, 3, list(range(6)))]
+            if j == 6
+            else None,
+            query=("Buscar no ranking", "sabonete" if filtering else "", None),
+            widths=[1.7, 0.82, 1, 1.1],
+            focus_rows=(2,) if j == 5 else (0, 2) if j == 9 else (0,),
         )
     if i == 6:
-        if j == 9:
-            return week()
+        if j == 0:
+            return cards(0, 3, 6)
         if j in (7, 8):
-            if j == 7 and t < 2.6:
-                return fm(
-                    "Produtos comprados juntos",
-                    [("Período", "01 a 07/06")],
-                    "Consultar pares",
-                    -1,
-                    2.1,
-                )
-            return tb(
-                "Produtos comprados juntos",
-                "Produto|Comprado com|Pedidos",
-                [["Protetor solar", "Creme hidratante", "14"]],
-                0,
+            return report(
+                "pares",
+                t if j == 7 else t + 3,
+                [["Protetor solar", "Creme hidratante", 14]],
                 2,
             )
-        if j in (0, 2):
+        if j == 2:
             return chart(
                 "Receita por classe",
                 [
-                    ("Classe A", 7200, "R$ 7.200"),
-                    ("Classe B", 1200, "R$ 1.200"),
-                    ("Classe C", 600, "R$ 600"),
+                    (a, b, money(b))
+                    for a, b in [
+                        ("Classe A", 7200),
+                        ("Classe B", 1200),
+                        ("Classe C", 600),
+                    ]
                 ],
                 t,
             )
         if j == 3:
-            return percent(
+            return calc_example(
                 "Participação da classe A",
-                0.8,
-                [
-                    ("Receita da classe A", "R$ 7.200"),
-                    ("Receita dos produtos", "R$ 9.000"),
-                ],
-                t,
+                "R$ 7.200",
+                "÷",
+                "R$ 9.000",
+                "80%",
+                "Receita da classe A dividida pela receita de produtos",
             )
-        return tb(
-            "Classificação de produtos",
-            "Produto|Receita|Acumulado|Classe",
+        return report(
+            "abc",
+            t,
             [
-                ["Protetor solar", "R$ 4.500", "50%", "A"],
-                ["Creme hidratante", "R$ 2.700", "80%", "A"],
-                ["Sabonete líquido", "R$ 600", "86,7%", "B"],
+                [products[k][0], products[k][1], products[k][3], p, cl]
+                for k, p, cl in zip(
+                    [2, 1, 0, 3, 4, 5],
+                    ["50,00%", "80,00%", "86,67%", "93,33%", "98,33%", "100,00%"],
+                    "AABBCC",
+                    strict=True,
+                )
             ],
-            0 if j == 4 else [0, 1],
-            2,
+            3,
+            widths=[1.3, 0.67, 1, 1.35, 0.65],
+            focus_rows=(0,) if j == 4 else (0, 1),
         )
     if i == 7:
-        if j in (0, 2):
-            return cs(
-                "Anúncios", ("Investimento", "R$ 200"), ("Receita atribuída", "R$ 600")
-            )
+        if j in [0, 2]:
+            return cards(0, 2)
         if j == 3:
-            return cs(
-                "Conversas e pedidos",
-                ("Conversas iniciadas", "40"),
-                ("Pedidos atribuídos", "4"),
-            )
+            return cards(3, 1)
         if j == 4:
-            return ca(
-                "Custo por pedido",
+            return calc_example(
+                "Custo por pedido (CPA)",
                 "R$ 200",
                 "÷",
                 "4",
                 "R$ 50",
-                "Investimento dividido pelos pedidos atribuídos",
+                "Investimento dividido pelos pedidos confirmados",
             )
         if j == 5:
-            return ca(
-                "Retorno sobre o investimento",
+            return calc_example(
+                "Retorno sobre anúncios (ROAS)",
                 "R$ 600",
                 "÷",
                 "R$ 200",
@@ -824,116 +994,77 @@ def demo(i, j, t, d, lesson):
                 "Cada real investido trouxe três reais em vendas.",
             )
         if j == 6:
-            return ca(
-                "Custo por novo cliente",
+            if t < 3.15:
+                return cards(6)
+            return calc(
+                "CAC do período",
                 "R$ 200",
                 "÷",
                 "1",
                 "R$ 200",
-                "Uma pessoa comprou pela primeira vez.",
+                "4 pedidos da mesma pessoa. Ela conta uma vez no período.",
+                t - 3.15,
+                d - 3.15,
             )
         if j == 8:
-            return cs(
-                "Antes de rever o orçamento",
-                ("Investimento", "Em análise"),
-                ("Próximo passo", "Aguarde a atualização"),
-            )
-        return tb(
-            "Resultados por anúncio",
-            "Campanha|ID do anúncio|Pedidos|Receita",
-            [["Verão na Cidade", "789", "4", "R$ 600"]],
-            0,
+            return cards(0, pending=True)
+        return report(
+            "ads",
+            t,
+            [["Verão na Cidade", "789", money(200), 40, 4, money(600)]],
             1,
+            widths=[1.32, 1.28, 1.24, 0.94, 0.87, 1.04],
         )
     if i == 8:
-        if j in (2, 3, 8) or (j == 4 and t < 2.25):
-            return fm(
-                "Pedidos dos Anúncios",
-                [
-                    ("Buscar por", "Campanha" if j == 2 else "Anúncio"),
-                    ("ID da Meta", "789" if j != 2 else ""),
-                ],
-                "Buscar pedidos",
-                1 if j == 3 else -1,
-                1.85 if j == 4 else 3.5,
-                "Confira a seleção e as datas." if j == 8 else "",
-                ["Campanha", "Grupo", "Anúncio"] if j == 2 else None,
-            )
+        if j == 8 and t < 3.55:
+            return period(i, t, j)
+        if j in (2, 3, 8) or (j == 4 and t < 2.23):
+            return ad_search(t, j)
         if j == 6:
-            return ca(
-                "Receita atribuída",
+            return calc_example(
+                "Receita",
                 "4",
                 "×",
                 "R$ 150",
                 "R$ 600",
-                "Confira o mesmo total na página Anúncios.",
+                "Confira o mesmo total em Receita confirmada, na página Anúncios.",
             )
-        if j == 7:
-            return cs(
-                "Confira o total antes de somar",
-                ("Pedidos atribuídos", "R$ 600"),
-                ("Em Vendas", "Confira o vínculo"),
-            )
-        return tb(
-            "Pedidos atribuídos",
-            "Anúncio|Conversa|Compra|Valor",
+        return report(
+            "atribuicao",
+            t,
             [
-                ["789", a, b, "R$ 150"]
-                for a, b in [
-                    ("01/06", "02/06"),
-                    ("02/06", "04/06"),
-                    ("03/06", "04/06"),
-                    ("04/06", "05/06"),
+                [
+                    "Verão na Cidade",
+                    "789",
+                    f"0{a}/06/2026",
+                    f"0{b}/06/2026",
+                    "Dentro do ciclo de 7 dias",
+                    money(150),
                 ]
+                for a, b in [(4, 5), (3, 4), (2, 4), (1, 2)]
             ],
-            0,
-            2 if j == 5 else 3,
-            tag="Verão na Cidade",
+            3 if j == 5 else 4 if j == 7 else 5,
+            widths=[1.15, 1.06, 1, 1, 1.27, 0.85],
         )
     if i == 9:
-        if j in (0, 2, 3, 4):
-            return chart(
-                "Desfecho das conversas",
-                [
-                    ("Assistente virtual", 90, "90"),
-                    ("Equipe", 60, "60"),
-                    ("Sem desfecho", 10, "10"),
-                ],
-                t,
-                2 if j == 3 else 0,
-            )
-        if j == 5:
-            return cs(
-                "Atendimentos humanos",
-                ("Encerrados", "60"),
-                ("Primeira resposta", "1 min 15 s"),
-            )
-        if j == 6:
-            return cs(
-                "Tempos de resposta",
-                ("Primeira resposta", "1 min 15 s"),
-                ("Tempo médio de resposta", "45 s"),
-            )
-        if j == 7:
-            return cs(
-                "Tempo médio",
-                ("Espera na fila", "2 min"),
-                ("Duração do atendimento", "12 min"),
-            )
-        return cs(
-            "Quando falta informação",
-            ("Tempo indisponível", "Sem registro"),
-            ("Confira os atendimentos", "Encerrados"),
+        if j in [0, 2]:
+            return cards(0, 1, 2, subset=range(4))
+        if j in [3, 4]:
+            rows = [
+                (name, val, str(val))
+                for name, val in zip(schema["kpis"][8][1:4], [90, 60, 10], strict=True)
+            ]
+            chart("Desfecho das conversas", rows, t, 2 if j == 3 else 0)
+            text(136, 864, "Conversas atualizadas em 07/06/2026, 18:00", 25, muted)
+            return [(1.5, (1323, 751 if j == 3 else 445))]
+        return cards(
+            *{5: [4, 5], 6: [5, 6], 7: [8, 7], 8: [4]}[j],
+            subset=range(4, 9),
+            pending=j == 8,
         )
     if i == 10:
-        if j in (0, 2, 3):
-            return cs(
-                "Avaliações",
-                ("Respostas", "30"),
-                ("Nota média", "4,43 de 5"),
-                ("Satisfação", "86,7%"),
-                active=1 if j == 3 else 0,
-            )
+        if j in [0, 2, 3]:
+            return cards(1, 2) if j == 3 else cards(0, 1)
         if j == 4:
             return chart(
                 "Distribuição por estrelas",
@@ -944,90 +1075,82 @@ def demo(i, j, t, d, lesson):
                 t,
             )
         if j == 5:
-            return percent(
-                "Satisfação dos clientes",
-                26 / 30,
-                [
-                    ("Notas 4 e 5", "20 + 6 = 26"),
-                    ("Total de respostas", "30 avaliações"),
-                ],
-                t,
+            return calc_example(
+                "CSAT da FarmaLíder · 4 e 5 estrelas",
+                "26",
+                "÷",
+                "30",
+                "86,7%",
+                "Avaliações com quatro ou cinco estrelas sobre o total de respostas",
             )
-        if j == 6 and t < 3.8:
-            return fm(
-                "CSAT por atendente",
-                [("Pesquisar atendente", "Azul")],
-                "Limpar pesquisa",
-                0,
-                4,
-            )
+        if j == 8 and t > 5.45:
+            frame("Comentários das avaliações")
+            bubble(134, 421, "Exportar comentários em XLSX", True, 546)
+            return [(7.5, (583, 465))]
+        rows = [["Azul", 20, 18, "90,0%", "4,60"], ["Verde", 10, 8, "80,0%", "4,10"]]
+        typed = (j == 6 and t > 0.68) or (j == 7 and t < 1.7)
         if j == 8:
-            return cs(
-                "Tabela vazia",
-                ("Confira o período", "01 a 07/06"),
-                ("Respostas", "Verifique a atualização"),
-            )
-        return tb(
-            "CSAT por atendente",
-            "Atendente|Avaliações|Positivas|Satisfação",
-            [["Equipe Azul", "20", "18", "90%"]]
-            + ([["Equipe Verde", "10", "8", "80%"]] if j == 7 else []),
-            0,
+            rows = []
+        return report(
+            "csat",
+            t,
+            rows[:1] if typed else rows,
             1,
+            query=("Pesquisar atendente", "Azul" if typed else "", None),
+            empty=j == 8,
         )
     if i == 11:
-        if j == 1:
-            return cs(
-                "Histórico publicado",
-                ("Base de clientes", "Todo o histórico"),
-                ("Meus clientes", "Período escolhido"),
-            )
-        if j in (0, 2, 3):
-            return cs(
-                "Base de clientes",
-                ("Contatos cadastrados", "120"),
-                ("Com compra", "80"),
-                ("Sem compra identificada", "40"),
-                active=2 if j == 3 else 0,
-            )
+        if j == 1 and 3 < t < 5.9:
+            return report("canais", t - 3, [["WhatsApp", 120]], 1)
+        if j == 1 and t >= 5.9:
+            return report("idade", t - 5.9, [["Não informada", 120]], 1)
+        if j in (0, 1, 2, 3):
+            return cards(2) if j == 3 else cards(0, 1, 2)
         if j == 4:
-            return ca(
-                "Gasto médio por cliente",
+            if t < 3:
+                return cards(5)
+            return calc(
+                "LTV",
                 "R$ 9.500",
                 "÷",
                 "80",
                 "R$ 118,75",
-                "Valor médio no histórico disponível",
-            )
-        if j in (5, 8):
-            return fm(
-                "Base de clientes",
-                [("Nome do cliente", "Cliente 01" if j == 5 else "Clie")],
-                "Pesquisar",
-                0,
-                3,
-                (
-                    "Confira o nome e o segmento."
-                    if j == 8
-                    else "Cliente 01     •     2 pedidos     •     R$ 190"
-                ),
+                "Gasto médio por cliente em todo o histórico disponível",
+                t - 3,
+                d - 3,
             )
         if j == 7:
-            return fm(
-                "Cidades com mais contatos",
-                [("Buscar cidade", "Belém")],
-                "Pesquisar",
-                0,
-                3,
-                "Belém     •     120 contatos",
+            if t < 2.48:
+                return report(
+                    "base",
+                    t,
+                    [["Cliente 01", 1, "Com compra", 2, money(190), "05/06/2026"]],
+                    4,
+                    query=("Nome do cliente", "Cliente 01", "Limpar pesquisa"),
+                )
+            return report(
+                "cidade",
+                t - 2.48,
+                [["Belém/PA", 120]],
+                1,
+                query=("Buscar cidade", "Belém", None),
             )
-        return tb(
-            "Histórico por cliente",
-            "Cliente|Contatos|Pedidos|Receita|Última compra",
-            [["Cliente 01", "1", "2", "R$ 190", "05/06"]],
-            0,
-            4,
+        rows = [["Cliente 01", 1, "Com compra", 2, money(190), "05/06/2026"]]
+        if (j == 5 and t < 2.45) or j == 8:
+            rows.append(["Cliente 02", 1, "Com compra", 1, money(260), "03/06/2026"])
+        return report(
+            "base",
+            t,
+            rows,
+            5 if j == 6 else 0,
+            query=(
+                "Nome do cliente",
+                "Clie" if j == 8 else "Cliente 01",
+                "Pesquisar" if j != 6 else "Limpar pesquisa",
+            ),
+            widths=[1.04, 0.9, 1.14, 0.87, 1.1, 1.1],
         )
+    raise ValueError((i, j))
 
 
 def scene(i, lesson, j, t, d):

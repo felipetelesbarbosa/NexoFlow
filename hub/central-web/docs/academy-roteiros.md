@@ -152,21 +152,21 @@ Edição curta com a voz feminina brasileira Dora e dados simulados. Os tempos a
 
 **00:08** Abra Anúncios. Escolha o período e confira o fuso horário da conta antes de comparar com as vendas da loja.
 
-**00:16** Veja os dois primeiros cartões. A loja investiu duzentos reais e vendeu seiscentos em pedidos ligados aos anúncios.
+**00:16** A loja investiu duzentos reais e vendeu seiscentos em pedidos ligados aos anúncios.
 
-**00:25** Os anúncios geraram quarenta conversas e quatro pedidos. Para saber quanto custou cada venda, use os pedidos.
+**00:23** Os anúncios geraram quarenta conversas e quatro pedidos. Para saber quanto custou cada venda, use os pedidos.
 
-**00:33** Divida os duzentos reais pelos quatro pedidos. Cada pedido custou cinquenta reais em anúncios.
+**00:31** Divida os duzentos reais pelos quatro pedidos. Cada pedido custou cinquenta reais em anúncios.
 
-**00:41** Agora divida seiscentos por duzentos. Cada real investido trouxe três reais em vendas. Para saber o lucro, ainda é preciso descontar os custos.
+**00:39** Agora divida seiscentos por duzentos. Cada real investido trouxe três reais em vendas. Para saber o lucro, ainda é preciso descontar os custos.
 
-**00:52** Confira o cartão de novos clientes. Só uma pessoa comprou pela primeira vez. Por isso, conquistar um novo cliente custou duzentos reais.
+**00:50** Só uma pessoa comprou pela primeira vez. Por isso, conquistar um novo cliente custou duzentos reais.
 
-**01:02** Na tabela, encontre a campanha Verão na Cidade. Anote o número do anúncio. Vamos usá-lo na próxima aula.
+**00:57** Na tabela, encontre a campanha Verão na Cidade. Anote o número do anúncio. Vamos usá-lo na próxima aula.
 
-**01:09** Se o investimento ainda estiver em análise, espere a atualização antes de decidir se vale aumentar o orçamento.
+**01:05** Se o investimento ainda estiver em análise, espere a atualização antes de decidir se vale aumentar o orçamento.
 
-**01:18** Escolha outra campanha e compare o custo por pedido. Em caso de dúvida, abra Ajuda e consulte o Manual.
+**01:13** Escolha outra campanha e compare o custo por pedido. Em caso de dúvida, abra Ajuda e consulte o Manual.
 
 ## 08 · Pedidos dos Anúncios
 
