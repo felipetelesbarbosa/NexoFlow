@@ -30,7 +30,8 @@ from .infrastructure import read_infrastructure
 
 SEGMENTS = {"FARMA", "PET"}
 PRODUCTION_HOST = "central.nexoflowhub.com.br"
-CENTRAL_HOSTS = {PRODUCTION_HOST, "central-hml.nexoflowhub.com.br"}
+HML_HOST = "central-hml.nexoflowhub.com.br"
+CENTRAL_HOSTS = {PRODUCTION_HOST, HML_HOST}
 Environment = Literal["homologacao", "producao"]
 
 
@@ -128,6 +129,7 @@ class CentralSettings:
     super_admin: str | None = field(default=None, repr=False)
     metrics_dsn: str | None = field(default=None, repr=False)
     metrics_readers_file: Path | None = None
+    metrics_own_hml: bool = False
 
     def __post_init__(self):
         if not re.fullmatch(
@@ -137,10 +139,12 @@ class CentralSettings:
         if not self.audience.strip():
             raise ValueError("AUDIENCIA_ACCESS_OBRIGATORIA")
         validate_dsn(self.dsn, "homologacao")
+        if self.metrics_own_hml and (self.production is not None or self.metrics_dsn is None):
+            raise ValueError("METRICAS_BASE_PROPRIA_EXIGE_CENTRAL_ISOLADA")
         if self.metrics_dsn is not None:
             if self.super_admin is None:
                 raise ValueError("METRICAS_EXIGE_SUPER_ADMIN")
-            metricas.validate_source(self.metrics_dsn)
+            metricas.validate_source(self.metrics_dsn, hml=self.metrics_own_hml)
         if self.super_admin is not None and (
             not self.profiles_db
             or not self.super_admin.strip()
@@ -188,6 +192,7 @@ class CentralSettings:
             if (metrics_file := os.getenv("CENTRAL_METRICAS_DSN_FILE"))
             else None,
             Path(readers) if (readers := os.getenv("CENTRAL_METRICAS_LEITORES_FILE")) else None,
+            os.getenv("CENTRAL_METRICAS_HML_BASE_PROPRIA") == "true",
         )
 
 
@@ -485,11 +490,14 @@ def create_app(settings: CentralSettings | None = None):
         include_in_schema=False,
     )
     def sales(
+        request: Request,
         inicio: date,
         fim: date,
         revisao: UUID | None = None,
         identity: Operator = operator,
     ):
+        if config.metrics_own_hml and request.headers.get("x-central-host") != HML_HOST:
+            raise HTTPException(403, "METRICAS_HML_HOST_INVALIDO")
         if config.metrics_dsn is None or not metrics_allowed(identity):
             raise HTTPException(403, "METRICAS_INDISPONIVEL_PARA_ESTA_CONTA")
         if not 0 <= (fim - inicio).days < metricas.MAX_PERIOD_DAYS:
@@ -497,6 +505,8 @@ def create_app(settings: CentralSettings | None = None):
         if not metrics_slot.acquire(blocking=False):
             raise HTTPException(503, "METRICAS_OCUPADO")
         try:
+            if config.metrics_own_hml:
+                return metricas.read_sales(config.metrics_dsn, inicio, fim, revisao, hml=True)
             return metricas.read_sales(config.metrics_dsn, inicio, fim, revisao)
         except metricas.RevisionChanged:
             raise HTTPException(409, "REVISAO_DE_VENDAS_ALTERADA") from None

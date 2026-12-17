@@ -10,6 +10,7 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel
 
 DATABASE = "nexoflow_datastudio"
+HML_DATABASE = "nexoflow_datastudio_homologacao"
 ROLE = "nf_metricas_farma_leitor"
 MAX_PERIOD_DAYS = 366
 MAX_SAFE_INTEGER = 2**53 - 1
@@ -45,12 +46,12 @@ class SalesReport(BaseModel):
     dias: list[SalesDay]
 
 
-def validate_source(dsn: str) -> None:
+def validate_source(dsn: str, *, hml: bool = False) -> None:
     try:
         info = conninfo_to_dict(dsn)
     except psycopg.ProgrammingError:
         raise ValueError("DSN_METRICAS_INVALIDO") from None
-    if info.get("dbname") != DATABASE or info.get("user") != ROLE:
+    if info.get("dbname") != (HML_DATABASE if hml else DATABASE) or info.get("user") != ROLE:
         raise ValueError("DESTINO_METRICAS_FARMA_INVALIDO")
 
 
@@ -64,7 +65,7 @@ def integer(value: Decimal | None, scale: int = 1) -> int:
 
 
 def read_sales(
-    dsn: str, start: date, end: date, expected: UUID | None = None
+    dsn: str, start: date, end: date, expected: UUID | None = None, *, hml: bool = False
 ) -> SalesReport:
     with (
         psycopg.connect(dsn, connect_timeout=4) as connection,
@@ -77,7 +78,7 @@ def read_sales(
         database = db.execute(
             "SELECT current_database() AS banco, current_user AS papel"
         ).fetchone()
-        if database != {"banco": DATABASE, "papel": ROLE}:
+        if database != {"banco": HML_DATABASE if hml else DATABASE, "papel": ROLE}:
             raise SourceUnavailable
         revision = db.execute(
             "SELECT revisao, versao FROM farma.ds_metricas_publicacao"
