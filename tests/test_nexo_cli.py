@@ -45,6 +45,51 @@ class NexoCliTests(unittest.TestCase):
         self.assertIn("nexo api farmalider pedido", text)
         self.assertIn("nexo logs weni --seguir", text)
 
+        self.assertIn("nexo historico --help", text)
+        self.assertIn("nexo armazenamento postgres --help", text)
+        self.assertIn("nexo bi-itens-postgres status", text)
+        self.assertIn("recompra auditoria|dry-run|aplicar|atualizar", text)
+
+    def test_menu_returns_operational_exit_code(self):
+        for choice, target in [
+            ("3", "comandos/testar_update_weni.bat"),
+            ("4", "comandos/atualizar_weni_dry_run.bat"),
+            ("5", "comandos/atualizar_weni.bat"),
+            ("6", "comandos/atualizar_weni_carga_completa.bat"),
+            ("7", "NexoFlow Analytics.exe"),
+        ]:
+            with (
+                self.subTest(choice=choice),
+                patch("builtins.input", side_effect=[choice, "", "0"]),
+                patch("nexo_cli._run_windows_target", return_value=3) as runner,
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(nexo_cli.run([]), 3)
+                runner.assert_called_once_with(target)
+
+    def test_menu_returns_result_of_most_recent_choice(self):
+        for choices, result in [
+            (["2"], 1),
+            (["1"], 2),
+            (["2", "7"], 0),
+            (["2", "9"], 0),
+            (["8"], 2),
+            (["8", "7"], 0),
+        ]:
+            answers = [response for choice in choices for response in (choice, "")] + [
+                "0"
+            ]
+            with (
+                self.subTest(choices=choices),
+                patch("builtins.input", side_effect=answers),
+                patch("nexo_cli._doctor", return_value=1),
+                patch("nexo_cli._status", return_value=2),
+                patch("nexo_cli._run_windows_target", return_value=0),
+                patch("nexo_cli._tail_lines", return_value=[]),
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(nexo_cli.run([]), result)
+
     def test_weni_contact_query_is_read_only(self) -> None:
         client = Mock()
         client.get_contact.return_value = {

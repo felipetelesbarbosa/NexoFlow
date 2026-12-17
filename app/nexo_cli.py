@@ -297,7 +297,9 @@ def _print_commands() -> None:
     print("  nexo weni dry-run            Simula alterações sem gravar")
     print("  nexo weni atualizar          Atualização incremental segura")
     print("  nexo weni carga-completa     Carga completa com revisão humana")
-    print("  nexo weni recompra auditoria|dry-run|aplicar  Recompra D+25 com revisão")
+    print(
+        "  nexo weni recompra auditoria|dry-run|aplicar|atualizar  Recompra do segmento"
+    )
     print("  nexo weni planilhas          Atualiza a Weni a partir dos exports XLSX")
     print()
     print("ANALYTICS")
@@ -309,6 +311,20 @@ def _print_commands() -> None:
     )
     print(
         "  nexo analytics planilhas     Lê os XLSX e atualiza o armazenamento do perfil"
+    )
+    print()
+    print("HISTÓRICO E ARMAZENAMENTO")
+    print(
+        "  nexo historico --help                     Opções de coleta, auditoria e publicação"
+    )
+    print("  nexo armazenamento status                 Consulta o backend do perfil")
+    print("  nexo armazenamento postgres --help        Operações da API privada da VPS")
+    print("  nexo armazenamento postgres diagnosticar  Confere o destino do perfil")
+    print(
+        "  nexo bi-itens-postgres status|retomar|arquivar-encerrada  Outbox do piloto FARMA"
+    )
+    print(
+        "  Somente no backend Sheets: nexo armazenamento configurar|diagnosticar-origens|ativar-data-studio"
     )
     print()
     print("CONSULTAS WENI - SOMENTE LEITURA")
@@ -357,7 +373,9 @@ def _status(local_only: bool) -> int:
     print(f"Armazenamento do perfil.. {backend_label(postgres)}")
     state_path = LOG_DIR / "weni_update_state.json"
     if postgres:
-        print("Checkpoint Weni........... PostgreSQL da VPS (estado remoto não consultado)")
+        print(
+            "Checkpoint Weni........... PostgreSQL da VPS (estado remoto não consultado)"
+        )
     elif state_path.exists():
         try:
             state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -537,24 +555,29 @@ def _menu() -> int:
             if choice == "0":
                 return last_code
             if choice == "1":
-                _status(False)
+                last_code = _status(False)
             elif choice == "2":
-                _doctor()
+                last_code = _doctor()
             elif choice == "3":
-                _run_windows_target("comandos/testar_update_weni.bat")
+                last_code = _run_windows_target("comandos/testar_update_weni.bat")
             elif choice == "4":
-                _run_windows_target("comandos/atualizar_weni_dry_run.bat")
+                last_code = _run_windows_target("comandos/atualizar_weni_dry_run.bat")
             elif choice == "5":
-                _run_windows_target("comandos/atualizar_weni.bat")
+                last_code = _run_windows_target("comandos/atualizar_weni.bat")
             elif choice == "6":
-                _run_windows_target("comandos/atualizar_weni_carga_completa.bat")
+                last_code = _run_windows_target(
+                    "comandos/atualizar_weni_carga_completa.bat"
+                )
             elif choice == "7":
-                _run_windows_target("NexoFlow Analytics.exe")
+                last_code = _run_windows_target("NexoFlow Analytics.exe")
             elif choice == "8":
-                for line in _tail_lines(_log_path("weni"), 50):
+                lines = _tail_lines(_log_path("weni"), 50)
+                last_code = 0 if lines else 2
+                for line in lines:
                     print(line)
             elif choice == "9":
                 _print_commands()
+                last_code = 0
             elif choice == "10":
                 from run_order_history import interactive
 
