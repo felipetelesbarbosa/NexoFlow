@@ -4,7 +4,7 @@ No Hub, acesse Documentação e depois Academy. O atalho é /?academy=1#document
 
 O componente LearningCenter recebe a chave da seção ativa do Delivery. A árvore do Hub em b0bbd1a oferece apenas vendas no Métricas. Na Web com as onze seções, passe a chave da seção corrente em page e condicione o botão ao acesso ao Delivery no ambiente escolhido. Preserve a navegação, o tema e os controles de acesso da árvore completa. O componente é exibido somente no Delivery. O Manual no Hub continua completo.
 
-As aulas usam capturas de uma cópia isolada da interface, dados fictícios, destaques animados, voz feminina brasileira Dora do Kokoro-82M, com processamento local em português brasileiro e legendas em português. O vídeo é H.264 com áudio AAC. Os títulos, as transcrições pesquisáveis e os pontos de entrada estão em src/academy-lessons.ts. A conclusão de uma aula é local à sessão do componente. Não há gravação de histórico no servidor.
+As aulas usam uma representação didática e simplificada da interface, dados fictícios, destaques animados, voz feminina brasileira Dora do Kokoro-82M, com processamento local em português brasileiro e legendas em português. O vídeo é H.264 com áudio AAC. Os títulos, as transcrições pesquisáveis e os pontos de entrada estão em src/academy-lessons.ts. A conclusão de uma aula é local à sessão do componente. Não há gravação de histórico no servidor.
 
 Ao revisar uma aula, mantenha MP4, imagem de capa, legendas e transcrição alinhados. Confira respostas HTTP 206 para intervalos de vídeo, tipo text/vtt para legendas, busca por palavra sem acentos, fechamento com Escape, acesso convidado sem chamadas a APIs administrativas e largura de 390 pixels. Use npm test e npm run build. Não publique o build de uma árvore incompleta por cima da Web instalada.
 
@@ -26,4 +26,12 @@ Execute npm run build, npm test e npm run test:browser. O ensaio de 683 × 340 s
 
 A capa mantém o título branco e o fundo azul ao passar o mouse. O botão de reprodução recebe um contorno. Os horários da transcrição ocupam uma coluna própria, com dígitos alinhados e sem quebra. A linha inteira continua sendo um atalho.
 
-Os vídeos de 1920 × 1080 a 25 quadros por segundo preservam o tamanho original da gravação de 1280 × 720, com um leve ajuste de nitidez. Os textos e números de apoio são desenhados separadamente em resolução de saída. Os detalhes perdidos nas ampliações da gravação original continuam limitados pela fonte. O painel de apoio acompanha cada trecho com cartões, comparações, contas, destaques e indicação de progresso. A locução de Dora tem pausas adicionais, e os tempos de início no catálogo e nas legendas foram deslocados juntos.
+As 11 aulas são animações didáticas em 1920 × 1080 a 25 quadros por segundo. Os exemplos representam partes do Métricas e podem diferir da disposição dos controles na aplicação. Nenhum quadro vem de uma captura ampliada. A cada aproximação, o desenho de textos e formas usa a resolução de saída. Em Vendas, acompanhe as linhas ao ordenar a tabela por Faturamento e depois por Pedidos. Em Meus clientes, compare as médias por pedido e por cliente.
+
+## Reprodução das animações
+
+Em hub/central-web, use Python 3.12, skia-python 144.1, NumPy, Pillow, fontconfig com Inter Regular e Bold estáticas e FFmpeg com libx264 e ffprobe.
+
+1. Execute `python3 tools/render_academy.py check 1 2 3 4 5 6 7 8 9 10 11` para gerar miniaturas dos trechos em fhd.
+2. Retire `check` para gerar os MP4 em fhd. Para uma única aula, passe apenas o número dela. O script lê o catálogo e copia o áudio AAC dos MP4 atuais sem recodificação. Preserve os originais durante o processamento.
+3. Confira as cenas com a narração e as legendas antes de trocar arquivos. Se o roteiro mudar, revise a sequência de cenas no gerador e os tempos do catálogo e do WebVTT. Rode os testes novamente após a troca.

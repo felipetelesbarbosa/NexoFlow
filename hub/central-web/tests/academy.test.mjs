@@ -40,3 +40,16 @@ test("legendas legíveis, sincronizadas com os capítulos e sem sobreposição",
     for (const s of segments) assert.ok(starts.has(Math.round(s.at*1000)),id+" "+s.at);
   }
 });
+
+test("as 11 demonstrações usam H.264 em Full HD",()=>{
+  for (const {id} of catalog) {
+    const file = readFileSync("public/assets/academy-v1/"+id+".mp4");
+    const stsd = file.indexOf("stsd");
+    assert.ok(stsd > 0, id);
+    // A primeira entrada de descrição da faixa de vídeo é uma VisualSampleEntry.
+    const entry = stsd + 12;
+    assert.equal(file.toString("ascii", entry + 4, entry + 8), "avc1", id);
+    assert.equal(file.readUInt16BE(entry + 32), 1920, id);
+    assert.equal(file.readUInt16BE(entry + 34), 1080, id);
+  }
+});
