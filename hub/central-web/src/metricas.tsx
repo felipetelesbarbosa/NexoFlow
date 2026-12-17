@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Banknote, CalendarDays, Package, Printer, ShoppingBag, Truck } from "lucide-react";
 import { dataLocal } from "./resumo";
+import { avisosDia, conferirPeriodo, type Cobertura as DadosCobertura } from "./conciliacao";
 import "./metricas.css";
 
 type Totais = {
@@ -18,7 +19,7 @@ type Vendas = Periodo & {
   versao: number;
   totais: Totais;
   dias: Dia[];
-  cobertura?: { dias?: CoberturaDia[] };
+  cobertura?: DadosCobertura;
 };
 type Indicador = "faturamento_centavos" | "pedidos";
 
@@ -48,13 +49,29 @@ function lerVendas(data: Vendas, periodo: Periodo) {
   return data;
 }
 
-type CoberturaDia = {
-  data: string;
-  situacao: string;
-  pedidos_pendentes?: number;
-  vinculos_pendentes?: number;
-  quantidade_desconhecida?: boolean;
-};
+function Cobertura({ report }: { report: Vendas }) {
+  const info = conferirPeriodo(report.cobertura, report.inicio, report.fim);
+  const listar = (datas: string[]) => datas.slice(0, 5).map(dataBr).join(", ") +
+    (datas.length > 5 ? " e mais " + (datas.length - 5) + (datas.length === 6 ? " dia" : " dias") : "");
+  return <section className="nf-conciliacao" aria-label="Conferência dos pedidos" aria-live="polite">
+    {info && info.vinculos > 0 && <p><strong>Já no faturamento · {numeros.format(info.vinculos)}</strong>
+      {info.vinculos === 1 ? " pedido com vínculo em conferência." : " pedidos com vínculo em conferência."}
+      {" "}Confirmar o comprador ou o atendimento depois não soma a venda de novo.</p>}
+    {info && info.financeiros > 0 && <p><strong>Fora do faturamento · {numeros.format(info.financeiros)}</strong>
+      {info.financeiros === 1 ? " pedido aguarda validação financeira" : " pedidos aguardam validação financeira"}
+      {" "}em {listar(info.datasFinanceiras)}.</p>}
+    {info && info.lacunas.length > 0 && <p><strong>Cobertura incompleta</strong> · {listar(info.lacunas)}.
+      {info.fontes.length > 0 && " Leitura em aberto no " + info.fontes.join(" e no ") + "."}
+      {" "}Os valores já confirmados continuam no total.</p>}
+    {(!info || info.incompleto) && <p>Faltam recibos para confirmar a cobertura de todo o período.</p>}
+    <details>
+      <summary>Entenda os vínculos</summary>
+      <p>O pedido válido com valor confirmado entra no total mesmo sem tag comercial na Weni. Cancelamentos ficam fora da soma.</p>
+      <p>Comprador em conferência indica uma dúvida sobre quem comprou. Um pedido sem atendimento vinculado ainda não tem uma conversa identificada na Weni.</p>
+      <p>Um atendimento sem pedido confirmado não comprova venda. O saldo de atendimentos não deve ser somado ao de pedidos.</p>
+    </details>
+  </section>;
+}
 
 const feriadosFixos = new Set([
   "01-01", "04-21", "05-01", "08-15", "09-07", "10-12", "11-02", "11-15", "12-08", "12-25",
@@ -94,7 +111,7 @@ const estilos: Record<Faixa, { nome: string; cor: string }> = {
 
 function serie(report: Vendas, indicador: Indicador) {
   const dias = new Map(report.dias.map(dia => [dia.data, dia]));
-  const leituras = report.cobertura?.dias;
+  const leituras = conferirPeriodo(report.cobertura, report.inicio, report.fim)?.dias;
   const cobertura = new Map(Array.isArray(leituras) ? leituras.map(dia => [dia.data, dia] as const) : []);
   const hoje = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Belem" }).format(new Date());
   const pontos = [];
@@ -111,15 +128,11 @@ function serie(report: Vendas, indicador: Indicador) {
     const zero = semPendencia && (leitura ? leitura.situacao === "completo" :
       dia?.pedidos === 0 && dia.faturamento_centavos === 0);
     let faixa: Faixa | undefined;
-    const pendencia = leitura?.situacao === "sem_cobertura" ? "Sem cobertura" :
-      leitura?.pedidos_pendentes ? "Validação financeira pendente" :
-      leitura?.vinculos_pendentes ? "Vínculo em conferência" :
-      leitura?.quantidade_desconhecida ? "Leitura pendente" :
-      leitura?.situacao === "parcial" ? "Conciliação parcial" : "";
+    const pendencia = avisosDia(leitura).join(" · ");
     if (!venda) {
       if (data > hoje) faixa = "futuro";
-      else if (pendencia && !domingo) faixa = "pendente";
-      else if (domingo) faixa = feriado ? "fechado" : "domingo";
+      else if (pendencia) faixa = "pendente";
+      else if (domingo && zero) faixa = feriado ? "fechado" : "domingo";
       else if (data === hoje) faixa = "corrente";
       else if (zero) faixa = feriado ? "fechado" : "semVenda";
       else faixa = "pendente";
@@ -161,7 +174,7 @@ function CalendarioVendas({ report }: { report: Vendas }) {
   const mes = meses.includes(selecionado) ? selecionado : meses[0];
   const pos = meses.indexOf(mes);
   const linhas = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (linhas.current) linhas.current.scrollTop = 0; }, [mes, report]);
+  useEffect(() => { if (linhas.current) linhas.current.scrollTop = 0; }, [mes, report.inicio, report.fim]);
   if (!mes) return null;
   const primeiro = new Date(mes + "-01T00:00:00Z");
   const titulo = primeiro.toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" });
@@ -378,36 +391,88 @@ export function Metricas() {
   const [busy, setBusy] = useState(true);
   const [erro, setErro] = useState("");
   const [filtroErro, setFiltroErro] = useState("");
+  const [aviso, setAviso] = useState("");
   useEffect(() => {
-    const controller = new AbortController();
-    let active = true;
-    const timer = setTimeout(() => controller.abort(), 58000);
+    let encerrado = false;
+    let atual: Vendas | undefined;
+    let chamada: AbortController | undefined;
+    let proxima: number | undefined;
+    let imprimir = false;
+    let bloqueado = false;
+
+    async function atualizar() {
+      if (encerrado || chamada || bloqueado || imprimir || document.hidden) return;
+      window.clearTimeout(proxima);
+      const controller = new AbortController();
+      chamada = controller;
+      const limite = window.setTimeout(() => controller.abort(), 58000);
+      try {
+        const resposta = await fetch("/api/central/v1/metricas/vendas?" + new URLSearchParams(consulta), {
+          credentials: "same-origin", cache: "no-store", redirect: "manual", signal: controller.signal,
+        });
+        if (resposta.status === 401 || resposta.status === 403 || resposta.type === "opaqueredirect" ||
+            (resposta.ok && !resposta.headers.get("content-type")?.includes("application/json"))) {
+          bloqueado = true;
+          throw new Error(resposta.status === 403 ? "Sua conta ainda não tem acesso a Vendas FARMA." :
+            "Não foi possível confirmar sua sessão. Entre novamente.");
+        }
+        if (!resposta.ok) throw new Error("Não foi possível consultar a fonte de vendas. Tente novamente.");
+        const novo = lerVendas(await resposta.json(), consulta);
+        if (encerrado || imprimir) return;
+        if (atual && (novo.versao < atual.versao ||
+            (novo.versao === atual.versao && novo.revisao !== atual.revisao))) {
+          throw new Error("Revisão divergente. Aplique o período novamente.");
+        }
+        // Analytics pode encerrar uma janela sem alterar a revisão das vendas.
+        atual = novo;
+        setVendas(novo);
+        setErro("");
+        setAviso("");
+      } catch (erro) {
+        if (encerrado) return;
+        if (atual && !bloqueado) {
+          setAviso("Atualização indisponível. Exibindo a última consulta válida. As pendências podem ter mudado.");
+        } else {
+          setAviso("");
+          setVendas(undefined);
+          setErro(controller.signal.aborted ? "A fonte de vendas excedeu o prazo." :
+            erro instanceof Error && !(erro instanceof TypeError) ? erro.message : "Não foi possível acessar a fonte de vendas.");
+        }
+      } finally {
+        window.clearTimeout(limite);
+        chamada = undefined;
+        if (!encerrado) {
+          setBusy(false);
+          if (!bloqueado && !document.hidden && !imprimir) proxima = window.setTimeout(atualizar, 300000);
+        }
+      }
+    }
+    const retomar = () => {
+      window.clearTimeout(proxima);
+      if (!document.hidden) void atualizar();
+    };
+    const antes = () => { imprimir = true; window.clearTimeout(proxima); };
+    const depois = () => { imprimir = false; retomar(); };
     setBusy(true);
     setErro("");
+    setAviso("");
     setVendas(undefined);
-    fetch("/api/central/v1/metricas/vendas?" + new URLSearchParams(consulta), {
-      credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
-    }).then(async (response) => {
-      if (response.status === 403) throw new Error("Sua conta ainda não tem acesso a Vendas FARMA.");
-      if (!response.ok) throw new Error("Não foi possível consultar a fonte de vendas. Tente novamente.");
-      const report = lerVendas(await response.json(), consulta);
-      if (active) setVendas(report);
-    }).catch((reason) => {
-      if (active) setErro(controller.signal.aborted ? "A fonte de vendas excedeu o prazo." :
-        reason instanceof Error && !(reason instanceof TypeError)
-          ? reason.message : "Não foi possível acessar a fonte de vendas.");
-    }).finally(() => {
-      clearTimeout(timer);
-      if (active) setBusy(false);
-    });
+    void atualizar();
+    document.addEventListener("visibilitychange", retomar);
+    window.addEventListener("beforeprint", antes);
+    window.addEventListener("afterprint", depois);
     return () => {
-      active = false;
-      clearTimeout(timer);
-      controller.abort();
+      encerrado = true;
+      chamada?.abort();
+      window.clearTimeout(proxima);
+      document.removeEventListener("visibilitychange", retomar);
+      window.removeEventListener("beforeprint", antes);
+      window.removeEventListener("afterprint", depois);
     };
   }, [consulta]);
-
   const totals = vendas?.totais;
+  const semProva = vendas && totals?.pedidos === 0 &&
+    !conferirPeriodo(vendas.cobertura, vendas.inicio, vendas.fim)?.completo;
   const kpis = totals && [
     { title: "Faturamento", value: dinheiro(totals.faturamento_centavos), icon: Banknote, primary: true },
     { title: "Pedidos válidos", value: numeros.format(totals.pedidos), icon: ShoppingBag },
@@ -420,7 +485,7 @@ export function Metricas() {
         <div>
           <p className="metricas-kicker"><span className="metricas-print-name">NexoFlow Métricas</span><span>FARMA</span></p>
           <h1>Vendas</h1>
-          <p>Homologação · Dados reais do Data Studio</p>
+          <p>Homologação · PostgreSQL privado</p>
         </div>
         <div className="metricas-export">
           <button className="metricas-secondary" disabled={!vendas || busy} onClick={() => window.print()}>
@@ -450,6 +515,7 @@ export function Metricas() {
         <button className="refresh" disabled={busy}>Aplicar período</button>
       </form>
       {filtroErro && <p role="alert">{filtroErro}</p>}
+      {aviso && <p role="status">{aviso}</p>}
       {busy && <p className="waiting" role="status">Consultando a publicação de vendas…</p>}
       {erro && <div className="error-panel" role="alert"><div><h2>Vendas indisponíveis</h2><p>{erro}</p></div></div>}
       {vendas && totals && kpis && (
@@ -458,6 +524,8 @@ export function Metricas() {
             <span>{dataBr(vendas.inicio)} a {dataBr(vendas.fim)} · Belém</span>
             <span title={vendas.revisao}>Revisão publicada v{vendas.versao}</span>
           </div>
+          <Cobertura report={vendas} />
+          {semProva ? <p className="metricas-empty" role="status">Sem cobertura suficiente para confirmar o total de vendas.</p> : <>
           <section className="metricas-kpis" aria-label="Indicadores de vendas">
             {kpis.map(({ title, value, icon: Icon, primary }) => (
               <article key={title} className={primary ? "metrica-card metrica-primary" : "metrica-card"}>
@@ -523,7 +591,8 @@ export function Metricas() {
               </div>
             </section>
           )}
-          <p className="metricas-foot">Fonte PostgreSQL do Data Studio · FARMA · Revisão {vendas.revisao}</p>
+          </>}
+          <p className="metricas-foot">Fonte PostgreSQL da VPS · FarmaLíder · v{vendas.versao}</p>
         </>
       )}
     </div>

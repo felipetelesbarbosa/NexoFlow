@@ -276,3 +276,27 @@
   .nf-titulo-impresso { display: inline; }
   .nf-titulo-detalhe { display: none; }
 }
+
+.nf-conciliacao {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: clamp(12px, 2vw, 20px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.nf-conciliacao p { margin: 0; }
+.metricas .nf-conciliacao details > summary { display: list-item; white-space: normal; width: 100%; min-width: 0; overflow-wrap: anywhere; color: var(--heading); cursor: pointer; font-weight: 600; padding-block: 6px; }
+.nf-conciliacao details p { color: var(--muted); margin-top: 8px; }
+@media print {
+  .nf-conciliacao { padding: 5pt 7pt; margin: 5pt 0; gap: 3pt; break-inside: avoid; }
+  .nf-conciliacao details { display: none; }
+  .nf-conciliacao:not(:has(> p)) { display:none; }
+}
+@media print {
+  .metricas-graphs { display: inline-grid; width: 100%; vertical-align: top; }
+}

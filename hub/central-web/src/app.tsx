@@ -164,6 +164,13 @@ function App() {
     setErro("");
     setDetail(null);
     setBusy(true);
+    if (page === "execucoes") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("ambiente", ambiente);
+      if (segmento) url.searchParams.set("segmento", segmento === "PET" ? "pets" : "farma");
+      else url.searchParams.delete("segmento");
+      window.history.replaceState(window.history.state, "", url);
+    }
     setRequest({ id, segmento, ambiente });
   }
   const [dias, setDias] = useState(7);
@@ -221,6 +228,17 @@ function App() {
         setMetricsAccess(metrics === true);
         if (canUseHub && enabled.includes("producao")) {
           setDisponiveis(["homologacao", "producao"]);
+        }
+        if (canUseHub && pageFromHash() === "execucoes") {
+          const params = new URLSearchParams(window.location.search);
+          const destino = params.get("ambiente");
+          const slug = params.get("segmento")?.toLowerCase();
+          const segmento = slug === "pets" || slug === "pet" ? "PET" : slug === "farma" ? "FARMA" : undefined;
+          if (destino === "producao" && !enabled.includes(destino)) {
+            setSessionStatus("error");
+            return;
+          }
+          setRequest({ id: 0, ambiente: destino === "producao" ? destino : "homologacao", segmento });
         }
         setSessionStatus("ready");
       }
@@ -536,7 +554,7 @@ function App() {
               </label>
               <button
                 className="refresh"
-                onClick={() => reload(erro ? undefined : request.segmento)}
+                onClick={() => reload(erro && page !== "execucoes" ? undefined : request.segmento)}
                 disabled={busy}
               >
                 <RefreshCw size={16} className={busy ? "spin" : ""} />
@@ -961,6 +979,10 @@ function TaskDetail({ value, close }: { value: Tarefa; close: () => void }) {
         <dt>Atualizada em · Belém</dt>
         <dd>{horaLocal(value.atualizado_em)}</dd>
       </dl>
+      {value.estado === "parcial" && <p role="note">
+        O recibo registra ressalvas nesta execução. Uma execução posterior com sucesso, por si só,
+        não confirma a resolução desses itens. Confira os motivos antes de considerar a pendência ativa.
+      </p>}
       {value.motivos && value.motivos.length > 0 && (
         <section aria-label="Motivos de atenção">
           <h3>Motivos de atenção</h3>

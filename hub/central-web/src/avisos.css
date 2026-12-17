@@ -1,0 +1,6 @@
+.delivery-cobertura .nf-recibos {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:16px 24px;margin:16px 0 20px;padding:16px 0;border-block:1px solid var(--line);text-align:left;line-height:1.45}
+.delivery-cobertura .nf-recibos div {min-width:0;display:block}
+.delivery-cobertura .nf-recibos dt {font-size:.85rem;color:var(--soft);margin:0}
+.delivery-cobertura .nf-recibos dd {font-weight:600;margin:4px 0 0;color:var(--heading);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.delivery-cobertura p[role=status] {overflow-wrap:anywhere;line-height:1.5}
+@media print {.delivery-cobertura .nf-recibos{grid-template-columns:repeat(3,minmax(0,1fr));gap:6pt;break-inside:avoid}}
