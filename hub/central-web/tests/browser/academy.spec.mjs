@@ -138,3 +138,44 @@ test("Ajuda preserva a tela e não aparece na impressão",async({page})=>{
   expect(await values()).toEqual(before);
   await expect(page).toHaveURL(/ambiente=homologacao#metricas$/);
 });
+
+for(const theme of ["claro","grafite"]){
+  for(const width of [320,1366]){
+    test(`Capa estável e tempos da transcrição alinhados · ${theme} · ${width}`, async({page})=>{
+      await page.setViewportSize({width,height:920});
+      await page.addInitScript(t=>localStorage.setItem("nexoflow.central.tema",t),theme);
+      const verify=async root=>{
+        await root.locator(".ac-list>button").nth(2).click();
+        const cover=root.locator(".ac-cover");
+        await page.mouse.move(1,1);
+        const colors=()=>cover.evaluate(el=>[getComputedStyle(el).background,getComputedStyle(el.querySelector("strong")).color]);
+        const base=await colors();
+        expect(base[0]).toContain("gradient");
+        expect(base[1]).toBe("rgb(255, 255, 255)");
+        await cover.hover();
+        expect(await colors()).toEqual(base);
+        await root.getByText("Transcrição e atalhos por trecho").click();
+        const lines=root.locator(".ac-line");
+        await expect(lines).toHaveCount(11);
+        const sizes=await lines.evaluateAll(rows=>rows.map(row=>{
+          const [time,body]=row.children;
+          return [time.getBoundingClientRect().left,body.getBoundingClientRect().left,
+            time.getBoundingClientRect().height<=parseFloat(getComputedStyle(time).lineHeight)+1,
+            row.scrollWidth<=row.clientWidth+1];
+        }));
+        for(const [x,y,oneLine,fits] of sizes){
+          expect([x,y]).toEqual(sizes[0].slice(0,2));
+          expect(oneLine&&fits).toBeTruthy();
+        }
+      };
+      await page.goto("/?academy=1#documentacao");
+      await verify(page.locator(".academy"));
+      await page.route("**/api/central/v1/sessao",r=>r.fulfill({json:{ambientes:["homologacao"],hub_disponivel:false,metricas_farma:true}}));
+      await page.goto("/#metricas");
+      await page.reload();
+      await page.getByRole("button",{name:"Ajuda do Métricas"}).click();
+      await page.getByRole("button",{name:/^Academy/}).click();
+      await verify(page.locator("dialog .academy"));
+    });
+  }
+}

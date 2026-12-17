@@ -21,3 +21,9 @@ Em Ajuda, abra o Manual da página atual, a aula correspondente ou Problemas com
 A edição curta substitui as 11 locuções e ajusta os cortes à fala. Em 16 de dezembro, Felipe autorizou retirar o mínimo de dois minutos para evitar repetições e esperas artificiais. O player apresenta uma capa responsiva em HTML. O histórico do Git preserva os originais. As 255 legendas e os atalhos da transcrição acompanham esta edição. A primeira revisão editorial das legendas da voz anterior havia passado de 363 para 408 trechos. Os testes verificam duração mínima de um segundo, até duas linhas de 40 caracteres, até 20 caracteres por segundo e ausência de sobreposição. Para testar saltos e retomada, o servidor de testes aceita intervalos de bytes em MP4.
 
 Execute npm run build, npm test e npm run test:browser. O ensaio de 683 × 340 simula a área útil reduzida por ampliação. Não substitui o teste de zoom nativo ou aparelho físico. A validação da Web completa exige preservar os componentes instalados e testar separadamente as permissões reais. Nenhum build parcial deve substituir a página principal.
+
+## Legibilidade e ritmo
+
+A capa mantém o título branco e o fundo azul ao passar o mouse. O botão de reprodução recebe um contorno. Os horários da transcrição ocupam uma coluna própria, com dígitos alinhados e sem quebra. A linha inteira continua sendo um atalho.
+
+Os vídeos de 1920 × 1080 a 25 quadros por segundo preservam o tamanho original da gravação de 1280 × 720, com um leve ajuste de nitidez. Os textos e números de apoio são desenhados separadamente em resolução de saída. Os detalhes perdidos nas ampliações da gravação original continuam limitados pela fonte. O painel de apoio acompanha cada trecho com cartões, comparações, contas, destaques e indicação de progresso. A locução de Dora tem pausas adicionais, e os tempos de início no catálogo e nas legendas foram deslocados juntos.

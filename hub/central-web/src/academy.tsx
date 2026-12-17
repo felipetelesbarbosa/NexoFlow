@@ -120,7 +120,7 @@ export function Academy({manual,initial=0,session}:{
      {index<lessons.length-1&&<button type="button" className="ac-next" onClick={()=>{search("");open(index+1)}}>Próxima<ArrowRight size={16}/></button>}
     </div>
     <details key={lesson.id}><summary>Transcrição e atalhos por trecho</summary>
-     {lesson.segments.map(s=><button type="button" className="ac-line" key={s.at} onClick={()=>open(index,s.at)}><b>{stamp(s.at)}</b>{s.text}</button>)}
+     {lesson.segments.map(s=><button type="button" className="ac-line" key={s.at} onClick={()=>open(index,s.at)}><b>{stamp(s.at)}</b><span>{s.text}</span></button>)}
     </details>
     <details key={"guide"+lesson.id}><summary>Guia rápido · {lesson.title}</summary>
      <p>{sections[index][1]}</p><strong>O que conferir</strong><p>{sections[index][2]}</p>
