@@ -668,7 +668,7 @@ test("Vendas FARMA abre em outra aba, mostra os indicadores e imprime no celular
       inicio, fim, segmento: "FARMA", fonte: "data_studio_producao",
       revisao: "f3f4cbfd-eb3d-4c37-973c-b17190c3fe27", versao: 61,
       totais: totals, dias: empty ? [] : [{ data: inicio, ...totals }],
-      ...(empty ? { cobertura: { dias: [inicio, fim].map(data => ({ data, situacao: "completo", quantidade_desconhecida: false, pedidos_pendentes: 0, vinculos_pendentes: 0 })) } } : {}),
+      ...(empty ? { cobertura: { recibos_indisponiveis: false, janelas: [], dias: [inicio, fim].map(data => ({ data, situacao: "completo", quantidade_desconhecida: false, pedidos_pendentes: 0, vinculos_pendentes: 0 })) } } : {}),
     } });
   });
   await central.goto("/#geral");
@@ -829,4 +829,48 @@ test("Vendas separa vínculos, valores e falta de cobertura na tela e na impress
   await page.reload();
   await expect(page.getByText(/Sem cobertura suficiente/)).toBeVisible();
   await expect(page.locator(".metricas-kpis")).toHaveCount(0);
+});
+
+test("Reconsulta a cobertura na mesma revisão, preserva a venda e respeita a revogação", async ({page}) => {
+  await page.clock.install({ time: new Date("2026-12-14T14:00:00-03:00") });
+  await page.route("**/api/central/v1/sessao", route => route.fulfill({ json: { ambientes: ["homologacao"], metricas_farma: true } }));
+  let tentativas = 0;
+  const consultas = [];
+  await page.route("**/api/central/v1/metricas/vendas?*", route => {
+    consultas.push(route.request().url());
+    tentativas++;
+    if (tentativas === 3) return route.fulfill({status: 503});
+    if (tentativas >= 4) return route.fulfill({status: 403});
+    const params = new URL(route.request().url()).searchParams;
+    const inicio = params.get("inicio"), fim = params.get("fim");
+    const totais = { pedidos: 2, produtos_centavos: 10200, frete_centavos: 250, faturamento_centavos: 10450 };
+    const dias = Array.from({length: 14}, (_, i) => ({data: "2026-12-" + String(i+1).padStart(2,"0"),
+      situacao: i === 0 ? "parcial" : "completo", pedidos_pendentes: 0,
+      vinculos_pendentes: i === 0 ? 1 : 0, quantidade_desconhecida: false}));
+    const janelas = tentativas === 1 ? [{ inicio, fim: "2026-12-02", fonte: "Analytics" }] : [];
+    return route.fulfill({ json: { inicio, fim, segmento: "FARMA", fonte: "data_studio_producao",
+      revisao: "f3f4cbfd-eb3d-4c37-973c-b17190c3fe27", versao: 61, totais, dias: [{ data: inicio, ...totais }],
+      cobertura: { dias, janelas, parcial: true, recibos_indisponiveis: false }
+    } });
+  });
+  await page.goto("/#metricas");
+  const bloco = page.locator(".nf-conciliacao");
+  await expect(bloco).toContainText("01/12/2026, 02/12/2026");
+  await expect(bloco).not.toContainText("14/12");
+  await expect(bloco).toContainText("Analytics");
+  await page.getByLabel("Início",{exact:true}).fill("2026-12-05");
+  await page.clock.fastForward(301000);
+  await expect(bloco).not.toContainText("Cobertura incompleta");
+  await expect(bloco).toContainText("Já no faturamento · 1");
+  await expect(bloco).not.toContainText("Fora do faturamento");
+  await expect(page.getByLabel("Início",{exact:true})).toHaveValue("2026-12-05");
+  expect(consultas[1]).toBe(consultas[0]);
+  await page.clock.fastForward(301000);
+  await expect(page.getByText(/Atualização indisponível/)).toBeVisible();
+  await expect(page.locator(".metricas-kpis")).toContainText("104,50");
+  await page.clock.fastForward(301000);
+  await expect(page.getByRole("alert")).toContainText("acesso");
+  await expect(page.locator(".metricas-kpis")).toHaveCount(0);
+  await page.clock.fastForward(301000);
+  expect(tentativas).toBe(4);
 });
