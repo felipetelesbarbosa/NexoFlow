@@ -1,7 +1,14 @@
 """NexoFlow Academy. Render the simulated Métricas teaching interface in native pixels."""
 
-import skia as sk, numpy as np, subprocess as sp, json, sys, math, functools
+import functools
+import json
+import math
+import subprocess as sp
+import sys
 from pathlib import Path
+
+import numpy as np
+import skia as sk
 
 W, H = 1920, 1080
 F = 25
@@ -18,9 +25,15 @@ bg = "f2f6fc"
 
 
 def inter(style):
-    file = sp.check_output(["fc-match", "-f", "%{file}", "Inter:style=" + style], text=True)
+    file = sp.check_output(
+        ["fc-match", "-f", "%{file}", "Inter:style=" + style], text=True
+    )
     face = sk.Typeface.MakeFromFile(file)
-    if face is None or face.getFamilyName() != "Inter" or face.isBold() != (style == "Bold"):
+    if (
+        face is None
+        or face.getFamilyName() != "Inter"
+        or face.isBold() != (style == "Bold")
+    ):
         raise ValueError("Instale as fontes estáticas Inter Regular e Bold.")
     return face
 
@@ -106,7 +119,7 @@ def mix(a, b, t):
 
 
 def pt(a, b, t):
-    return tuple(mix(x, y, t) for x, y in zip(a, b))
+    return tuple(mix(x, y, t) for x, y in zip(a, b, strict=True))
 
 
 def bubble(x, y, label, active=False, w=210):
@@ -155,7 +168,16 @@ def ring(x, y, r, percent, t):
             False,
             paint(blue, 32),
         )
-    text(x, y, f"{round(percent*100,1):g}%".replace(".", ","), 49, ink, 1, r * 1.6, 0.5)
+    text(
+        x,
+        y,
+        f"{round(percent * 100, 1):g}%".replace(".", ","),
+        49,
+        ink,
+        1,
+        r * 1.6,
+        0.5,
+    )
 
 
 def focus(x, y, w, h, q):
@@ -168,7 +190,7 @@ def currency(v):
     return "R$ " + f"{v:,}".replace(",", ".")
 
 
-def intro(i, l, t):
+def intro(i, lesson, t):
     box(0, 0, 1920, 1080, 0, navy)
     q = ease(t / 1.05)
     for k in range(4):
@@ -185,12 +207,12 @@ def intro(i, l, t):
             circle(45, 190 + dist, 112, col)
         c.restore()
     circle(1520, 504, 130, navy)
-    text(1520, 504, l["id"], 112, white, 1, 225, 0.5)
+    text(1520, 504, lesson["id"], 112, white, 1, 225, 0.5)
     text(120, 219, "NexoFlow", 51, white, 1)
     text(390, 219, "Academy", 51, mint)
-    text(120, 444 + 55 * (1 - q), l["title"], 102, white, 1, 1000)
+    text(120, 444 + 55 * (1 - q), lesson["title"], 102, white, 1, 1000)
     box(120, 555, 920 * q, 5, 2, blue)
-    text(120, 642, l["question"], 50, "d3e5ff", 0, 1030)
+    text(120, 642, lesson["question"], 50, "d3e5ff", 0, 1030)
     text(
         120,
         875,
@@ -201,7 +223,7 @@ def intro(i, l, t):
     )
 
 
-def header(l, j, n, at, t):
+def header(lesson, j, n, at, t):
     c.clear(color(bg))
     box(0, 0, W, 98, 0, navy)
     text(70, 48, "NexoFlow", 39, white, 1)
@@ -210,24 +232,24 @@ def header(l, j, n, at, t):
     text(1255, 49, "DADOS SIMULADOS", 23, mint, 1)
     box(1545, 18, 152, 61, 13, "18385f")
     text(1620, 48, "?   Ajuda", 26, white, 1, 140, 0.5)
-    text(1828, 48, l["id"] + " / 11", 27, white, 1, 135, 0.5)
+    text(1828, 48, lesson["id"] + " / 11", 27, white, 1, 135, 0.5)
     box(0, 98, W, 87, 0, white)
     text(76, 143, "Operação", 27, muted, 0)
     text(251, 144, "›", 36, muted)
-    text(295, 143, l["title"], 33, blue, 1)
+    text(295, 143, lesson["title"], 33, blue, 1)
     text(1272, 143, "Segmento", 26, muted)
     text(1490, 143, "FarmaLíder", 29, ink, 1)
     text(1740, 143, "01 a 07/06", 25, muted)
     stroke(0, 184, W, 184, line, 2)
     box(0, 973, W, 107, 0, navy)
     text(78, 1024, "ACADEMY", 24, mint, 1)
-    text(272, 1024, l["title"], 28, white, 1, 570)
+    text(272, 1024, lesson["title"], 28, white, 1, 570)
     for a in range(n):
         x = 1010 + 65 * a
         box(x, 1020, 54, 8, 4, "325174")
         if a <= j:
             box(x, 1020, 54 * (1 if a < j else at), 8, 4, mint)
-    text(1844, 1024, f"{j+1:02} / {n}", 25, white, 1, 120, 1)
+    text(1844, 1024, f"{j + 1:02} / {n}", 25, white, 1, 120, 1)
 
 
 def frame(title, tag=""):
@@ -262,7 +284,13 @@ def cards(title, items, t, active=0, delay=2.4):
 def calc(title, a, op, b, answer, explain, t, span):
     frame(title, "EXEMPLO")
     for k, (s, x, w) in enumerate(
-        [(a, 128, 402), (op, 543, 91), (b, 647, 399), ("=", 1056, 91), (answer, 1156, 623)]
+        [
+            (a, 128, 402),
+            (op, 543, 91),
+            (b, 647, 399),
+            ("=", 1056, 91),
+            (answer, 1156, 623),
+        ]
     ):
         q = ease((t - [0.1, 1.15, 1.5, span * 0.43, span * 0.49][k]) / 0.62)
         if q <= 0:
@@ -273,7 +301,16 @@ def calc(title, a, op, b, answer, explain, t, span):
         if k == 4:
             c.save()
             c.clipRect(sk.Rect.MakeXYWH(x, y, w * q, 190))
-        text(x + w / 2, y + 94, s, 71 if k == 4 else 60, mint if k == 4 else ink, 1, w - 35, 0.5)
+        text(
+            x + w / 2,
+            y + 94,
+            s,
+            71 if k == 4 else 60,
+            mint if k == 4 else ink,
+            1,
+            w - 35,
+            0.5,
+        )
         if k == 4:
             c.restore()
     q = e((t - span * 0.53) / 0.85)
@@ -311,7 +348,7 @@ def linechart(t, switch=False):
         for k, v in enumerate(values)
     ]
     for k, (x, y) in enumerate(pts):
-        text(x, 805, f"0{k+1}/06", 28, muted, 0, 155, 0.5)
+        text(x, 805, f"0{k + 1}/06", 28, muted, 0, 155, 0.5)
         if k:
             a, b = pts[k - 1]
             z = e((t - 0.136 * k) / 0.41) if not switch else 1
@@ -323,7 +360,16 @@ def linechart(t, switch=False):
             circle(x, y, 5, white)
             if k == (5 if q > 0.5 else 4):
                 box(x - 121, y - 85, 242, 60, 15, navy)
-                text(x, y - 55, "20 pedidos" if q > 0.5 else "R$ 1.790", 30, mint, 1, 214, 0.5)
+                text(
+                    x,
+                    y - 55,
+                    "20 pedidos" if q > 0.5 else "R$ 1.790",
+                    30,
+                    mint,
+                    1,
+                    214,
+                    0.5,
+                )
     return [(1.2, (1670, 312)), (3.2, (1480, 499))] if switch else [(2.2, (1236, 492))]
 
 
@@ -359,11 +405,20 @@ def table(title, cols, rows, t, idx=0, sel=0, sort=None, tag=""):
             )
         stroke(126, y + step - 2, 1791, y + step - 2, line, 1)
     return (
-        [(1.18, (x0 + w * sel + 115, 416)), (5.3, (x0 + w * (2 if sel == 1 else 1) + 92, 415))]
+        [
+            (1.18, (x0 + w * sel + 115, 416)),
+            (5.3, (x0 + w * (2 if sel == 1 else 1) + 92, 415)),
+        ]
         if sort and len(sort) > 1
         else [
             (1.18, (x0 + w * sel + 86, 416)),
-            (2.35, (x0 + w * sel + 112, 490 + (idx if isinstance(idx, int) else idx[0]) * step)),
+            (
+                2.35,
+                (
+                    x0 + w * sel + 112,
+                    490 + (idx if isinstance(idx, int) else idx[0]) * step,
+                ),
+            ),
         ]
     )
 
@@ -379,7 +434,13 @@ def form(title, t, fields, action, typing=-1, delay=2.3, info="", opts=None):
         v = val if k != typing else val[: int(len(val) * ramp((t - 0.8) / 1.35))]
         text(x + 28, 522, v, 35, ink, 0, w - 96)
         if k == typing and 0.4 < t < 2.4:
-            stroke(x + 31 + font(35, 0).measureText(v), 500, x + 31 + font(35, 0).measureText(v), 543, blue)
+            stroke(
+                x + 31 + font(35, 0).measureText(v),
+                500,
+                x + 31 + font(35, 0).measureText(v),
+                543,
+                blue,
+            )
     bubble(1414, 490, action, t < delay or t > delay + 0.16, 344)
     if opts:
         box(135, 578, 520, 266, 15, "f8fbff")
@@ -394,7 +455,8 @@ def form(title, t, fields, action, typing=-1, delay=2.3, info="", opts=None):
             if t > delay + 0.34:
                 text(172, 710, info, 33, teal, 1, 1490)
     return (
-        [(k * 0.9 + 0.55, (188 + w * k, 537)) for k in range(len(fields))] + [(delay, (1590, 535))]
+        [(k * 0.9 + 0.55, (188 + w * k, 537)) for k in range(len(fields))]
+        + [(delay, (1590, 535))]
         if not opts
         else [(1, (312, 527)), (3.4, (410, 797))]
     )
@@ -411,8 +473,8 @@ def percent(title, val, items, t):
     return [(2.6, (608, 708))]
 
 
-def helpdrawer(l, t):
-    frame(l["title"])
+def helpdrawer(lesson, t):
+    frame(lesson["title"])
     box(132, 404, 850, 245, 22, bg)
     text(174, 469, "Dúvidas sobre o relatório?", 39, ink, 1)
     text(174, 551, "Abra a Ajuda para consultar o Manual.", 33, muted)
@@ -421,7 +483,7 @@ def helpdrawer(l, t):
     box(x, 185, 850, 782, 0, white)
     stroke(x, 185, x, 965, line)
     text(x + 59, 258, "Ajuda do Métricas", 38, ink, 1)
-    text(x + 59, 350, "Você está em " + l["title"] + ".", 29, muted, 0, 732)
+    text(x + 59, 350, "Você está em " + lesson["title"] + ".", 29, muted, 0, 732)
     for k, s in enumerate(["Manual do NexoFlow", "Academy", "Problemas comuns"]):
         y = 426 + k * 139
         box(x + 52, y, 740, 108, 20, pale if not k else bg)
@@ -429,17 +491,23 @@ def helpdrawer(l, t):
         text(x + 725, y + 54, "›", 40, blue)
     if t > 2.28:
         box(x + 52, 561, 740, 330, 15, white)
-        text(x + 82, 618, l["title"], 37, ink, 1, 683)
+        text(x + 82, 618, lesson["title"], 37, ink, 1, 683)
         import textwrap
 
-        for a, s in enumerate(textwrap.wrap(l["goal"], 37)):
+        for a, s in enumerate(textwrap.wrap(lesson["goal"], 37)):
             text(x + 82, 693 + a * 54, s, 31, muted, 0, 659)
     return [(0.74, (1622, 54)), (2.25, (1465, 490))]
 
 
 sales = [
-    [f"0{k+1}/06", str(q), currency(a - q * 5), currency(q * 5), currency(a)]
-    for k, (q, a) in enumerate(zip([10, 14, 12, 18, 16, 20, 10], [950, 1390, 1340, 1600, 1790, 1580, 850]))
+    [f"0{k + 1}/06", str(q), currency(a - q * 5), currency(q * 5), currency(a)]
+    for k, (q, a) in enumerate(
+        zip(
+            [10, 14, 12, 18, 16, 20, 10],
+            [950, 1390, 1340, 1600, 1790, 1580, 850],
+            strict=True,
+        )
+    )
 ]
 product = [
     ["Sabonete líquido", "001", "60", "R$ 600"],
@@ -450,7 +518,7 @@ product = [
 ]
 
 
-def demo(i, j, t, d, l):
+def demo(i, j, t, d, lesson):
     def cs(title, *items, active=0):
         return cards(title, items, t, active)
 
@@ -465,12 +533,17 @@ def demo(i, j, t, d, l):
 
     def week():
         return fm(
-            l["title"],
-            [("Período", "Esta semana"), ("Início", "01/06/2026"), ("Fim", "07/06/2026")],
+            lesson["title"],
+            [
+                ("Período", "Esta semana"),
+                ("Início", "01/06/2026"),
+                ("Fim", "07/06/2026"),
+            ],
             "Aplicar período",
             -1,
             3.05,
-            "01/06 a 07/06    •    " + ("Fuso da conta de anúncios" if i in [7, 8] else "FarmaLíder"),
+            "01/06 a 07/06    •    "
+            + ("Fuso da conta de anúncios" if i in [7, 8] else "FarmaLíder"),
         )
 
     def salesby(index=4, col=4, order=False):
@@ -483,13 +556,17 @@ def demo(i, j, t, d, l):
             [[4, 3, 5, 1, 2, 0, 6], [5, 3, 4, 1, 2, 0, 6]] if order else None,
         )
 
-    if j == len(l["segments"]) - 1:
-        return helpdrawer(l, t)
+    if j == len(lesson["segments"]) - 1:
+        return helpdrawer(lesson, t)
     if (i == 1 and j == 2) or (i not in (1, 11) and j == 1):
         return week()
     if i in (1, 2):
         if i == 1 and j == 1:
-            return cs("Confira a operação", ("Segmento", "FarmaLíder"), ("Ambiente", "Homologação"))
+            return cs(
+                "Confira a operação",
+                ("Segmento", "FarmaLíder"),
+                ("Ambiente", "Homologação"),
+            )
         if (i, j) in [(1, 3), (2, 2)]:
             return cs(
                 "Resultados da semana",
@@ -516,7 +593,12 @@ def demo(i, j, t, d, l):
             return linechart(t, j == 9)
         if i == 2 and j == 3:
             return ca(
-                "Composição do faturamento", "R$ 9.000", "+", "R$ 500", "R$ 9.500", "Produtos + frete"
+                "Composição do faturamento",
+                "R$ 9.000",
+                "+",
+                "R$ 500",
+                "R$ 9.500",
+                "Produtos + frete",
             )
         return salesby([4, 5] if j == 9 else 4, 2 if j == 5 else 4, j == 9)
     if i == 3:
@@ -547,7 +629,9 @@ def demo(i, j, t, d, l):
             )
         if j == 5:
             return cs(
-                "Duas formas de calcular a média", ("Por pedido", "R$ 95,00"), ("Por cliente", "R$ 118,75")
+                "Duas formas de calcular a média",
+                ("Por pedido", "R$ 95,00"),
+                ("Por cliente", "R$ 118,75"),
             )
         if j == 6:
             return percent(
@@ -584,7 +668,9 @@ def demo(i, j, t, d, l):
                 "Pesquisar" if j == 3 else "Limpar pesquisa",
                 0 if j == 3 else -1,
                 2.5,
-                "2 pedidos encontrados" if j == 3 else "Página 1     •     Próxima página",
+                "2 pedidos encontrados"
+                if j == 3
+                else "Página 1     •     Próxima página",
             )
         if j == 9:
             return ca(
@@ -616,7 +702,9 @@ def demo(i, j, t, d, l):
             )
         if j in (0, 3):
             return chart(
-                "5 mais vendidos por unidades", [(row[0], int(row[2]), row[2]) for row in product], t
+                "5 mais vendidos por unidades",
+                [(row[0], int(row[2]), row[2]) for row in product],
+                t,
             )
         if j == 7:
             return fm(
@@ -662,7 +750,11 @@ def demo(i, j, t, d, l):
         if j in (7, 8):
             if j == 7 and t < 2.6:
                 return fm(
-                    "Produtos comprados juntos", [("Período", "01 a 07/06")], "Consultar pares", -1, 2.1
+                    "Produtos comprados juntos",
+                    [("Período", "01 a 07/06")],
+                    "Consultar pares",
+                    -1,
+                    2.1,
                 )
             return tb(
                 "Produtos comprados juntos",
@@ -685,7 +777,10 @@ def demo(i, j, t, d, l):
             return percent(
                 "Participação da classe A",
                 0.8,
-                [("Receita da classe A", "R$ 7.200"), ("Receita dos produtos", "R$ 9.000")],
+                [
+                    ("Receita da classe A", "R$ 7.200"),
+                    ("Receita dos produtos", "R$ 9.000"),
+                ],
                 t,
             )
         return tb(
@@ -701,9 +796,15 @@ def demo(i, j, t, d, l):
         )
     if i == 7:
         if j in (0, 2):
-            return cs("Anúncios", ("Investimento", "R$ 200"), ("Receita atribuída", "R$ 600"))
+            return cs(
+                "Anúncios", ("Investimento", "R$ 200"), ("Receita atribuída", "R$ 600")
+            )
         if j == 3:
-            return cs("Conversas e pedidos", ("Conversas iniciadas", "40"), ("Pedidos atribuídos", "4"))
+            return cs(
+                "Conversas e pedidos",
+                ("Conversas iniciadas", "40"),
+                ("Pedidos atribuídos", "4"),
+            )
         if j == 4:
             return ca(
                 "Custo por pedido",
@@ -778,7 +879,12 @@ def demo(i, j, t, d, l):
             "Anúncio|Conversa|Compra|Valor",
             [
                 ["789", a, b, "R$ 150"]
-                for a, b in [("01/06", "02/06"), ("02/06", "04/06"), ("03/06", "04/06"), ("04/06", "05/06")]
+                for a, b in [
+                    ("01/06", "02/06"),
+                    ("02/06", "04/06"),
+                    ("03/06", "04/06"),
+                    ("04/06", "05/06"),
+                ]
             ],
             0,
             2 if j == 5 else 3,
@@ -788,12 +894,20 @@ def demo(i, j, t, d, l):
         if j in (0, 2, 3, 4):
             return chart(
                 "Desfecho das conversas",
-                [("Assistente virtual", 90, "90"), ("Equipe", 60, "60"), ("Sem desfecho", 10, "10")],
+                [
+                    ("Assistente virtual", 90, "90"),
+                    ("Equipe", 60, "60"),
+                    ("Sem desfecho", 10, "10"),
+                ],
                 t,
                 2 if j == 3 else 0,
             )
         if j == 5:
-            return cs("Atendimentos humanos", ("Encerrados", "60"), ("Primeira resposta", "1 min 15 s"))
+            return cs(
+                "Atendimentos humanos",
+                ("Encerrados", "60"),
+                ("Primeira resposta", "1 min 15 s"),
+            )
         if j == 6:
             return cs(
                 "Tempos de resposta",
@@ -801,7 +915,11 @@ def demo(i, j, t, d, l):
                 ("Tempo médio de resposta", "45 s"),
             )
         if j == 7:
-            return cs("Tempo médio", ("Espera na fila", "2 min"), ("Duração do atendimento", "12 min"))
+            return cs(
+                "Tempo médio",
+                ("Espera na fila", "2 min"),
+                ("Duração do atendimento", "12 min"),
+            )
         return cs(
             "Quando falta informação",
             ("Tempo indisponível", "Sem registro"),
@@ -820,7 +938,7 @@ def demo(i, j, t, d, l):
             return chart(
                 "Distribuição por estrelas",
                 [
-                    (f"{5-k} estrelas" if k != 4 else "1 estrela", v, str(v))
+                    (f"{5 - k} estrelas" if k != 4 else "1 estrela", v, str(v))
                     for k, v in enumerate([20, 6, 2, 1, 1])
                 ],
                 t,
@@ -829,11 +947,20 @@ def demo(i, j, t, d, l):
             return percent(
                 "Satisfação dos clientes",
                 26 / 30,
-                [("Notas 4 e 5", "20 + 6 = 26"), ("Total de respostas", "30 avaliações")],
+                [
+                    ("Notas 4 e 5", "20 + 6 = 26"),
+                    ("Total de respostas", "30 avaliações"),
+                ],
                 t,
             )
         if j == 6 and t < 3.8:
-            return fm("CSAT por atendente", [("Pesquisar atendente", "Azul")], "Limpar pesquisa", 0, 4)
+            return fm(
+                "CSAT por atendente",
+                [("Pesquisar atendente", "Azul")],
+                "Limpar pesquisa",
+                0,
+                4,
+            )
         if j == 8:
             return cs(
                 "Tabela vazia",
@@ -843,7 +970,8 @@ def demo(i, j, t, d, l):
         return tb(
             "CSAT por atendente",
             "Atendente|Avaliações|Positivas|Satisfação",
-            [["Equipe Azul", "20", "18", "90%"]] + ([["Equipe Verde", "10", "8", "80%"]] if j == 7 else []),
+            [["Equipe Azul", "20", "18", "90%"]]
+            + ([["Equipe Verde", "10", "8", "80%"]] if j == 7 else []),
             0,
             1,
         )
@@ -902,7 +1030,7 @@ def demo(i, j, t, d, l):
         )
 
 
-def scene(i, l, j, t, d):
+def scene(i, lesson, j, t, d):
     c.save()
     c.clipRect(sk.Rect.MakeXYWH(0, 185, 1920, 786))
     # Repaint text in device pixels for every camera move.
@@ -912,32 +1040,32 @@ def scene(i, l, j, t, d):
     c.translate(960, 559)
     c.scale(z, z)
     c.translate(-960, -559)
-    targets = demo(i, j, t, d, l)
+    targets = demo(i, j, t, d, lesson)
     if targets:
         p, age = move(targets, t)
         arrow(*p, age)
     c.restore()
 
 
-def compose(i, l, t, times):
+def compose(i, lesson, t, times):
     j = max(0, sum(t >= a for a in times) - 1)
     st = times[j]
     d = times[j + 1] - st
     age = t - st
     if t < 1.8:
-        intro(i, l, t)
+        intro(i, lesson, t)
         return
-    header(l, j, len(times) - 1, age / d, t)
+    header(lesson, j, len(times) - 1, age / d, t)
     if age > 0.69:
-        scene(i, l, j, age, d)
+        scene(i, lesson, j, age, d)
         return
     q = e(age / 0.65)
     c.save()
     if j == 0:
-        scene(i, l, j, age, d)
+        scene(i, lesson, j, age, d)
         c.save()
         c.translate(0, -1080 * ease(age / 0.75))
-        intro(i, l, 2)
+        intro(i, lesson, 2)
         box(0, 1064, 1920, 16, 0, mint)
         c.restore()
         c.restore()
@@ -946,10 +1074,10 @@ def compose(i, l, t, times):
 
     def prev():
         span = times[j] - times[j - 1]
-        scene(i, l, j - 1, span - 0.03, span)
+        scene(i, lesson, j - 1, span - 0.03, span)
 
     def new():
-        scene(i, l, j, age, d)
+        scene(i, lesson, j, age, d)
 
     style = (j * 3 + i) % 7
     if j == len(times) - 2:
@@ -1021,15 +1149,21 @@ def compose(i, l, t, times):
         c.restore()
         c.drawRect(
             sk.Rect.MakeXYWH(0, 185, 1920, 786),
-            sk.Paint(Color=sk.ColorSetARGB(int((1 - abs(2 * q - 1)) * 255), 242, 246, 252)),
+            sk.Paint(
+                Color=sk.ColorSetARGB(int((1 - abs(2 * q - 1)) * 255), 242, 246, 252)
+            ),
         )
     c.restore()
 
 
 def run(i):
     id = f"{i:02}"
-    l = catalog[i - 1]
-    if len(l["segments"]) != (11 if i <= 6 else 10) or l["id"] != id or l["segments"][0]["at"] != 1.8:
+    lesson = catalog[i - 1]
+    if (
+        len(lesson["segments"]) != (11 if i <= 6 else 10)
+        or lesson["id"] != id
+        or lesson["segments"][0]["at"] != 1.8
+    ):
         raise ValueError("Revise a sequência de cenas e os tempos da aula " + id)
     src = "public/assets/academy-v1/" + id + ".mp4"
     duration = float(
@@ -1048,14 +1182,16 @@ def run(i):
             ]
         )
     )
-    times = [s["at"] for s in l["segments"]] + [duration]
+    times = [s["at"] for s in lesson["segments"]] + [duration]
     if "check" in sys.argv:
         for j in range(len(times) - 1):
             for t in [0.2, 1.9, 4.25]:
-                compose(i, l, times[j] + t, times)
+                compose(i, lesson, times[j] + t, times)
             from PIL import Image
 
-            Image.fromarray(buf[:, :, [2, 1, 0]]).resize((400, 225)).save(f"fhd/{id}-{j}.jpg", quality=92)
+            Image.fromarray(buf[:, :, [2, 1, 0]]).resize((400, 225)).save(
+                f"fhd/{id}-{j}.jpg", quality=92
+            )
         return
     proc = sp.Popen(
         [
@@ -1100,7 +1236,7 @@ def run(i):
         stdin=sp.PIPE,
     )
     for k in range(round(duration * F)):
-        compose(i, l, k / F, times)
+        compose(i, lesson, k / F, times)
         proc.stdin.write(memoryview(buf).cast("B"))
     proc.stdin.close()
     assert proc.wait() == 0
