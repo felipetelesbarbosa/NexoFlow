@@ -10,3 +10,5 @@
 !public/**
 !tests/
 !tests/*.test.mjs
+!tools/
+!tools/academy-metricas.json
