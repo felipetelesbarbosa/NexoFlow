@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Banknote, CalendarDays, Package, Printer, ShoppingBag, Truck } from "lucide-react";
 import { dataLocal } from "./resumo";
+import { avisosDia, resumoCobertura, type CoberturaDia } from "./conciliacao";
 import "./metricas.css";
 
 type Totais = {
@@ -48,13 +49,26 @@ function lerVendas(data: Vendas, periodo: Periodo) {
   return data;
 }
 
-type CoberturaDia = {
-  data: string;
-  situacao: string;
-  pedidos_pendentes?: number;
-  vinculos_pendentes?: number;
-  quantidade_desconhecida?: boolean;
-};
+function Cobertura({ report }: { report: Vendas }) {
+  const info = resumoCobertura(report.cobertura?.dias, report.inicio, report.fim);
+  const datas = info?.lacunas.map(data => dataBr(data).slice(0,5));
+  return <section className="nf-conciliacao" aria-label="Conferência dos pedidos">
+    {info && info.vinculos > 0 && <p><strong>Já no faturamento · {numeros.format(info.vinculos)}</strong>
+      {info.vinculos === 1 ? " pedido com vínculo em conferência." : " pedidos com vínculo em conferência."}
+      {" "}Confirmar o comprador ou o atendimento depois não soma a venda de novo.</p>}
+    {info && info.financeiros > 0 && <p><strong>Fora do faturamento · {numeros.format(info.financeiros)}</strong>
+      {info.financeiros === 1 ? " pedido aguarda validação financeira." : " pedidos aguardam validação financeira."}</p>}
+    {datas && datas.length > 0 && <p><strong>Cobertura incompleta</strong> · {datas.slice(0,5).join(", ")}
+      {datas.length > 5 && " e outras datas"}. Confira a leitura da API antes de fechar o período.</p>}
+    {(!info || info.incompleto) && <p>Faltam recibos para confirmar a cobertura de todo o período.</p>}
+    <details>
+      <summary>Entenda os vínculos</summary>
+      <p>O pedido válido com valor confirmado entra no total mesmo sem tag comercial na Weni. Cancelamentos ficam fora da soma.</p>
+      <p>Comprador em conferência indica uma dúvida sobre quem comprou. Um pedido sem atendimento vinculado ainda não tem uma conversa identificada na Weni.</p>
+      <p>Um atendimento sem pedido confirmado não comprova venda. O saldo de atendimentos não deve ser somado ao de pedidos.</p>
+    </details>
+  </section>;
+}
 
 const feriadosFixos = new Set([
   "01-01", "04-21", "05-01", "08-15", "09-07", "10-12", "11-02", "11-15", "12-08", "12-25",
@@ -94,7 +108,7 @@ const estilos: Record<Faixa, { nome: string; cor: string }> = {
 
 function serie(report: Vendas, indicador: Indicador) {
   const dias = new Map(report.dias.map(dia => [dia.data, dia]));
-  const leituras = report.cobertura?.dias;
+  const leituras = resumoCobertura(report.cobertura?.dias, report.inicio, report.fim) ? report.cobertura?.dias : undefined;
   const cobertura = new Map(Array.isArray(leituras) ? leituras.map(dia => [dia.data, dia] as const) : []);
   const hoje = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Belem" }).format(new Date());
   const pontos = [];
@@ -111,15 +125,11 @@ function serie(report: Vendas, indicador: Indicador) {
     const zero = semPendencia && (leitura ? leitura.situacao === "completo" :
       dia?.pedidos === 0 && dia.faturamento_centavos === 0);
     let faixa: Faixa | undefined;
-    const pendencia = leitura?.situacao === "sem_cobertura" ? "Sem cobertura" :
-      leitura?.pedidos_pendentes ? "Validação financeira pendente" :
-      leitura?.vinculos_pendentes ? "Vínculo em conferência" :
-      leitura?.quantidade_desconhecida ? "Leitura pendente" :
-      leitura?.situacao === "parcial" ? "Conciliação parcial" : "";
+    const pendencia = avisosDia(leitura).join(" · ");
     if (!venda) {
       if (data > hoje) faixa = "futuro";
-      else if (pendencia && !domingo) faixa = "pendente";
-      else if (domingo) faixa = feriado ? "fechado" : "domingo";
+      else if (pendencia) faixa = "pendente";
+      else if (domingo && zero) faixa = feriado ? "fechado" : "domingo";
       else if (data === hoje) faixa = "corrente";
       else if (zero) faixa = feriado ? "fechado" : "semVenda";
       else faixa = "pendente";
@@ -408,6 +418,8 @@ export function Metricas() {
   }, [consulta]);
 
   const totals = vendas?.totais;
+  const semProva = vendas && totals?.pedidos === 0 &&
+    !resumoCobertura(vendas.cobertura?.dias, vendas.inicio, vendas.fim)?.completo;
   const kpis = totals && [
     { title: "Faturamento", value: dinheiro(totals.faturamento_centavos), icon: Banknote, primary: true },
     { title: "Pedidos válidos", value: numeros.format(totals.pedidos), icon: ShoppingBag },
@@ -420,7 +432,7 @@ export function Metricas() {
         <div>
           <p className="metricas-kicker"><span className="metricas-print-name">NexoFlow Métricas</span><span>FARMA</span></p>
           <h1>Vendas</h1>
-          <p>Homologação · Dados reais do Data Studio</p>
+          <p>Homologação · PostgreSQL privado</p>
         </div>
         <div className="metricas-export">
           <button className="metricas-secondary" disabled={!vendas || busy} onClick={() => window.print()}>
@@ -458,6 +470,8 @@ export function Metricas() {
             <span>{dataBr(vendas.inicio)} a {dataBr(vendas.fim)} · Belém</span>
             <span title={vendas.revisao}>Revisão publicada v{vendas.versao}</span>
           </div>
+          <Cobertura report={vendas} />
+          {semProva ? <p className="metricas-empty" role="status">Sem cobertura suficiente para confirmar o total de vendas.</p> : <>
           <section className="metricas-kpis" aria-label="Indicadores de vendas">
             {kpis.map(({ title, value, icon: Icon, primary }) => (
               <article key={title} className={primary ? "metrica-card metrica-primary" : "metrica-card"}>
@@ -523,7 +537,8 @@ export function Metricas() {
               </div>
             </section>
           )}
-          <p className="metricas-foot">Fonte PostgreSQL do Data Studio · FARMA · Revisão {vendas.revisao}</p>
+          </>}
+          <p className="metricas-foot">Fonte PostgreSQL da VPS · FarmaLíder · v{vendas.versao}</p>
         </>
       )}
     </div>

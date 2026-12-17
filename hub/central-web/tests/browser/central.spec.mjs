@@ -668,6 +668,7 @@ test("Vendas FARMA abre em outra aba, mostra os indicadores e imprime no celular
       inicio, fim, segmento: "FARMA", fonte: "data_studio_producao",
       revisao: "f3f4cbfd-eb3d-4c37-973c-b17190c3fe27", versao: 61,
       totais: totals, dias: empty ? [] : [{ data: inicio, ...totals }],
+      ...(empty ? { cobertura: { dias: [inicio, fim].map(data => ({ data, situacao: "completo", quantidade_desconhecida: false, pedidos_pendentes: 0, vinculos_pendentes: 0 })) } } : {}),
     } });
   });
   await central.goto("/#geral");
@@ -761,7 +762,7 @@ test("convidado exclusivo do Métricas entra direto em Vendas sem consultar nem 
   });
   await page.goto("/");
   await expect(page).toHaveURL(/#metricas$/);
-  await expect(page.getByRole("region", { name: "Indicadores de vendas" })).toBeVisible();
+  await expect(page.getByText(/Sem cobertura suficiente/)).toBeVisible();
   await expect(page.getByRole("link", { name: "Voltar à Central" })).toHaveCount(0);
   await expect(page.getByRole("navigation", { name: "Navegação principal" })).toHaveCount(0);
   for (const path of ["usuarios", "infraestrutura", "documentacao", "execucoes", "conta"]) {
@@ -785,4 +786,47 @@ test("falha da sessão não abre a navegação nem consulta dados do Hub", async
   await expect(page.getByRole("alert")).toContainText("Não foi possível confirmar sua autorização");
   await expect(page.getByRole("navigation", { name: "Navegação principal" })).toHaveCount(0);
   expect(hubCalls).toEqual([]);
+});
+
+test("Execuções respeita o link PET e rejeita resposta de outro segmento", async ({ page }) => {
+  await page.route("**/api/central/v1/sessao", route => route.fulfill({ json: { ambientes: ["homologacao", "producao"] } }));
+  await page.route("**/api/central/v1/resumo**", route => route.fulfill({ json: { ...summary, integracoes: { hub: "pronto", processamento: "producao" }, ambiente: "producao" } }));
+  const consulta = page.waitForRequest("**/api/central/v1/resumo**");
+  await page.goto("/?ambiente=producao&segmento=pets#execucoes");
+  const params = new URL((await consulta).url()).searchParams;
+  expect(params.get("segmento")).toBe("PET");
+  expect(params.get("ambiente")).toBe("producao");
+  await expect(page.getByText(/A API retornou outro segmento/)).toBeVisible();
+});
+
+test("Vendas separa vínculos, valores e falta de cobertura na tela e na impressão", async ({ page }) => {
+  await page.route("**/api/central/v1/sessao", route => route.fulfill({ json: { ambientes: ["homologacao"], metricas_farma: true } }));
+  let vazio = false;
+  await page.route("**/api/central/v1/metricas/vendas?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const inicio = params.get("inicio"), fim = params.get("fim");
+    const valor = vazio ? 0 : 10450;
+    const totais = { pedidos: vazio ? 0 : 2, produtos_centavos: valor, frete_centavos: 0, faturamento_centavos: valor };
+    return route.fulfill({ json: { inicio, fim, segmento: "FARMA", fonte: "data_studio_producao",
+      revisao: "f3f4cbfd-eb3d-4c37-973c-b17190c3fe27", versao: 61, totais, dias: vazio ? [] : [{ data: inicio, ...totais }],
+      cobertura: vazio ? undefined : { dias: [{ data: inicio, situacao: "parcial", pedidos_pendentes: 3, vinculos_pendentes: 1, quantidade_desconhecida: true }] }
+    } });
+  });
+  await page.goto("/#metricas");
+  const bloco = page.locator(".nf-conciliacao");
+  for (const width of [390, 1366]) {
+    await page.setViewportSize({ width, height: 740 });
+    await expect(bloco).toContainText("Já no faturamento · 1");
+    await expect(bloco).toContainText("Fora do faturamento · 3");
+    await expect(bloco).toContainText("Cobertura incompleta");
+    await expect(page.locator(".metricas-kpis")).toContainText("104,50");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+  await page.emulateMedia({ media: "print" });
+  await expect(bloco.getByText("Já no faturamento · 1")).toBeVisible();
+  await page.emulateMedia({ media: "screen" });
+  vazio = true;
+  await page.reload();
+  await expect(page.getByText(/Sem cobertura suficiente/)).toBeVisible();
+  await expect(page.locator(".metricas-kpis")).toHaveCount(0);
 });
