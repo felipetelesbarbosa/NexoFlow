@@ -4,10 +4,6 @@ import type { Segmento } from "./resumo";
 
 const api = "/api/central/v1";
 const centralOficial = "https://central.nexoflowhub.com.br";
-const accessApps = "https://dash.cloudflare.com/3d28f3cbcbb2f27849194e412022d510/one/access-controls/policies/53c46c33-5075-41fe-a475-77be7ab3be6a/edit";
-const accessAdminOtp = "https://dash.cloudflare.com/3d28f3cbcbb2f27849194e412022d510/one/access-controls/policies/ae3938e9-9ed6-48fa-b376-5528bf0791b4/edit";
-const accessAdminMfa = "https://dash.cloudflare.com/3d28f3cbcbb2f27849194e412022d510/one/access-controls/policies/17c00832-aa4b-423d-9d24-ca6cbe9c4233/edit";
-const accessGuestMfa = "https://dash.cloudflare.com/3d28f3cbcbb2f27849194e412022d510/one/access-controls/policies/42c4c9d2-cad1-4788-be7c-fb342a62aa63/edit";
 type Papel = "convidado" | "convidado_metricas" | "admin";
 type Usuario = { id: string; email: string | null; segmentos: Segmento[]; super_admin: boolean; papel?: Papel | "super_admin" };
 type Convite = { id: string; email: string; segmentos: Segmento[]; expira_em: number; estado: keyof typeof estados; papel?: Papel };
@@ -205,13 +201,10 @@ export function GerenciarUsuarios() {
       </div>
       <section className="panel account-panel invite-history" aria-labelledby="autorizar-cloudflare">
         <h2 id="autorizar-cloudflare">Autorizar na Cloudflare</h2>
-        <p>Adicione o e-mail à política correspondente ao papel. Os dois tipos de Convidado usam as mesmas políticas de convidados; o acesso ao produto é definido na Central. OTP permite o código por e-mail; MFA permite o login Cloudflare com autenticação adicional para identidades elegíveis.</p>
-        <p><strong>Central | Convidados OTP</strong></p>
-        <a href={accessApps} target="_blank" rel="noopener noreferrer">Autorizar convidados no Cloudflare Access</a>
-        <p><a href={accessGuestMfa} target="_blank" rel="noopener noreferrer">Autorizar convidados com MFA</a></p>
-        <p><strong>Central | Admins OTP</strong></p>
-        <a href={accessAdminOtp} target="_blank" rel="noopener noreferrer">Autorizar admins no Cloudflare Access</a>
-        <p><a href={accessAdminMfa} target="_blank" rel="noopener noreferrer">Autorizar admins com MFA</a></p>
+        <p>Em Controles de acesso → Políticas, escolha o perfil e o método de login. Os dois tipos de convidado usam as mesmas políticas. O acesso ao produto é definido na Central.</p>
+        <p><strong>Convidados</strong> · Código por e-mail (OTP) ou login com verificação adicional (MFA).</p>
+        <p><strong>Admins</strong> · Use a política administrativa correspondente a OTP ou MFA.</p>
+        <a href="https://one.dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">Abrir Cloudflare Zero Trust</a>
       </section>
       <section className="panel account-panel invite-history" aria-labelledby="convites-lista">
         <h2 id="convites-lista">Convites</h2>
