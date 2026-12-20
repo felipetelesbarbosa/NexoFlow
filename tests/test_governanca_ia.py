@@ -1,5 +1,6 @@
 """Provas negativas em uma cópia do kit, sem alterar o checkout."""
 
+import re
 import shutil
 import tempfile
 import unittest
@@ -9,6 +10,18 @@ from scripts.validar_contexto_ia import REQUIRED, validate
 
 ROOT = Path(__file__).resolve().parents[1]
 MATRIZ = Path("docs/ai/MATRIZ_PRESERVACAO_AGENTS.md")
+
+
+class TestDocumentacaoPublica(unittest.TestCase):
+    def test_guia_dbeaver_sem_parametros_privados(self):
+        guia = ROOT / "docs/planejamento/etapa-3-5/C_POSTGRESQL_DBEAVER.md"
+        referencia = re.compile(
+            r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\S+@\S+|SHA256:[\w+/]+|"
+            r"postgres(?:ql)?://|\bssh\s+-|/(?:srv|opt|root|etc|home)/",
+            re.IGNORECASE,
+        )
+        # A falha nunca deve reproduzir o texto que motivou a rejeição.
+        self.assertFalse(bool(referencia.search(guia.read_text(encoding="utf-8"))))
 
 
 class TestGovernanca(unittest.TestCase):
