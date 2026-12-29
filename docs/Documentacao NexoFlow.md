@@ -8,6 +8,16 @@ Para manutenção, consulte o [roteiro de recuperação](https://github.com/feli
 
 Na Visão geral, a página visível consulta um novo corte a cada minuto. A consulta não inicia coleta comercial. Ao abrir um detalhe, o corte fica preservado para conferência. O horário ao lado de cada origem corresponde à leitura disponível. Selecione o período e confira a cobertura antes de comparar totais. A cor da marca identifica as operações ativas com leitura. Cinza ou ausência de leitura exige conferir a disponibilidade do período.
 
+### Hub e CRM nas duas marcas
+
+Em Execuções, abra Conciliação e escolha o segmento. No E-Commerce, acesse CRM e depois Relatório. Desde a revisão 208j, o cartão de Push soma os dias com leitura válida do Firebase. Confira o intervalo e a quantidade de dias cobertos antes de comparar períodos. Para WhatsApp, a origem de recuperação da Weni sem campanha confirmada permite contar sessões. Atribuir receita exige o vínculo comercial.
+
+### Mídia Paga em homologação
+
+Na revisão 209 em avaliação, as abas Anúncios e Pedidos dos anúncios do E-Commerce usam uma amostra fictícia de ontem, no horário de Belém. Escolha o período personalizado para consultar esse dia. Uma data sem amostra fica sem cobertura. Não use a simulação para avaliar vendas ou decidir investimentos.
+
+Em produção, diferencie o valor declarado pelas plataformas da receita faturada conciliada. O ROAS conciliado exige investimento elegível no mesmo período, destinos comprovados e vínculos válidos. Considere os valores em revisão separadamente e preserve a precisão até a apresentação. As duas marcas mostram a mesma operação.
+
 ### Navegação no Métricas
 
 No Delivery de FarmaLíder, Pets Líder e Home Center, as abas ficam centralizadas em uma única linha quando há espaço. Em telas estreitas, deslize a barra para os lados ou use a tecla Tab para alcançar as demais opções.
